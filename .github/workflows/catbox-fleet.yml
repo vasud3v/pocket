@@ -2,47 +2,18 @@ name: MewPocket fleet session
 'on':
   workflow_dispatch:
     inputs:
-      roles:
-        description: 'JSON array of legs to run: supabase, hub, spoke-1..5'
-        required: false
-        default: '["supabase","hub","spoke-1","spoke-2","spoke-3","spoke-4","spoke-5"]'
       inputs:
         description: Freeform JSON forwarded to every leg (as in the original workflows)
         required: false
         default: '{}'
+      legs:
+        description: 'JSON array of leg objects: {grp, role, idx, os}. Default = all 7 legs.'
+        required: false
+        default: '[{"grp": "supabase", "role": "supabase", "idx": 0, "os": "ubuntu-latest"}, {"grp": "hub", "role": "hub", "idx": 0, "os": "windows-latest"}, {"grp": "spoke-1", "role": "spoke", "idx": 1, "os": "windows-latest"}, {"grp": "spoke-2", "role": "spoke", "idx": 2, "os": "windows-latest"}, {"grp": "spoke-3", "role": "spoke", "idx": 3, "os": "windows-latest"}, {"grp": "spoke-4", "role": "spoke", "idx": 4, "os": "windows-latest"}, {"grp": "spoke-5", "role": "spoke", "idx": 5, "os": "windows-latest"}]'
 permissions:
   contents: read
   actions: read
 jobs:
-  expand:
-    name: expand legs
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    outputs:
-      legs: '${{ steps.map.outputs.legs }}'
-    steps:
-    - id: map
-      shell: bash
-      env:
-        ROLES: '${{ github.event.inputs.roles }}'
-        LEGS_ALL: '[{"grp": "supabase", "role": "supabase", "idx": 0, "os": "ubuntu-latest"}, {"grp": "hub", "role": "hub", "idx": 0, "os": "windows-latest"}, {"grp": "spoke-1", "role": "spoke", "idx": 1, "os": "windows-latest"}, {"grp": "spoke-2", "role": "spoke", "idx": 2, "os": "windows-latest"}, {"grp": "spoke-3", "role": "spoke", "idx": 3, "os": "windows-latest"}, {"grp": "spoke-4", "role": "spoke", "idx": 4, "os": "windows-latest"}, {"grp": "spoke-5", "role": "spoke", "idx": 5, "os": "windows-latest"}]'
-        HUB_TS: '${{ secrets.HUB_TAILSCALE_AUTH_KEY != '''' }}'
-        S1_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 1)] != '''' }}'
-        S2_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 2)] != '''' }}'
-        S3_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 3)] != '''' }}'
-        S4_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 4)] != '''' }}'
-        S5_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 5)] != '''' }}'
-      run: |
-        set -euo pipefail
-        map_json='{"supabase":{"grp":"supabase","role":"supabase","idx":0,"os":"ubuntu-latest","ts":false},"hub":{"grp":"hub","role":"hub","idx":0,"os":"windows-latest","ts":false},"spoke-1":{"grp":"spoke-1","role":"spoke","idx":1,"os":"windows-latest","ts":false},"spoke-2":{"grp":"spoke-2","role":"spoke","idx":2,"os":"windows-latest","ts":false},"spoke-3":{"grp":"spoke-3","role":"spoke","idx":3,"os":"windows-latest","ts":false},"spoke-4":{"grp":"spoke-4","role":"spoke","idx":4,"os":"windows-latest","ts":false},"spoke-5":{"grp":"spoke-5","role":"spoke","idx":5,"os":"windows-latest","ts":false}}'
-        roles="$ROLES"
-        [ -n "$roles" ] || roles="$LEGS_ALL"
-        ts_json=$(jq -n --arg hub "$HUB_TS" --arg s1 "$S1_TS" --arg s2 "$S2_TS" --arg s3 "$S3_TS" --arg s4 "$S4_TS" --arg s5 "$S5_TS" '{supabase: false, hub: ($hub=="true"), "spoke-1": ($s1=="true"), "spoke-2": ($s2=="true"), "spoke-3": ($s3=="true"), "spoke-4": ($s4=="true"), "spoke-5": ($s5=="true")}')
-        legs="$(printf '%s' "$roles" | jq -c --argjson m "$map_json" --argjson ts "$ts_json" '[.[] | ($m[.]) ] | map(select(. != null)) | map(. + {ts: $ts[.grp]})')"
-        count=$(printf '%s' "$legs" | jq 'length')
-        if [ "$count" = "0" ]; then echo "::error::no valid legs in roles input: $roles"; exit 1; fi
-        echo "expanded $count leg(s)"
-        echo "legs=$legs" >> "$GITHUB_OUTPUT"
   session:
     name: 'session (${{ matrix.leg.grp }})'
     runs-on: '${{ matrix.leg.os }}'
@@ -54,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 7
       matrix:
-        leg: '${{ fromJSON(needs.expand.outputs.legs) }}'
+        leg: '${{ fromJSON(github.event.inputs.legs) }}'
     env:
       SELF_GRP: '${{ matrix.leg.grp }}'
       SELF_ROLE: '${{ matrix.leg.role }}'
@@ -577,10 +548,15 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
       if: matrix.leg.role == 'hub'
     - name: Enable Tailscale RDP access
-      if: 'matrix.leg.role == ''hub'' && matrix.leg.ts == true'
+      if: matrix.leg.role == 'hub'
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Continue'
+        if (-not $env:TAILSCALE_AUTH_KEY) {
+          Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
+          $global:LASTEXITCODE = 0
+          exit 0
+        }
         # GitHub-hosted runners inject proxy variables that hijack
         # tailscaled's control-plane TLS handshake ("Tailscale is starting").
         foreach ($v in 'ALL_PROXY','all_proxy','HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy') {
@@ -658,13 +634,6 @@ jobs:
         }
         $global:LASTEXITCODE = 0
         exit 0
-      env:
-        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
-    - name: Tailscale RDP not configured
-      if: 'matrix.leg.role == ''hub'' && matrix.leg.ts != true'
-      shell: pwsh
-      run: Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
@@ -1179,10 +1148,15 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
       if: matrix.leg.role == 'spoke'
     - name: Enable Tailscale RDP access
-      if: 'matrix.leg.role == ''spoke'' && matrix.leg.ts == true'
+      if: matrix.leg.role == 'spoke'
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Continue'
+        if (-not $env:TAILSCALE_AUTH_KEY) {
+          Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
+          $global:LASTEXITCODE = 0
+          exit 0
+        }
         # GitHub-hosted runners inject proxy variables that hijack
         # tailscaled's control-plane TLS handshake ("Tailscale is starting").
         foreach ($v in 'ALL_PROXY','all_proxy','HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy') {
@@ -1260,13 +1234,6 @@ jobs:
         }
         $global:LASTEXITCODE = 0
         exit 0
-      env:
-        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-    - name: Tailscale RDP not configured
-      if: 'matrix.leg.role == ''spoke'' && matrix.leg.ts != true'
-      shell: pwsh
-      run: Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
@@ -1586,5 +1553,3 @@ jobs:
           Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
         }
       if: matrix.leg.role == 'spoke'
-    needs:
-    - expand

@@ -33,7 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WF: catbox-fleet.yml
-          ALL_ROLES: '["supabase","hub","spoke-1","spoke-2","spoke-3","spoke-4","spoke-5"]'
+          ALL_LEGS: '[{"grp":"supabase","role":"supabase","idx":0,"os":"ubuntu-latest"},{"grp":"hub","role":"hub","idx":0,"os":"windows-latest"},{"grp":"spoke-1","role":"spoke","idx":1,"os":"windows-latest"},{"grp":"spoke-2","role":"spoke","idx":2,"os":"windows-latest"},{"grp":"spoke-3","role":"spoke","idx":3,"os":"windows-latest"},{"grp":"spoke-4","role":"spoke","idx":4,"os":"windows-latest"},{"grp":"spoke-5","role":"spoke","idx":5,"os":"windows-latest"}]'
           CRASH_LOOP_LIMIT: 3
           FAST_FAIL_MINUTES: 10
         run: |
@@ -44,7 +44,7 @@ jobs:
           latest="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$branch&per_page=1" --jq '.workflow_runs[0].id // 0')"
           if [ "$latest" = "0" ]; then
             echo "Fleet workflow has never run; booting all legs."
-            gh workflow run "$WF" -f roles="$ALL_ROLES"
+            gh workflow run "$WF" -f legs="$ALL_LEGS"
             exit 0
           fi
 
@@ -82,9 +82,7 @@ jobs:
             exit 1
           fi
 
-          json="["
-          sep=""
-          for g in $grps; do json="$json$sep\"$g\""; sep=","; done
-          json="$json]"
+          # map dead leg names to fleet leg objects
+          json="$(printf '%s' "$ALL_LEGS" | jq -c --argjson dead "[${grps// /,}]" '[.[] | select(.grp as $g | $dead | index($g))]')"
           echo "Re-dispatching dead legs: $json"
-          gh workflow run "$WF" -f roles="$json"
+          gh workflow run "$WF" -f legs="$json"

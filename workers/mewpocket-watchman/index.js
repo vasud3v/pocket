@@ -37,6 +37,16 @@
  *     transitions and dispatch failures, when configured.
  */
 
+const FLEET_LEGS = {
+  supabase: { grp: 'supabase', role: 'supabase', idx: 0, os: 'ubuntu-latest' },
+  hub: { grp: 'hub', role: 'hub', idx: 0, os: 'windows-latest' },
+  'spoke-1': { grp: 'spoke-1', role: 'spoke', idx: 1, os: 'windows-latest' },
+  'spoke-2': { grp: 'spoke-2', role: 'spoke', idx: 2, os: 'windows-latest' },
+  'spoke-3': { grp: 'spoke-3', role: 'spoke', idx: 3, os: 'windows-latest' },
+  'spoke-4': { grp: 'spoke-4', role: 'spoke', idx: 4, os: 'windows-latest' },
+  'spoke-5': { grp: 'spoke-5', role: 'spoke', idx: 5, os: 'windows-latest' },
+};
+
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8' };
 
 const DEFAULTS = {
@@ -351,7 +361,7 @@ async function tick(env) {
 
   // Supabase first: the hub refuses to start without durable metadata.
   report.actions.push(await ensureService(env, cfgOut, 'supabase', cfgOut.REPO_SUPABASE, cfgOut.WORKFLOW_SUPABASE, /* force */ !sbRes.up, {
-    inputs: { roles: '["supabase"]' },
+    inputs: { legs: JSON.stringify([FLEET_LEGS.supabase]) },
   }));
 
   // Hub only once Supabase is up or already being revived — otherwise the
@@ -359,7 +369,7 @@ async function tick(env) {
   // metadata backend.
   const supabaseAvailable = sbRes.up || report.actions.some(a => a.startsWith('supabase: DISPATCHED') || a.startsWith('supabase: run already active'));
   report.actions.push(await ensureService(env, cfgOut, 'api', cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, /* force */ !apiRes.up && supabaseAvailable, {
-    inputs: { roles: '["hub"]' },
+    inputs: { legs: JSON.stringify([FLEET_LEGS.hub]) },
   }));
 
   // Telegram cold archive: a continuous chain of sessions. While the chain is
@@ -419,7 +429,7 @@ async function tick(env) {
         // registry node id -> fleet leg (spoke-N), configurable via SPOKE_NODE_LEG_MAP
         const leg = (cfgOut.spokeLegMap && cfgOut.spokeLegMap[nodeId]) || nodeId;
         report.actions.push(await ensureService(env, cfgOut, `spoke:${nodeId}`, cfgOut.REPO_SPOKES, cfgOut.WORKFLOW_SPOKES, true, {
-          inputs: { roles: JSON.stringify([leg]) },
+          inputs: { legs: JSON.stringify([FLEET_LEGS[leg]].filter(Boolean)) },
           customActive: () => activeLeg(env, cfgOut.REPO_SPOKES, leg),
           staleQueuedMs: Number.POSITIVE_INFINITY,
         }));
