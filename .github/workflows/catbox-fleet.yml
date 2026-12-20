@@ -650,22 +650,22 @@ jobs:
           echo "::notice::CLOUDFLARE_FIREWALL_TOKEN / CLOUDFLARE_ZONE_ID not configured - skipping the IP Access rule, the metadata relay stays in use."
           exit 0
         fi
-        IP=$(curl -fsS --max-time 10 https://api.ipify.org || true)
+        IP=$(curl -sS --max-time 10 https://api.ipify.org || true)
         if [ -z "${IP:-}" ]; then
           echo "::warning::Could not determine this runner's egress IP; leaving the firewall rules untouched."
           exit 0
         fi
         NOTE='catbox-runner'
         API="https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/firewall/access_rules/rules"
-        RULE_ID=$(curl -fsS --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" "${API}?notes=${NOTE}&per_page=50" \
+        RULE_ID=$(curl -sS --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" "${API}?notes=${NOTE}&per_page=50" \
           | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);const r=(j.result||[]).find(x=>x.notes==='catbox-runner');if(r)process.stdout.write(r.id)}catch(e){}})")
         BODY="{\"mode\":\"whitelist\",\"configuration\":{\"target\":\"ip\",\"value\":\"${IP}\"},\"notes\":\"${NOTE}\"}"
         OK=0
         if [ -n "${RULE_ID:-}" ]; then
-          if curl -fsS -X PATCH --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}/${RULE_ID}" >/dev/null; then
+          if curl -sS -X PATCH --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}/${RULE_ID}" >/dev/null; then
             OK=1; echo "::notice::IP Access rule ${RULE_ID} updated to ${IP} (Bot Fight Mode exempt for this runner)."
           fi
-        elif curl -fsS -X POST --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}" >/dev/null; then
+        elif curl -sS -X POST --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}" >/dev/null; then
           OK=1; echo "::notice::IP Access rule created for ${IP} (Bot Fight Mode exempt for this runner)."
         fi
         if [ "${OK}" -ne 1 ]; then
