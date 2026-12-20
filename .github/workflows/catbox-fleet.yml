@@ -1254,12 +1254,14 @@ jobs:
         SUPABASE_URL: '${{ secrets[format(''S{0}_SUPABASE_URL'', matrix.leg.idx)] }}'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''S{0}_SUPABASE_SERVICE_ROLE_KEY'', matrix.leg.idx)] }}'
         NODE_UPLOAD_SECRET: '${{ secrets[format(''S{0}_NODE_UPLOAD_SECRET'', matrix.leg.idx)] }}'
+        LEG_DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
+        LEG_NODE_ID: 'bot-${{ matrix.leg.idx }}'
       run: |
         # This spoke owns exactly one bot. PUBLIC_BASE_URL is the HUB origin so
         # generated file links point at the public API, not this tunnel.
         # Node ids are bot-N (hub registry), but the Discord id must match the
         # hub's bot ids so the hub can resolve files uploaded by this spoke.
-        $bots = @(@{ id = 'primary'; token = $env:DISCORD_BOT_TOKEN; channelId = $env:DISCORD_CHANNEL_ID })
+        $bots = @(@{ id = 'primary'; token = $env:LEG_DISCORD_BOT_TOKEN channelId = $env:DISCORD_CHANNEL_ID })
         $botsJson = ConvertTo-Json -InputObject $bots -Compress -Depth 5
 
         @"
@@ -1267,7 +1269,7 @@ jobs:
         PUBLIC_BASE_URL=$env:PUBLIC_BASE_URL
         CONTROL_PLANE_URL=$env:CONTROL_PLANE_URL
         NODE_MODE=node
-        NODE_ID=bot-1
+        NODE_ID=$env:LEG_NODE_ID
         TRUST_PROXY=1
         DATA_DIR=./data
         STAGING_DIR=D:\catbox_staging
