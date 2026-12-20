@@ -19,23 +19,25 @@ id = "811ec97ab5df4e4fa65323cc5dc925d1"
 [vars]
 API_URL = "https://api.mew-pocket.de5.net/api/config"
 SUPABASE_HEALTH_URL = "https://supabase.mew-pocket.de5.net/auth/v1/health"
-REPO_HUB = "apunlegendhai010-cell/catbox-bot"
-WORKFLOW_HUB = "catbox-bot.yml"
-REPO_SUPABASE = "apunlegendhai010-cell/Supabase-Actions"
-WORKFLOW_SUPABASE = "supabase-host.yml"
-REPO_ARCHIVE = "apunlegendhai010-cell/catbox-bot"
+REPO_HUB = "apunlegendhai010-cell/catbox-fleet"
+WORKFLOW_HUB = "catbox-fleet.yml"
+REPO_SUPABASE = "apunlegendhai010-cell/catbox-fleet"
+WORKFLOW_SUPABASE = "catbox-fleet.yml"
+REPO_ARCHIVE = "apunlegendhai010-cell/catbox-fleet"
 WORKFLOW_ARCHIVE = "catbox-archive.yml"
-REF = "master"
+REF = "main"
 # Per-service minimum delay between dispatch attempts (flap protection).
 MIN_DISPATCH_INTERVAL_MS = "600000"
 # Back off after GitHub 401/403 (bad PAT / rate limit) for one hour.
 GH_BACKOFF_MS = "3600000"
 # Revive spokes when fewer than this many nodes heartbeat as up.
 SPOKE_MIN_HEALTHY = "4"
-# The spoke fleet is a single matrix workflow (one job per node) in the hub repo.
+# The spoke legs are matrix jobs of catbox-fleet.yml ("session (spoke-N)").
 SPOKE_NODES = "bot-1,bot-2,bot-3,bot-4"
-REPO_SPOKES = "apunlegendhai010-cell/catbox-bot"
-WORKFLOW_SPOKES = "catbox-spokes.yml"
+# registry node id -> fleet matrix leg
+SPOKE_NODE_LEG_MAP = "bot-1:spoke-1,bot-2:spoke-2,bot-3:spoke-3,bot-4:spoke-4"
+REPO_SPOKES = "apunlegendhai010-cell/catbox-fleet"
+WORKFLOW_SPOKES = "catbox-fleet.yml"
 # Origin for the /supabase/<token>/... relay. GitHub runner IPs are challenged
 # by the public zone's bot protection; Worker egress is not.
 SUPABASE_ORIGIN = "https://supabase.mew-pocket.de5.net"
