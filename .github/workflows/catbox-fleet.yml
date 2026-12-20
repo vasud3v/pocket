@@ -7,9 +7,9 @@ name: MewPocket fleet session
         required: false
         default: '{}'
       legs:
-        description: 'JSON array of leg objects: {grp, role, idx, os}. Default = all 7 legs.'
+        description: 'JSON array of leg objects {grp, role, idx, os}. Default = supabase + hub + spoke-1..4 (spoke-5 available for manual dispatch).'
         required: false
-        default: '[{"grp": "supabase", "role": "supabase", "idx": 0, "os": "ubuntu-latest"}, {"grp": "hub", "role": "hub", "idx": 0, "os": "windows-latest"}, {"grp": "spoke-1", "role": "spoke", "idx": 1, "os": "windows-latest"}, {"grp": "spoke-2", "role": "spoke", "idx": 2, "os": "windows-latest"}, {"grp": "spoke-3", "role": "spoke", "idx": 3, "os": "windows-latest"}, {"grp": "spoke-4", "role": "spoke", "idx": 4, "os": "windows-latest"}, {"grp": "spoke-5", "role": "spoke", "idx": 5, "os": "windows-latest"}]'
+        default: '[{"grp": "supabase", "role": "supabase", "idx": 0, "os": "ubuntu-latest"}, {"grp": "hub", "role": "hub", "idx": 0, "os": "windows-latest"}, {"grp": "spoke-1", "role": "spoke", "idx": 1, "os": "windows-latest"}, {"grp": "spoke-2", "role": "spoke", "idx": 2, "os": "windows-latest"}, {"grp": "spoke-3", "role": "spoke", "idx": 3, "os": "windows-latest"}, {"grp": "spoke-4", "role": "spoke", "idx": 4, "os": "windows-latest"}]'
 permissions:
   contents: read
   actions: read
