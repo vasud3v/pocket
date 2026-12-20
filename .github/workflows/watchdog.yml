@@ -33,7 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WF: catbox-fleet.yml
-          ALL_LEGS: '[{"grp":"supabase","role":"supabase","idx":0,"os":"ubuntu-latest"},{"grp":"hub","role":"hub","idx":0,"os":"windows-latest"},{"grp":"spoke-1","role":"spoke","idx":1,"os":"windows-latest"},{"grp":"spoke-2","role":"spoke","idx":2,"os":"windows-latest"},{"grp":"spoke-3","role":"spoke","idx":3,"os":"windows-latest"},{"grp":"spoke-4","role":"spoke","idx":4,"os":"windows-latest"},{"grp":"spoke-5","role":"spoke","idx":5,"os":"windows-latest"}]'
+          ALL_LEGS: '[{"grp":"supabase","role":"supabase","idx":0,"os":"ubuntu-latest"},{"grp":"hub","role":"hub","idx":0,"os":"windows-latest"},{"grp":"spoke-1","role":"spoke","idx":1,"os":"windows-latest"},{"grp":"spoke-2","role":"spoke","idx":2,"os":"windows-latest"},{"grp":"spoke-3","role":"spoke","idx":3,"os":"windows-latest"},{"grp":"spoke-4","role":"spoke","idx":4,"os":"windows-latest"}]'
           CRASH_LOOP_LIMIT: 3
           FAST_FAIL_MINUTES: 10
         run: |
