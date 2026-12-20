@@ -1323,9 +1323,9 @@ jobs:
         SUPABASE_URL: '${{ secrets[format(''S{0}_SUPABASE_URL'', matrix.leg.idx)] }}'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''S{0}_SUPABASE_SERVICE_ROLE_KEY'', matrix.leg.idx)] }}'
         NODE_UPLOAD_SECRET: '${{ secrets[format(''S{0}_NODE_UPLOAD_SECRET'', matrix.leg.idx)] }}'
-        UPLOAD_MAX_PER_MIN: '${{ vars[format(''SNone_1'', matrix.leg.idx)] || ''40'' }}'
-        DISCORD_REQUEST_CONCURRENCY: '${{ vars[format(''SNone_1'', matrix.leg.idx)] || ''8'' }}'
-        DISCORD_MAX_CONCURRENCY: '${{ vars[format(''SNone_1'', matrix.leg.idx)] || ''16'' }}'
+        UPLOAD_MAX_PER_MIN: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''40'' }}'
+        DISCORD_REQUEST_CONCURRENCY: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''8'' }}'
+        DISCORD_MAX_CONCURRENCY: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''16'' }}'
       run: |
         # The app reads process.env directly (no dotenv loader). Set the
         # non-secret values here; secrets arrive via this step's env block.
