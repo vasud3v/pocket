@@ -324,9 +324,7 @@ jobs:
       run: |
         cd "$GITHUB_WORKSPACE/supabase"
         cd "$SUPABASE_DIR"
-        curl -fsSL --retry 3 --retry-delay 2 \
-          https://raw.githubusercontent.com/apunlegendhai010-cell/catbox-bot/master/infra/supabase/schema.sql \
-          -o /tmp/mewpocket-schema.sql
+        cp "$GITHUB_WORKSPACE/infra/supabase/schema.sql" /tmp/mewpocket-schema.sql
         docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 < /tmp/mewpocket-schema.sql
         echo "MewPocket metadata schema applied."
       env:
