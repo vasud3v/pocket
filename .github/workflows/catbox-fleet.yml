@@ -1117,7 +1117,7 @@ jobs:
       uses: 'actions/checkout@v4'
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
       if: matrix.leg.role == 'spoke'
     - name: Setup Node
       uses: 'actions/setup-node@v4'
@@ -1126,13 +1126,13 @@ jobs:
         cache: npm
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
       if: matrix.leg.role == 'spoke'
     - name: Install dependencies
       run: npm ci
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
       if: matrix.leg.role == 'spoke'
     - name: 'Prepare local D: staging'
       shell: pwsh
@@ -1143,7 +1143,7 @@ jobs:
         Write-Host ("(DISK) C: free=" + [math]::Round((Get-PSDrive C).Free/1GB,1) + "GB  D: free=" + [math]::Round((Get-PSDrive D).Free/1GB,1) + "GB")
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
       if: matrix.leg.role == 'spoke'
     - name: Enable Tailscale RDP access
       if: matrix.leg.role == 'spoke'
@@ -1234,19 +1234,19 @@ jobs:
         exit 0
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
     - name: Write runtime configuration
       shell: pwsh
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        PUBLIC_BASE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        CONTROL_PLANE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        DISCORD_BOT_TOKEN: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        DISCORD_CHANNEL_ID: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        SUPABASE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        NODE_UPLOAD_SECRET: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets[format(''S{0}_PUBLIC_BASE_URL'', matrix.leg.idx)] }}'
+        CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
+        DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
+        DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
+        SUPABASE_URL: '${{ secrets[format(''S{0}_SUPABASE_URL'', matrix.leg.idx)] }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''S{0}_SUPABASE_SERVICE_ROLE_KEY'', matrix.leg.idx)] }}'
+        NODE_UPLOAD_SECRET: '${{ secrets[format(''S{0}_NODE_UPLOAD_SECRET'', matrix.leg.idx)] }}'
       run: |
         # This spoke owns exactly one bot. PUBLIC_BASE_URL is the HUB origin so
         # generated file links point at the public API, not this tunnel.
@@ -1281,14 +1281,14 @@ jobs:
       shell: pwsh
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        PUBLIC_BASE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        CONTROL_PLANE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        DISCORD_BOT_TOKEN: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        DISCORD_CHANNEL_ID: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        SUPABASE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        NODE_UPLOAD_SECRET: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets[format(''S{0}_PUBLIC_BASE_URL'', matrix.leg.idx)] }}'
+        CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
+        DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
+        DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
+        SUPABASE_URL: '${{ secrets[format(''S{0}_SUPABASE_URL'', matrix.leg.idx)] }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''S{0}_SUPABASE_SERVICE_ROLE_KEY'', matrix.leg.idx)] }}'
+        NODE_UPLOAD_SECRET: '${{ secrets[format(''S{0}_NODE_UPLOAD_SECRET'', matrix.leg.idx)] }}'
       run: |
         $missing = @()
         foreach ($name in 'PUBLIC_BASE_URL','CONTROL_PLANE_URL','DISCORD_BOT_TOKEN','DISCORD_CHANNEL_ID','SUPABASE_URL','SUPABASE_SERVICE_ROLE_KEY','NODE_UPLOAD_SECRET') {
@@ -1309,20 +1309,20 @@ jobs:
         & $dest --version
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
       if: matrix.leg.role == 'spoke'
     - name: Start spoke and keep alive
       shell: pwsh
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        PUBLIC_BASE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        CONTROL_PLANE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        DISCORD_BOT_TOKEN: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        DISCORD_CHANNEL_ID: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        SUPABASE_URL: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
-        NODE_UPLOAD_SECRET: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets[format(''S{0}_PUBLIC_BASE_URL'', matrix.leg.idx)] }}'
+        CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
+        DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
+        DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
+        SUPABASE_URL: '${{ secrets[format(''S{0}_SUPABASE_URL'', matrix.leg.idx)] }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''S{0}_SUPABASE_SERVICE_ROLE_KEY'', matrix.leg.idx)] }}'
+        NODE_UPLOAD_SECRET: '${{ secrets[format(''S{0}_NODE_UPLOAD_SECRET'', matrix.leg.idx)] }}'
         UPLOAD_MAX_PER_MIN: '${{ vars[format(''SNone_1'', matrix.leg.idx)] || ''40'' }}'
         DISCORD_REQUEST_CONCURRENCY: '${{ vars[format(''SNone_1'', matrix.leg.idx)] || ''8'' }}'
         DISCORD_MAX_CONCURRENCY: '${{ vars[format(''SNone_1'', matrix.leg.idx)] || ''16'' }}'
