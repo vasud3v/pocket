@@ -6,19 +6,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: probe direct origin
+      - name: inspect runtime SUPABASE_URL
         env:
+          U: ${{ secrets.HUB_SUPABASE_URL }}
           SRK: ${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           set -euo pipefail
-          IP=$(curl -sS --max-time 10 https://api.ipify.org || echo "?")
-          echo "runner egress IP: $IP"
-          for i in 1 2 3; do
-            code=$(curl -sS -o /tmp/r.txt -w "%{http_code}" --max-time 15 \
-              -H "apikey: $SRK" -H "Authorization: Bearer $SRK" \
-              "https://supabase.mew-pocket.de5.net/rest/v1/" || echo "curl-fail")
-            echo "try $i: HTTP $code"
-            head -c 120 /tmp/r.txt 2>/dev/null; echo
-            [ "$code" = "200" ] && break
-            sleep 2
-          done
+          echo "len=${#U}"
+          echo "prefix8=${U:0:8}"
+          echo "suffix6=${U: -6}"
+          host=$(printf '%s' "$U" | sed -E 's#^https?://##; s#/.*##')
+          echo "host=$host"
+          getent hosts "$host" || echo "DNS FAIL for $host"
+          code=$(curl -sS -o /tmp/r -w "%{http_code}" --max-time 15 -H "apikey: $SRK" -H "Authorization: Bearer $SRK" "$U/rest/v1/" || echo curl-fail)
+          echo "REST probe: HTTP $code"
+          head -c 100 /tmp/r 2>/dev/null; echo
