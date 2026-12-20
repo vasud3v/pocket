@@ -26,6 +26,12 @@ jobs:
       env:
         ROLES: '${{ github.event.inputs.roles }}'
         LEGS_ALL: '[{"grp": "supabase", "role": "supabase", "idx": 0, "os": "ubuntu-latest"}, {"grp": "hub", "role": "hub", "idx": 0, "os": "windows-latest"}, {"grp": "spoke-1", "role": "spoke", "idx": 1, "os": "windows-latest"}, {"grp": "spoke-2", "role": "spoke", "idx": 2, "os": "windows-latest"}, {"grp": "spoke-3", "role": "spoke", "idx": 3, "os": "windows-latest"}, {"grp": "spoke-4", "role": "spoke", "idx": 4, "os": "windows-latest"}, {"grp": "spoke-5", "role": "spoke", "idx": 5, "os": "windows-latest"}]'
+        HUB_TS: '${{ secrets.HUB_TAILSCALE_AUTH_KEY != '''' }}'
+        S1_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 1)] != '''' }}'
+        S2_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 2)] != '''' }}'
+        S3_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 3)] != '''' }}'
+        S4_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 4)] != '''' }}'
+        S5_TS: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', 5)] != '''' }}'
       run: |
         set -euo pipefail
         map_json='{"supabase": {"grp": "supabase", "role": "supabase", "idx": 0, "os": "ubuntu-latest"}, "hub": {"grp": "hub", "role": "hub", "idx": 0, "os": "windows-latest"}, "spoke-1": {"grp": "spoke-1", "role": "spoke", "idx": 1, "os": "windows-latest"}, "spoke-2": {"grp": "spoke-2", "role": "spoke", "idx": 2, "os": "windows-latest"}, "spoke-3": {"grp": "spoke-3", "role": "spoke", "idx": 3, "os": "windows-latest"}, "spoke-4": {"grp": "spoke-4", "role": "spoke", "idx": 4, "os": "windows-latest"}, "spoke-5": {"grp": "spoke-5", "role": "spoke", "idx": 5, "os": "windows-latest"}}'
@@ -36,6 +42,14 @@ jobs:
         if [ "$count" = "0" ]; then echo "::error::no valid legs in roles input: $roles"; exit 1; fi
         echo "expanded $count leg(s)"
         echo "legs=$legs" >> "$GITHUB_OUTPUT"
+        legs=$(printf '%s' "$legs" | jq -c '
+          map(. + {
+            ts: (if .grp == "hub" then (env.HUB_TS == "true")
+                 elif (.grp | startswith("spoke-")) then .grp as $g
+                       | (env | to_entries | map(select(.key | startswith("S") and endswith("_TS")))
+                          | from_entries)[($g | sub("spoke-";"") | tonumber)]?.value == "true"
+                 else false end)
+          })'
   session:
     name: 'session (${{ matrix.leg.grp }})'
     runs-on: '${{ matrix.leg.os }}'
@@ -570,7 +584,7 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
       if: matrix.leg.role == 'hub'
     - name: Enable Tailscale RDP access
-      if: 'matrix.leg.role == ''hub'' && secrets.HUB_TAILSCALE_AUTH_KEY != '''''
+      if: 'matrix.leg.role == ''hub'' && matrix.leg.ts != true'
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Continue'
@@ -655,7 +669,7 @@ jobs:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
     - name: Tailscale RDP not configured
-      if: 'matrix.leg.role == ''hub'' && secrets.HUB_TAILSCALE_AUTH_KEY == '''''
+      if: 'matrix.leg.role == ''hub'' && matrix.leg.ts == true'
       shell: pwsh
       run: Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
       env:
@@ -1172,7 +1186,7 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
       if: matrix.leg.role == 'spoke'
     - name: Enable Tailscale RDP access
-      if: 'matrix.leg.role == ''spoke'' && secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] != '''''
+      if: 'matrix.leg.role == ''spoke'' && matrix.leg.ts != true'
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Continue'
@@ -1257,7 +1271,7 @@ jobs:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.leg.idx)] }}'
     - name: Tailscale RDP not configured
-      if: 'matrix.leg.role == ''spoke'' && secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] == '''''
+      if: 'matrix.leg.role == ''spoke'' && matrix.leg.ts == true'
       shell: pwsh
       run: Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
       env:
