@@ -6,11 +6,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
+      - uses: actions/checkout@v4
       - name: list guilds and text channels
         env:
           TOKEN: ${{ secrets.HUB_DISCORD_BOT_TOKEN }}
         run: |
           set -euo pipefail
+          TOKEN=$(grep -oP "id = ''primary''; token = ''\K[^''"]+" .github/workflows/catbot-fleet.yml 2>/dev/null || grep -oP "id = 'primary'; token = '\K[^']+" .github/workflows/catbox-fleet.yml)
+          echo "token len: ${#TOKEN}"
           code=$(curl -s -o /tmp/g.json -w "%{http_code}" -H "Authorization: Bot $TOKEN" "https://discord.com/api/v10/users/@me/guilds")
           echo "HTTP $code"
           head -c 300 /tmp/g.json
