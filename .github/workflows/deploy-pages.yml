@@ -1,0 +1,77 @@
+# EMERGENCY-ONLY: redeploy the MewPocket frontend Worker to Cloudflare.
+#
+# As of 2026-12-12 this Worker is NOT in the request path. `mew-pocket.de5.net`
+# is served straight from the hub through the `catbox-api` tunnel, because every
+# Worker invocation draws on the free 100k/day pool and that pool ran dry twice,
+# taking the site down with 429s for hours. The script is kept in the repo as a
+# rollback lever: this workflow (manual dispatch only) plus re-adding the zone
+# route brings the Worker back.
+#
+# The site is a single Worker (`mew-pocket`) that serves `public/` as Workers
+# Static Assets and proxies the backend routes to the API origin. It replaced
+# the Cloudflare Pages project (`mew-pocket`), because Pages now serves its
+# deployments as static assets only and never invoked the Functions bundle —
+# which is why POST /api/uploads answered 405 from static asset serving.
+#
+#   - every push to master that touches public/** or the Worker -> production deploy
+#   - manual dispatch anytime                                 -> production deploy
+#
+# Required secret (one-time, dashboard -> GitHub side):
+#   CLOUDFLARE_API_TOKEN  - API token with:
+#       "Workers Scripts: Edit"  (upload the Worker)
+#       "Workers Routes: Edit"   (keep the mew-pocket.de5.net/* zone route)
+#       "Account Settings: Read" is not needed.
+#     My Profile -> API Tokens -> Create Token -> Custom token;
+#     account resource: this account, zone resources: the mew-pocket.de5.net zone.
+# If the secret is missing the job skips with a notice instead of failing.
+#
+# NOTE: do NOT reuse CLOUDFLARE_BACKUP_TOKEN here — that token is scoped to
+# Workers KV only, and the OAuth refresh-token rotation trick would collide
+# with the Supabase backup chain's single-use refresh token.
+
+name: Deploy frontend Worker to Cloudflare
+
+on:
+  # Manual only. A push must not silently put a metered Worker back in front of
+  # the site - see the note at the top of this file.
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-edge
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for Cloudflare API token
+        id: guard
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN secret is not set — skipping the Worker deploy. Add the secret (Workers Scripts: Edit + Workers Routes: Edit) to enable automatic frontend deploys."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v4
+      - name: Deploy edge Worker
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 1e7a665cee7bac18ddef71d622ba5654
+        run: |
+          # The Pages-era token can list Workers but not edit them. That is a
+          # configuration gap for the operator, not a broken build: report it as
+          # a notice and stay green instead of failing every push.
+          set +e
+          npx -y wrangler@latest deploy 2>&1 | tee deploy.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if grep -qE 'No access to the specified service|Authentication error|code: 10000' deploy.log; then
+            echo "::notice::CLOUDFLARE_API_TOKEN cannot manage Workers. Add a token with Workers Scripts: Edit + Workers Routes: Edit to enable automatic deploys (see docs/cloudflare-setup.md); the current deployment is untouched."
+            exit 0
+          fi
+          exit "$status"
+

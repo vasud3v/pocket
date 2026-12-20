@@ -1,0 +1,89 @@
+name: Fleet watchdog
+
+# One watchdog for the whole fleet. Every 30 minutes it inspects the latest
+# catbox-fleet.yml run at JOB level (one job per leg: supabase, hub,
+# spoke-1..5). Legs whose job ended non-success are re-dispatched by name via
+# the `roles` input -- healthy legs are never touched, because each leg has
+# its own concurrency group (session-<grp>).
+#
+# Crash-loop circuit breaker: if the last N completed fleet runs all finished
+# fast (< FAST_FAIL_MINUTES), it stops re-dispatching and says so; fix the
+# cause and dispatch manually once.
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: fleet-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: re-dispatch dead legs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Decide and re-dispatch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WF: catbox-fleet.yml
+          ALL_ROLES: '["supabase","hub","spoke-1","spoke-2","spoke-3","spoke-4","spoke-5"]'
+          CRASH_LOOP_LIMIT: 3
+          FAST_FAIL_MINUTES: 10
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+
+          latest="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$GITHUB_DEFAULT_BRANCH&per_page=1" --jq '.workflow_runs[0].id // 0')"
+          if [ "$latest" = "0" ]; then
+            echo "Fleet workflow has never run; booting all legs."
+            gh workflow run "$WF" -f roles="$ALL_ROLES"
+            exit 0
+          fi
+
+          status="$(gh api "repos/$repo/actions/runs/$latest" --jq .status)"
+          if [ "$status" != "completed" ]; then
+            echo "Fleet run $latest still $status; nothing to do."
+            exit 0
+          fi
+
+          # Dead legs: jobs in the latest run whose conclusion is not success.
+          dead="$(gh api "repos/$repo/actions/runs/$latest/jobs?per_page=20" --jq -r '
+            [.jobs[]
+              | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
+              | .name] | join(" ")' 2>/dev/null || true)"
+          # job names look like: "session (supabase)" / "session (spoke-3)"
+          grps=""
+          for n in $dead; do
+            grp="$(printf '%s' "$n" | sed -n 's/^session[^(]*(\(.*\))$/\1/p')"
+            [ -n "$grp" ] && grps="$grps $grp"
+          done
+          grps="$(printf '%s\n' $grps | sort -u | tr '\n' ' ' | sed 's/ *$//')"
+
+          if [ -z "$grps" ]; then
+            echo "All legs in run $latest succeeded; nothing to do."
+            exit 0
+          fi
+
+          # Crash-loop circuit breaker: N most recent completed runs all fast.
+          fast="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$GITHUB_DEFAULT_BRANCH&per_page=$CRASH_LOOP_LIMIT&status=completed" --jq '
+            [.workflow_runs[]
+              | select(((.updated_at | fromdate) - (.run_started_at | fromdate)) < 600)]
+            | length' 2>/dev/null || echo 0)"
+          if [ "${fast:-0}" -ge "$CRASH_LOOP_LIMIT" ]; then
+            echo "::error::Crash loop detected: last $CRASH_LOOP_LIMIT fleet runs all failed fast. NOT re-dispatching legs:$grps. Fix the cause, then dispatch manually."
+            exit 1
+          fi
+
+          json="["
+          sep=""
+          for g in $grps; do json="$json$sep\"$g\""; sep=","; done
+          json="$json]"
+          echo "Re-dispatching dead legs: $json"
+          gh workflow run "$WF" -f roles="$json"

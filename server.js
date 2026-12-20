@@ -1,0 +1,1781 @@
+'use strict';
+
+// File host API and file serving. Browser pages and static UI assets are not included.
+
+require('./bootstrap');
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { once } = require('events');
+const express = require('express');
+const multer = require('multer');
+
+const { config, publicUrl } = require('./src/config');
+const { getStorage } = require('./src/storage');
+const jobs = require('./src/jobs');
+const uploadSessions = require('./src/uploadSessions');
+const hfUpload = require('./src/hfUpload');
+const db = require('./src/dbAdapter');
+const util = require('./src/util');
+const api = require('./src/api');
+const auth = require('./src/auth');
+const adminAuth = require('./src/adminAuth');
+const bruteForce = require('./src/bruteForce');
+const runtimeFlags = require('./src/runtimeFlags');
+const adminApi = require('./src/adminApi');
+const metadataMirror = require('./src/metadataMirror');
+const nodeRouting = require('./src/nodeRouting');
+const mediaCache = require('./src/mediaCache');
+const { mediaVersion } = require('./src/mediaVersion');
+const edgeWarm = require('./src/edgeWarm');
+const derivative = require('./src/derivative');
+const derivativeProgress = require('./src/derivativeProgress');
+const storyboard = require('./src/storyboard');
+const heatmap = require('./src/heatmap');
+const apiTokens = require('./src/apiTokens');
+const hls = require('./src/hls');
+// Registers the Discord-storage conversion queuer at boot; without it the hub's
+// recovery sweep has no queuer for files that spokes stored (see
+// derivative.resumePending).
+require('./src/discordDerivative');
+const cache = require('./src/cache');
+const edgePurge = require('./src/edgePurge');
+
+const app = express();
+app.disable('x-powered-by');
+
+// Wrap async route handlers so a rejected promise reaches Express's error
+// handler instead of hanging the request (Express 4 does not await handlers).
+function asyncRoute(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
+// Behind a reverse proxy, honour X-Forwarded-* so publicUrl builds correctly.
+// Exactly ONE proxy hop is trusted: with `true`, Express would take the
+// LEFTMOST X-Forwarded-For entry, which an attacker fully controls (Cloudflare
+// APPENDS the real client IP, so spoofed entries stay in front) — that defeated
+// every per-IP throttle and the admin attempt limiter (audit F1).
+if (process.env.TRUST_PROXY === '1') {
+  app.set('trust proxy', 1);
+  // Cloudflare's CF-Connecting-IP is set by our own edge on every request and
+  // cannot be smuggled through it, so it is the authoritative client address.
+  app.use((req, res, next) => {
+    const cf = req.get('cf-connecting-ip');
+    if (cf) Object.defineProperty(req, 'ip', { value: cf, configurable: true });
+    next();
+  });
+}
+
+/* ------------------------------ middleware ------------------------------ */
+
+app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+
+// Coarse per-IP throttle for the upload endpoints.
+const uploadHits = new Map();
+function makeThrottle({ windowMs, max, name }) {
+  // Fixed-window per-IP limiter, shared shape with the upload throttle.
+  // Separate maps per name so one endpoint's budget never starves another's.
+  const hits = new Map();
+  return function throttle(req, res, next) {
+    if (req.method !== 'POST') return next();
+    const now = Date.now();
+    const ip = req.ip || 'unknown';
+    let entry = hits.get(ip);
+    if (!entry || now - entry.start > windowMs) {
+      entry = { start: now, count: 0 };
+      hits.set(ip, entry);
+      if (hits.size > 5000) {
+        for (const [key, value] of hits) if (now - value.start > windowMs) hits.delete(key);
+      }
+    }
+    entry.count++;
+    const resetAt = entry.start + windowMs;
+    res.setHeader('X-RateLimit-Limit', String(max));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, max - entry.count)));
+    res.setHeader('X-RateLimit-Reset', String(Math.floor(resetAt / 1000)));
+    if (entry.count > max) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((resetAt - now) / 1000))));
+      return res.status(429).type('text/plain').send(`Slow down a little, okay?`);
+    }
+    next();
+  };
+}
+function uploadThrottle(req, res, next) {
+  if (req.method !== 'POST') return next();
+  const now = Date.now();
+  const ip = req.ip || 'unknown';
+  let entry = uploadHits.get(ip);
+  if (!entry || now - entry.start > config.rateLimit.windowMs) {
+    entry = { start: now, count: 0 };
+    uploadHits.set(ip, entry);
+  }
+  entry.count++;
+  const resetAt = entry.start + config.rateLimit.windowMs;
+  res.setHeader('X-RateLimit-Limit', String(config.rateLimit.maxUploads));
+  res.setHeader('X-RateLimit-Remaining', String(Math.max(0, config.rateLimit.maxUploads - entry.count)));
+  res.setHeader('X-RateLimit-Reset', String(Math.floor(resetAt / 1000)));
+  if (entry.count > config.rateLimit.maxUploads) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((resetAt - now) / 1000))));
+    return res.status(429).type('text/plain').send('Slow down a little, okay?');
+  }
+  next();
+}
+app.use(['/user/api.php', '/litterbox/api.php', '/api/hf/uploads'], uploadThrottle);
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, config.tmpDir),
+    filename: (req, file, cb) => cb(null, `up_${crypto.randomBytes(12).toString('hex')}`),
+  }),
+  limits: { fileSize: config.maxFileSize, files: 1 },
+});
+
+// Multer writes a partial temp file before our handler runs. A client that
+// disconnects mid-body — or a rejected/oversized file — would otherwise leave
+// that orphan behind forever. Release the staged path once a job owns it.
+function safeUpload(req, res, next) {
+  upload.single('fileToUpload')(req, res, err => {
+    const staged = (err && err.file && err.file.path) || (req.file && req.file.path);
+    const drop = () => { if (staged) fs.promises.unlink(staged).catch(() => {}); };
+    if (err) {
+      drop();
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        // Machine-readable hint: anything above the Discord ceiling belongs on
+        // the presigned bucket path, not retried here.
+        res.setHeader('X-Upload-Target', 'large');
+        if (config.large.enabled) {
+          return res.status(413).type('text/plain').send(
+            `Files up to ${util.humanSize(config.maxFileSize)} go to Discord. Larger files (up to ${util.humanSize(config.large.maxObjectSize)}) use the direct bucket upload.`,
+          );
+        }
+        return res.status(413).type('text/plain').send(`That file is larger than the ${util.humanSize(config.maxFileSize)} limit.`);
+      }
+      if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+        return res.status(400).type('text/plain').send('No file was supplied.');
+      }
+      console.error('multipart error:', err);
+      return res.status(400).type('text/plain').send('The upload could not be read.');
+    }
+    if (staged) {
+      let released = false;
+      req.releaseStaged = () => { released = true; };
+      const cleanup = () => { if (!released) drop(); };
+      req.on('aborted', cleanup);
+      res.on('close', () => { if (!res.writableFinished) cleanup(); });
+    }
+    next();
+  });
+}
+
+// A spoke is reachable only through its per-session public tunnel. Require the
+// hub secret so a discovered tunnel URL cannot be abused for direct uploads.
+// The hub always sends this header when it forwards a staging file.
+function spokeAuth(req, res, next) {
+  if (config.nodeMode) {
+    const secret = process.env.NODE_UPLOAD_SECRET;
+    if (!secret || req.get('X-Catbox-Secret') !== secret) {
+      return res.status(403).type('text/plain').send('Forbidden.');
+    }
+  }
+  next();
+}
+
+app.use(auth.sessionMiddleware);
+app.use(adminAuth.middleware);
+// Personal API tokens (ShareX / CLI) authenticate the upload API only, with
+// `Authorization: Bearer mwp_...` or `X-API-Key`. Cookie sessions still work.
+app.use('/user/api.php', apiTokens.authenticateMiddleware);
+
+// Operator-controlled maintenance switch. Only upload writes are paused;
+// downloads, account pages and the admin console itself keep working.
+app.use(['/user/api.php', '/litterbox/api.php', '/api/uploads', '/api/hf/uploads'], (req, res, next) => {
+  if (req.method !== 'GET' && runtimeFlags.get().uploadsPaused) {
+    return res.status(503).type('text/plain; charset=utf-8').send('Uploads are temporarily paused for maintenance.');
+  }
+  next();
+});
+
+// Short, resumable browser uploads. The signed token is a capability: each
+// chunk and the final commit are independently authenticated and short-lived.
+// Spokes only accept hub-forwarded multipart uploads; they never claim jobs.
+if (!config.nodeMode) {
+  uploadSessions.register(app, {
+    enqueue: details => jobs.enqueue(details),
+  });
+  // Large uploads (> MAX_FILE_SIZE) go straight to object storage with
+  // presigned URLs. Registered only on the hub, which is the only process that
+  // holds the storage credentials and the metadata write path.
+  hfUpload.register(app);
+}
+
+// Browser experience and static assets.
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders(res, filePath) {
+    const name = path.basename(filePath).toLowerCase();
+    // The SPA shell and its entry scripts must revalidate so bugfix deploys
+    // take effect immediately (a stale cached app.js caused misleading errors).
+    // sw.js is in this list too: a stale media service worker would keep
+    // answering range requests from an old cache policy.
+    if (name === 'index.html' || name === 'app.js' || name === 'timeline.js' || name === 'timeline.css' || name === 'player.css' || name === 'sw.js' || name === 'upload-queue.js' || name === 'batch-ui.js') {
+      // no-transform asks the CDN to deliver the document as written. Cloudflare
+      // otherwise appends its own analytics beacon and bot-detection script to
+      // the HTML, and both show up in the console as failed resources.
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      return;
+    }
+    // Hashed/versioned static assets can be cached longer.
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+  },
+}));
+
+// Operator console and its API. Registered before the generic catch-all so
+// /admin resolves to the console instead of the public SPA shell. There is one
+// admin console on the hub; spokes do not expose one.
+if (!config.nodeMode) adminApi.register(app);
+
+/* ------------------------------- API ---------------------------------- */
+
+// Public runtime configuration so the browser can enforce the same ceiling as
+// the server. No secrets are ever exposed here.
+app.get('/api/config', (req, res) => {
+  res.json({
+    maxFileSize: config.maxFileSize,
+    maxFileSizeHuman: util.humanSize(config.maxFileSize),
+    // The large-upload path (presigned, direct-to-bucket). `maxUploadSize` is
+    // the absolute ceiling; `largeUploads` tells the browser whether the path
+    // exists at all, so it can show the right message instead of guessing.
+    maxUploadSize: config.maxUploadSize,
+    maxUploadSizeHuman: util.humanSize(config.maxUploadSize),
+    // Reflects a real bucket, not just configuration: if every account is out
+    // the browser should not offer the path at all.
+    largeUploads: Boolean(config.large.enabled && !config.nodeMode && (hfPoolState() ? hfPoolState().isAvailable() : false)),
+    largeUploadRequiresAccount: true,
+    largeUploadAccountThreshold: config.large.requireAccountAbove,
+    // One description of the storage split, used by the uploader copy and by
+    // API clients that route on size themselves.
+    routing: config.routing,
+    // Non-secret view of the bucket fleet: who is healthy, who is full.
+    largeStorage: (() => {
+      const pool = hfPoolState();
+      return pool ? pool.snapshot() : { enabled: false, available: false, accounts: [] };
+    })(),
+    // How many bucket parts the browser may upload at once.
+    largePartConcurrency: config.large.partConcurrency,
+    largeUploadVisibility: {
+      options: config.large.visibilityOptions,
+      default: config.large.defaultVisibility,
+      selectable: config.large.visibilitySelectable,
+    },
+    transport: config.discord.transport,
+    batchConcurrency: config.batching.concurrency,
+    batchMaxConcurrency: config.batching.maxConcurrency,
+    adaptiveBatches: config.batching.adaptive,
+    maxBatchFiles: config.batching.maxFiles,
+    experimental: true,
+  });
+});
+
+// Internal endpoint used by node workers after a successful Discord write.
+// Guarded by a shared secret; never exposed to browsers.
+app.post('/internal/files', express.json({ limit: '64kb' }), asyncRoute(async (req, res) => {
+  const secret = process.env.NODE_UPLOAD_SECRET;
+  if (!secret || req.get('X-Catbox-Secret') !== secret) {
+    return res.status(401).type('text/plain').send('Unauthorized.');
+  }
+  const b = req.body || {};
+  const originalName = b.original_name || b.originalName;
+  if (!b.name || !originalName || !b.mime || !Number.isFinite(Number(b.size))) {
+    return res.status(400).json({ error: 'Incomplete metadata.' });
+  }
+  const metadata = {
+    name: b.name,
+    ownerHash: b.owner_hash || b.ownerHash || null,
+    originalName,
+    mime: b.mime,
+    size: Number(b.size),
+    sha256: b.sha256 || null,
+    expiresAt: b.expires_at || b.expiresAt || null,
+    botId: b.bot_id || b.botId || null,
+    channelId: b.channel_id || b.channelId || null,
+    messageId: b.message_id || b.messageId || null,
+    attachmentId: b.attachment_id || b.attachmentId || null,
+    cdnUrl: b.cdn_url || b.cdnUrl || null,
+    cdnExpiresAt: b.cdn_expires_at || b.cdnExpiresAt || null,
+    status: b.status || 'ready',
+  };
+  try {
+    await db.recordFile(metadata);
+    return res.status(201).json({ ok: true });
+  } catch (err) {
+    // Discord already has the durable bytes. Journal the metadata and let the
+    // sweep replay it, so the node does not re-upload and create an orphan.
+    console.error('internal recordFile failed; journaling for replay:', err.message);
+    try {
+      await db.addJournal({
+        jobId: b.job_id || '',
+        fileName: b.name,
+        stage: 'metadata',
+        error: err.message,
+        metadata,
+      });
+      return res.status(202).json({ ok: true, pending: true });
+    } catch (journalErr) {
+      console.error('journal write failed:', journalErr.message);
+      return res.status(500).json({ error: 'Could not record file.' });
+    }
+  }
+}));
+
+// Node reports an orphan it could not reach the control plane to record. The
+// sweep records the metadata from here (or flags it for manual cleanup).
+app.post('/internal/journal', express.json({ limit: '64kb' }), asyncRoute(async (req, res) => {
+  const secret = process.env.NODE_UPLOAD_SECRET;
+  if (!secret || req.get('X-Catbox-Secret') !== secret) {
+    return res.status(401).type('text/plain').send('Unauthorized.');
+  }
+  const b = req.body || {};
+  if (!b.job_id && !b.file_name) return res.status(400).json({ error: 'job_id or file_name is required.' });
+  await db.addJournal({
+    jobId: b.job_id || '', fileName: b.file_name || null, stage: b.stage || 'metadata',
+    error: b.error || null, metadata: b.metadata || null, attempts: Number(b.attempts) || 0,
+  });
+  res.status(201).json({ ok: true });
+}));
+
+// Manually trigger a reconciliation pass (used by operators and tests).
+app.post('/internal/journal/reconcile', (req, res) => {
+  const secret = process.env.NODE_UPLOAD_SECRET;
+  if (!secret || req.get('X-Catbox-Secret') !== secret) {
+    return res.status(401).type('text/plain').send('Unauthorized.');
+  }
+  jobs.reconcileJournal({ force: true })
+    .then(() => res.json({ ok: true }))
+    .catch(err => res.status(500).json({ error: err.message }));
+});
+
+// Operational metrics for dashboards and health checks. Aggregate counters
+// only — no tokens, filenames or user data are exposed.
+// Each data source is isolated: a failure in one (for example a transient
+// Supabase outage) degrades that field instead of 500-ing the whole metrics
+// endpoint.
+// Last reclaim pass: how much duplicate storage was freed and when. Registered
+// here, with the other API routes, so the SPA catch-all cannot swallow it.
+const reclaimState = { running: false, lastRun: 0, freedBytes: 0, dropped: 0 };
+app.get('/api/reclaim', (req, res) => res.json({
+  ok: true,
+  lastRun: reclaimState.lastRun,
+  running: reclaimState.running,
+  freedBytes: reclaimState.freedBytes,
+  dropped: reclaimState.dropped,
+}));
+
+// Seek-bar hover storyboards: JSON metadata (202 while the sheet is being
+// rendered) and the sprite sheet image itself. See src/storyboard.js.
+app.get('/api/storyboard/:name', asyncRoute(storyboard.handleMeta));
+app.get('/api/storyboard/:name/sheet.jpg', asyncRoute(storyboard.handleSheet));
+
+// "Most replayed" heat map: aggregate watch/rewind density per video.
+// See src/heatmap.js.
+app.get('/api/heatmap/:name', asyncRoute(heatmap.handleGet));
+app.post('/api/heatmap/:name', express.json({ limit: '8kb' }), asyncRoute(heatmap.handlePost));
+
+// Personal API tokens for ShareX and scripts: list, create, revoke.
+apiTokens.register(app);
+
+// Adaptive-bitrate HLS: master playlist and per-rendition media playlists.
+// Media segments are byte-range requests to /files/:name?stream=1&hls=1&q=N.
+app.get('/api/hls/:name/master.m3u8', asyncRoute(async (req, res) => {
+  const name = String(req.params.name || '');
+  if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+  const row = await mediaCache.getRow(name, () => db.getFile(name));
+  if (!row || (row.expires_at && row.expires_at <= Date.now())) return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+  return hls.sendMaster(res, row);
+}));
+app.get('/api/hls/:name/:variant', asyncRoute(async (req, res) => {
+  const name = String(req.params.name || '');
+  if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+  const row = await mediaCache.getRow(name, () => db.getFile(name));
+  if (!row || (row.expires_at && row.expires_at <= Date.now())) return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+  return hls.sendVariant(res, row, req.params.variant);
+}));
+
+// Live conversion status for the files a page is showing. Cheap on purpose:
+// it reads an in-memory map and never touches storage or the database.
+app.get('/api/progress', (req, res) => {
+  const names = String(req.query.names || '').split(',').map(n => n.trim()).filter(Boolean).slice(0, 40);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, jobs: derivativeProgress.snapshot(names) });
+});
+
+app.get('/api/metrics', asyncRoute(async (req, res) => {
+  let jobs = null;
+  if (db.getDb && db.getDb()) {
+    try {
+      const row = db.getDb().prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+           SUM(CASE WHEN status = 'uploading' THEN 1 ELSE 0 END) AS uploading,
+           SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ready,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+        FROM upload_jobs`
+      ).get();
+      jobs = {
+        queued: row.queued || 0, uploading: row.uploading || 0,
+        ready: row.ready || 0, failed: row.failed || 0,
+      };
+    } catch (err) {
+      console.warn('[hub] metrics jobs query failed:', err.message);
+    }
+  }
+  let journal = null;
+  if (typeof db.journalStats === 'function') {
+    try {
+      journal = await db.journalStats();
+    } catch (err) {
+      console.warn('[hub] metrics journal stats failed:', err.message);
+    }
+  }
+  let nodeRows = [];
+  try {
+    nodeRows = await getNodeRegistry();
+  } catch (err) {
+    console.warn('[hub] metrics node registry failed:', err.message);
+  }
+  let storageStats = null;
+  try {
+    const storage = getStorage();
+    storageStats = typeof storage.stats === 'function' ? storage.stats() : null;
+  } catch (err) {
+    console.warn('[hub] metrics storage stats failed:', err.message);
+  }
+  res.json({
+    ok: true,
+    backend: db.backend || 'sqlite',
+    storage: config.discord.transport,
+    cache: cache.health(),
+    edgePurge: edgePurge.configured(),
+    edgeWarm: edgeWarm.enabled(),
+    large: (() => {
+      const pool = hfPoolState();
+      return pool ? pool.snapshot() : { enabled: false, available: false, accounts: [] };
+    })(),
+    edgeWarmQueue: edgeWarm.stats(),
+    derivative: {
+      queued: derivative.queueDepth(),
+      max: derivative.maxPending(),
+      dropped: derivative.droppedCount(),
+      // The worker pool: how many encodes run at once, how many may, and the
+      // thread budget each one gets.
+      ...derivative.poolState(),
+      live: derivativeProgress.activeCount(),
+      // How much of this session's 330-minute budget is left for new work.
+      sessionMinutesLeft: Math.max(0, Math.round(derivative.sessionRemainingMs() / 60000)),
+      // Bytes not spent because a duplicate original was removed after a
+      // lossless remux, and how many files that was.
+      storageEconomy: hfUpload.storageEconomy ? hfUpload.storageEconomy() : null,
+    },
+    storyboard: storyboard.metrics(),
+    jobs,
+    journal,
+    discord: storageStats,
+    staging: {
+      bytes: nodeRows.reduce((sum, n) => sum + (Number(n.staged_bytes) || 0), 0),
+      files: nodeRows.reduce((sum, n) => sum + (Number(n.staged_files) || 0), 0),
+    },
+    nodes: nodeRows.map(n => ({
+      id: n.node_id, status: n.status, pending: n.pending, active: n.active,
+      draining: Boolean(n.draining), stagedBytes: n.staged_bytes || 0,
+      stagedFiles: n.staged_files || 0, lastHeartbeat: n.last_heartbeat,
+    })),
+    uptimeSeconds: Math.floor(process.uptime()),
+  });
+}));
+
+// Node registry consumed by the Cloudflare Worker for least-loaded routing.
+app.get('/api/nodes', asyncRoute(async (req, res) => {
+  let registered = [];
+  // 'ok' when the registry was actually read, 'unavailable' when the metadata
+  // backend failed. Callers must not read an unavailable registry as "zero
+  // healthy spokes": during a Supabase restart the watchman did exactly that
+  // and dispatched a doomed session for every spoke (2026-12-16).
+  let registry = 'ok';
+  try {
+    registered = (await getNodeRegistry()).map(node => ({
+      id: node.node_id,
+      url: node.web_url,
+      status: node.status,
+      pending: node.pending,
+      active: node.active,
+      draining: node.draining,
+      stagedBytes: node.staged_bytes || 0,
+      stagedFiles: node.staged_files || 0,
+      lastHeartbeat: node.last_heartbeat,
+    }));
+  } catch (err) {
+    // Transient registry failure must not break the node list; serve an
+    // empty list so clients keep working, but say the registry is missing.
+    registry = 'unavailable';
+    console.warn('[hub] node registry unavailable:', err.message);
+  }
+  if (registered.length) return res.json({ nodes: registered, registry });
+  // Local/SQLite fallback used before any node has sent a heartbeat.
+  const fallback = String(process.env.NODE_REGISTRY || '');
+  let nodes = [];
+  try { nodes = fallback ? JSON.parse(fallback) : []; } catch { nodes = []; }
+  res.json({ nodes: Array.isArray(nodes) ? nodes : [], registry });
+}));
+
+app.post('/internal/nodes/heartbeat', express.json({ limit: '16kb' }), asyncRoute(async (req, res) => {
+  const secret = process.env.NODE_UPLOAD_SECRET;
+  if (!secret || req.get('X-Catbox-Secret') !== secret) {
+    return res.status(401).type('text/plain').send('Unauthorized.');
+  }
+  const b = req.body || {};
+  if (!b.node_id) return res.status(400).json({ error: 'node_id is required.' });
+  await db.upsertNode({
+    nodeId: String(b.node_id),
+    hostname: b.hostname,
+    webUrl: b.web_url || b.webUrl || '',
+    pending: Number(b.pending) || 0,
+    active: Number(b.active) || 0,
+    draining: b.draining ? 1 : 0,
+    stagedBytes: Number(b.staged_bytes) || 0,
+    stagedFiles: Number(b.staged_files) || 0,
+    status: b.status || 'up',
+  });
+  // A heartbeat may introduce a new spoke or change its load. Make the cached
+  // registry reflect it on the very next routing decision / metrics read.
+  registryCache = null;
+  res.json({ ok: true });
+}));
+
+// Poll an async upload. Returns queued/uploading/ready/failed without bytes.
+app.get('/api/jobs/:id', asyncRoute(async (req, res) => {
+  const job = jobs.publicJob(await db.getJob(String(req.params.id || '')), req);
+  if (!job) return res.status(404).json({ error: 'Unknown job.' });
+  res.json(job);
+}));
+
+app.get('/api/dashboard', asyncRoute(async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Sign in to view your library.' });
+  let files;
+  let albums;
+  try {
+    files = await db.filesByOwner(req.user.userhash);
+    albums = await db.albumsByOwner(req.user.userhash);
+  } catch (err) {
+    // Metadata store unreachable (for example Supabase is down); do not
+    // turn a signed-in user into an error page.
+    return res.status(503).json({ error: 'Metadata store unavailable.' });
+  }
+  res.json({
+    user: { username: req.user.username, role: req.user.role || 'user', userhash: req.user.userhash },
+    files: files.map(file => ({
+      name: file.name,
+      originalName: file.original_name,
+      mime: file.mime,
+      size: file.size,
+      uploadedAt: file.uploaded_at,
+      // `url` is the shareable link (a watch page in a browser); `streamUrl`
+      // is the versioned byte URL the player should actually play.
+      url: publicUrl(req, `/files/${file.name}`),
+      streamUrl: publicUrl(req, `/files/${file.name}?stream=1&v=${mediaVersion(file)}`),
+      renditions: renditionUrls(req, file),
+      hlsUrl: hlsUrlFor(req, file),
+      // A conversion running right now (or one that finished a minute ago) so
+      // the card can say what is happening without a second request per file.
+      processing: derivativeProgress.describe(file.name),
+    })),
+    albums,
+  });
+}));
+
+app.get('/api/albums/:short', asyncRoute(async (req, res) => {
+  const album = await db.getAlbum(req.params.short);
+  if (!album) return res.status(404).json({ error: 'Album not found.' });
+  const files = await db.albumFiles(album.short);
+  // An album can be a wall of videos: warm the first few storyboards in the
+  // background so hovering their seek bars is instant instead of waiting on a
+  // cold render. The queue caps concurrent jobs, so this never hogs the CPU.
+  files.filter(file => mediaKindOf(file) === 'video').slice(0, 8)
+    .forEach(file => { storyboard.warm(file.name).catch(() => {}); });
+  // 'owned' lets the album page show the owner-only delete control without
+  // exposing the owner hash; deletealbum re-checks ownership server-side.
+  const owned = Boolean(req.user && album.owner_hash && req.user.userhash === album.owner_hash);
+  res.json({
+    album: { short: album.short, title: album.title, description: album.description, owned },
+    files: files.map(file => ({
+      name: file.name,
+      originalName: file.original_name,
+      mime: file.mime,
+      size: file.size,
+      url: publicUrl(req, `/files/${file.name}`),
+      streamUrl: publicUrl(req, `/files/${file.name}?stream=1&v=${mediaVersion(file)}`),
+      renditions: renditionUrls(req, file),
+      hlsUrl: hlsUrlFor(req, file),
+      // A conversion running right now (or one that finished a minute ago) so
+      // the card can say what is happening without a second request per file.
+      processing: derivativeProgress.describe(file.name),
+    })),
+  });
+}));
+
+/* -------------------------- hub / spoke routing ------------------------- */
+
+// The hub forwards synchronous multipart uploads to the least-loaded healthy
+// spoke so each bot can live in its own repo. Any failure falls back to the
+// local storage path, so a dead spoke never becomes a user-visible outage.
+// Async uploads stay local: their job ids are owned by this process.
+// Node registry snapshot. Under load every upload previously made its own live
+// Supabase round-trip just to pick a target; 80 concurrent uploads meant 80
+// concurrent reads and starved the control-plane endpoints (/api/nodes,
+// /api/metrics) when Supabase or the tunnel was busy. Heartbeats are 15s apart,
+// so a 3s snapshot is fresh enough for load-aware routing. A stale snapshot is
+// kept on errors so a transient registry failure never breaks upload routing.
+const REGISTRY_TTL_MS = Math.max(500, parseInt(process.env.NODE_REGISTRY_TTL_MS || '3000', 10));
+let registryCache = null;
+let registryCacheAt = 0;
+async function getNodeRegistry() {
+  const now = Date.now();
+  if (registryCache && now - registryCacheAt < REGISTRY_TTL_MS) return registryCache;
+  try {
+    registryCache = await db.listNodes();
+    registryCacheAt = now;
+  } catch (err) {
+    if (!registryCache) throw err;
+    console.warn('[hub] node registry refresh failed, using stale snapshot:', err.message);
+  }
+  return registryCache;
+}
+
+let routeCursor = 0;
+// Live in-flight upload count, published in spoke heartbeats so the hub can
+// route by actual pressure instead of assuming every runner is idle.
+let activeUploads = 0;
+function asyncMode(req) {
+  const value = String(req.get('X-Catbox-Async') || '').toLowerCase();
+  if (value === '1') return 'always';
+  if (value === 'if-overloaded') return 'if-overloaded';
+  return 'off';
+}
+
+async function cleanupStaged(req) {
+  if (typeof req.releaseStaged === 'function') req.releaseStaged();
+  const staged = req.file && req.file.path;
+  if (staged) await fs.promises.unlink(staged).catch(() => {});
+}
+
+// Refuse only when there is nowhere left to send the bytes. A healthy spoke or
+// an idle local bot bucket is enough to admit the request, so normal traffic
+// never sees a 503 just because one runner is busy.
+async function checkAdmission() {
+  try {
+    const now = Date.now();
+    const nodes = (await getNodeRegistry()).filter(node =>
+      node && node.web_url
+      && node.status !== 'down' && node.status !== 'unhealthy' && !node.draining
+      && (now - (Number(node.last_heartbeat) || 0)) <= config.nodeStaleAfterMs
+    );
+    const spokeSaturated = !nodes.length
+      || nodes.every(node => nodeRouting.score(node) >= config.admission.nodeSaturationScore);
+    const storage = getStorage();
+    const stats = storage && typeof storage.stats === 'function' ? storage.stats() : null;
+    const buckets = stats && stats.buckets;
+    const localSaturated = activeUploads >= config.admission.localActiveMax
+      || Boolean(buckets && (buckets.waiters > 0 || buckets.blockedMs > 0));
+    return { admitted: !(spokeSaturated && localSaturated), stats };
+  } catch (err) {
+    console.warn('[admission] check failed, admitting request:', err.message);
+    return { admitted: true, stats: null };
+  }
+}
+
+function overloadRetryAfter(stats) {
+  const buckets = stats && stats.buckets;
+  const ms = buckets ? Math.max(buckets.blockedMs || 0, buckets.resetMs || 0) : 0;
+  if (ms <= 0) return config.admission.retryAfterSeconds;
+  return Math.min(120, Math.max(1, Math.ceil(ms / 1000)));
+}
+
+function trackActiveUploads(handler) {
+  return async (req, res) => {
+    activeUploads += 1;
+    let done = false;
+    const finish = () => { if (!done) { done = true; activeUploads -= 1; } };
+    res.once('finish', finish);
+    res.once('close', finish);
+    // Browsers already stream chunks through /api/uploads; admission applies to
+    // whole-body multipart uploads only, and never to delete/album operations.
+    if (req.file && asyncMode(req) !== 'always') {
+      const admission = await checkAdmission();
+      if (!admission.admitted) {
+        if (asyncMode(req) === 'if-overloaded') {
+          // Same staged body, but the job runner owns it from here. The plain
+          // synchronous contract is untouched for clients with no header.
+          req.headers['x-catbox-async'] = '1';
+          return handler(req, res);
+        }
+        res.setHeader('Retry-After', String(overloadRetryAfter(admission.stats)));
+        finish();
+        await cleanupStaged(req);
+        return res.status(503).type('text/plain').send('Uploads are temporarily busy. Please retry shortly.');
+      }
+    }
+    return handler(req, res);
+  };
+}
+
+async function handleHubUpload(req, res, localHandler) {
+  const forwardable = !config.nodeMode
+    && req.file
+    && req.get('X-Catbox-Async') !== '1';
+  if (!forwardable) return localHandler(req, res);
+
+  let node = null;
+  try {
+    node = nodeRouting.pickNode(await getNodeRegistry(), undefined, undefined, routeCursor++);
+  } catch (err) {
+    console.warn('[hub] node registry unavailable:', err.message);
+  }
+  if (!node) return localHandler(req, res);
+
+  try {
+    const result = await nodeRouting.forwardUpload(node, req);
+    if (result.status >= 200 && result.status < 300 && /^https?:\/\//.test(result.text)) {
+      // The spoke stored the bytes, so the hub's staged copy is no longer
+      // needed. The local handler normally does this; do it here as well.
+      const staged = req.file && req.file.path;
+      if (typeof req.releaseStaged === 'function') req.releaseStaged();
+      if (staged) await fs.promises.unlink(staged).catch(() => {});
+      // A spoke builds its link from its own PUBLIC_BASE_URL, which is not the
+      // public origin (spokes answered spokeN.mew-pocket.de5.net, a host that
+      // does not resolve, and a quick-tunnel host dies with its session). The
+      // bytes live in shared storage, so re-home the link on the hub origin.
+      let link = result.text.trim();
+      try {
+        const parsed = new URL(link);
+        link = publicUrl(req, `${parsed.pathname}${parsed.search}`);
+      } catch { /* keep the spoke URL verbatim */ }
+      return res.status(result.status).type('text/plain; charset=utf-8').send(link);
+    }
+    // A spoke that is itself overloaded is only a hard failure when there is
+    // no spare local capacity either; otherwise keep the existing local fallback.
+    if ((result.status === 429 || result.status === 503) && !(await checkAdmission()).admitted) {
+      for (const [name, value] of Object.entries(result.headers || {})) res.setHeader(name, value);
+      if (!res.getHeader('Retry-After')) res.setHeader('Retry-After', String(config.admission.retryAfterSeconds));
+      await cleanupStaged(req);
+      return res.status(result.status).type('text/plain').send('Uploads are temporarily busy. Please retry shortly.');
+    }
+    throw new Error(`spoke returned ${result.status}: ${result.text.slice(0, 120)}`);
+  } catch (err) {
+    console.warn(`[hub] forward to ${node.node_id || node.id} failed: ${err.message}; using local upload`);
+    return localHandler(req, res);
+  }
+}
+
+function localApiUpload(req, res) {
+  api.handleApi(req, res).catch(err => {
+    console.error('api error:', err);
+    if (res.headersSent) return;
+    if (isDbUnavailable(err)) return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+    res.status(500).type('text/plain; charset=utf-8').send('Something went wrong. Please try again.');
+  });
+}
+
+// Multipart parsing first (file uploads); urlencoded bodies were parsed
+// by the global middleware above for the form-style request types.
+app.all('/user/api.php', spokeAuth, safeUpload, trackActiveUploads((req, res) => {
+  handleHubUpload(req, res, localApiUpload);
+}));
+
+/* ---------------------------- file serving ----------------------------- */
+
+const NAME_RE = /^[a-z0-9]{1,12}(\.[a-z0-9]{1,8})?$/i;
+
+const BOT_UA_RE = /(bot|crawler|spider|discord|twitter|facebookexternalhit|telegram|whatsapp|slack|linkedin|skype|embedly|pinterest)/i;
+
+function escHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function mediaKindOf(row) {
+  const mime = String(row.mime || '').toLowerCase();
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('image/')) return 'image';
+  const ext = String(row.name || '').split('.').pop().toLowerCase();
+  if (['mp4', 'webm', 'mov', 'm4v'].includes(ext)) return 'video';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg'].includes(ext)) return 'image';
+  return null;
+}
+
+// Browsers navigating straight to a media link get a watch page with the
+// Plyr player. Embed crawlers and non-HTML clients keep the direct
+// redirect/proxy delivery below (Discord unfurl depends on it), and
+// ?stream=1 always forces the raw bytes.
+function isWatchPageRequest(req, row) {
+  if (!mediaKindOf(row)) return false;
+  if (!String(req.headers.accept || '').includes('text/html')) return false;
+  if (BOT_UA_RE.test(String(req.headers['user-agent'] || ''))) return false;
+  return true;
+}
+
+// Ladder renditions with player-ready URLs (highest first), for the
+// dashboard/album APIs and the watch page quality selector.
+function renditionUrls(req, row) {
+  try {
+    const list = JSON.parse(row.preview_renditions || '[]');
+    if (!Array.isArray(list)) return [];
+    const version = mediaVersion(row);
+    return list
+      .filter(r => Number(r.height) > 0)
+      .sort((a, b) => b.height - a.height)
+      .map(r => ({
+        height: r.height,
+        codec: r.codec || null,
+        url: publicUrl(req, `/files/${row.name}?stream=1&q=${r.height}${r.codec ? `&codec=${encodeURIComponent(r.codec)}` : ''}&v=${version}`),
+      }));
+  } catch { return []; }
+}
+
+// Master playlist URL for adaptive streaming, or null when the file has no
+// HLS variants yet.
+function hlsUrlFor(req, row) {
+  const path = hls.masterPathFor(row);
+  return path ? publicUrl(req, path) : null;
+}
+
+// The name a browser should save the bytes under: the upload's own name, but
+// with the extension of whatever is actually being served (a converted .mkv is
+// an MP4, a .heic preview is a JPEG).
+function downloadNameFor(row, servedMime) {
+  const original = String((row && (row.original_name || row.name)) || 'file');
+  const base = original.replace(/\.[A-Za-z0-9]{1,8}$/, '') || 'file';
+  if (!servedMime) return original;
+  const wanted = util.extForMime(servedMime);
+  if (!wanted || wanted === 'bin') return original;
+  return `${base}.${wanted}`;
+}
+
+function sendWatchPage(req, res, row) {
+  const kind = mediaKindOf(row);
+  // Start the seek-bar storyboard before the browser even asks for it:
+  // rendering is a background job, so the first hover finds it ready.
+  if (kind === 'video') storyboard.warm(row.name).catch(() => {});
+  const title = escHtml(row.original_name || row.name);
+  const streamUrl = `/files/${encodeURIComponent(row.name)}?stream=1&v=${mediaVersion(row)}`;
+  const version = mediaVersion(row);
+  const fileUrl = `/files/${encodeURIComponent(row.name)}`;
+  // What the viewer downloads is the bytes that play, named for what they are.
+  // The original stays available next to it when a conversion kept it.
+  const downloadHref = `${fileUrl}?stream=1&download=1&v=${version}`;
+  const originalExt = (String(row.original_name || row.name).match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0];
+  const originalHref = `${fileUrl}?original=1&stream=1&download=1&v=${version}`;
+  const links = row.preview_status === 'ready' && row.preview_key && !row.original_dropped
+    ? `<a href="${downloadHref}">Download</a><a href="${originalHref}">Original${originalExt ? ` (${escHtml(originalExt.slice(1))})` : ''}</a>`
+    : `<a href="${downloadHref}">Download</a>`;
+  const renditions = kind === 'video' ? renditionUrls(req, row) : [];
+  const hlsMaster = kind === 'video' ? hls.masterPathFor(row) : null;
+  // Files converted before HLS existed get a one-time background remux the
+  // first time their watch page opens; the next load plays adaptively.
+  if (kind === 'video' && !hlsMaster) { try { hls.maybePackageRow(row); } catch { /* background */ } }
+  const hlsAttrs = hlsMaster
+    ? ` data-hls="${escHtml(hlsMaster)}" data-mwp-file="${escHtml(row.name)}"`
+    : '';
+  // A video that is being converted cannot play yet: say so on the page rather
+  // than showing a player that fails silently.
+  const liveState = derivativeProgress.describe(row.name);
+  const pending = row.preview_status === 'pending' || (liveState && liveState.busy);
+  const processing = pending
+    ? {
+      title: 'Converting this video so it plays everywhere',
+      note: 'The original still downloads below. This page updates by itself when the playable version is ready.',
+    }
+    : null;
+  const sourceTags = renditions.length > 1
+    ? renditions
+      .slice()
+      .sort((a, b) => (b.codec === 'av1' ? 1 : 0) - (a.codec === 'av1' ? 1 : 0) || (b.height || 0) - (a.height || 0))
+      .map(r => r.codec === 'av1'
+        ? `<source src="${escHtml(r.url)}" type='video/mp4; codecs="av01.0.05M.08"' size="${r.height}" data-codec="av1">`
+        : `<source src="${escHtml(r.url)}" type="video/mp4" size="${r.height}">`)
+      .join('')
+    : `<source src="${escHtml(streamUrl)}" type="video/mp4">`;
+  const media = kind === 'video'
+    ? (hlsMaster
+      // Adaptive stream first; the progressive sources stay as the fallback
+      // when hls.js is unavailable or every level fails.
+      ? `<video class="plyr-player" controls playsinline preload="auto"${hlsAttrs}>${sourceTags}</video>`
+      : (renditions.length > 1
+        // This page exists to play one file, so ask for the bytes immediately
+        // instead of waiting for a play click: the edge chunk cache answers the
+        // first range before the user reaches the button.
+        ? `<video class="plyr-player" controls playsinline preload="auto">${sourceTags}</video>`
+        : `<video class="plyr-player" controls playsinline preload="auto" src="${streamUrl}"></video>`))
+    : `<img class="watch-image" src="${streamUrl}" alt="${title}">`;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#221d27">
+<title>${title} · MewPocket</title>
+<link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
+<link rel="stylesheet" href="/vendor/plyr.css?v=3.7.8">
+${row.storage === 'hf' ? `<link rel="preconnect" href="https://huggingface.co" crossorigin>
+<link rel="dns-prefetch" href="//us.aws.cdn.hf.co">
+<link rel="dns-prefetch" href="//cas-bridge.xethub.hf.co">` : ''}
+<style>
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;min-height:100vh;padding:24px 16px;display:flex;align-items:center;justify-content:center;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(1100px 640px at 50% -12%,#2b1c34 0%,#171120 52%,#0b0810 100%)}
+main{width:min(1040px,100%);margin:0 auto}
+figure{margin:0}
+.plyr{--plyr-color-main:#f472b6;background:#050308}
+.watch-image{display:block;max-width:100%;max-height:82vh;margin:0 auto;border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.5)}
+figcaption{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 4px 0}
+figcaption .name{font-size:14.5px;font-weight:650;line-height:1.35;word-break:break-all;color:rgba(255,255,255,.95)}
+figcaption nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+figcaption nav a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid rgba(255,255,255,.14);border-radius:999px;background:rgba(255,255,255,.06);color:#fff;font-size:12.5px;font-weight:600;text-decoration:none;transition:background-color .16s ease,border-color .16s ease}
+figcaption nav a:hover{background:rgba(255,255,255,.13);border-color:rgba(255,255,255,.24);text-decoration:none}
+figcaption nav a:focus-visible{outline:2px solid #fdd5ea;outline-offset:2px}
+figcaption nav a:first-child{background:#f472b6;border-color:transparent;color:#1a1020;font-weight:700}
+figcaption nav a:first-child:hover{background:#f9a8d4}
+.processing{display:flex;flex-direction:column;gap:8px;margin:0 0 14px;padding:14px 16px;border-radius:14px;background:rgba(244,114,182,.1);border:1px solid rgba(244,114,182,.32);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.processing strong{font-size:15px;font-weight:650}
+.processing span{font-size:13px;color:rgba(255,255,255,.72)}
+.processing-track{height:6px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden}
+.processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
+</style>
+<link rel="stylesheet" href="/timeline.css?v=mewpocket-7">
+<link rel="stylesheet" href="/player.css?v=mewpocket-4">
+</head>
+<body class="watch-page">
+<main>
+<figure style="margin:0">
+${processing ? `<div class="processing" id="processing" role="status" aria-live="polite"><strong id="processing-title">${escHtml(processing.title)}</strong><span id="processing-note">${escHtml(processing.note)}</span><div class="processing-track"><i id="processing-bar"></i></div></div>` : ''}
+${media}
+<figcaption><span class="name">${title}</span><nav>${links}<a href="/">MewPocket home</a></nav></figcaption>
+</figure>
+</main>
+<script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
+${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
+<script src="/timeline.js?v=mewpocket-9" defer></script>
+${pending ? `<script>
+// Poll the conversion until the playable version exists, then reload onto it.
+(function(){
+  var name=${JSON.stringify(row.name)};
+  var box=document.getElementById('processing');
+  var bar=document.getElementById('processing-bar');
+  var note=document.getElementById('processing-note');
+  var reads={queued:'Waiting for its turn',download:'Fetching the original',probe:'Analysing the video',remux:'Repackaging',encode:'Converting',upload:'Finishing the converted file'};
+  function tick(){
+    fetch('/api/progress?names='+encodeURIComponent(name),{cache:'no-store'})
+      .then(function(r){return r.ok?r.json():null;})
+      .then(function(data){
+        var job=data&&data.jobs&&data.jobs[name];
+        if(!job){note.textContent='Waiting for its turn';return setTimeout(tick,4000);}
+        if(job.phase==='done'||job.phase==='skipped'){note.textContent='Ready. Reloading the player…';setTimeout(function(){location.reload();},800);return;}
+        if(job.phase==='failed'){note.textContent='The conversion failed, so the original is served instead.';if(box)box.style.borderColor='rgba(255,180,0,.5)';return;}
+        var label=reads[job.phase]||'Working';
+        note.textContent=Number.isFinite(job.percent)?label+' · '+Math.round(job.percent)+'%':label;
+        if(bar&&Number.isFinite(job.percent))bar.style.width=Math.max(2,job.percent)+'%';
+        setTimeout(tick,3000);
+      })
+      .catch(function(){setTimeout(tick,6000);});
+  }
+  tick();
+})();
+</script>` : ''}
+<script>
+// Start on the rendition that fits this connection instead of always the
+// highest: reorder the <source> elements before the browser picks one. The
+// quality menu still lists every rendition.
+(function(){
+  var video=document.querySelector('video.plyr-player');
+  if(!video)return;
+  // hls.js manages the ladder itself when the file has an adaptive stream.
+  if(video.hasAttribute('data-hls'))return;
+  var sources=[].slice.call(video.querySelectorAll('source'));
+  if(sources.length<2)return;
+  var conn=navigator.connection||{};
+  var type=String(conn.effectiveType||'');
+  var screenH=(window.innerHeight||0)*(window.devicePixelRatio||1);
+  var target;
+  if(conn.saveData||type==='slow-2g'||type==='2g')target=360;
+  else if(type==='3g')target=720;
+  else target=screenH>=1600?1440:screenH>=900?1080:720;
+  // An AV1 sidecar is the smallest copy of the same picture; it stays first so
+  // a browser that can decode it takes it and one that cannot skips to the
+  // H.264 sources behind it.
+  var av1=sources.filter(function(s){return s.getAttribute('data-codec')==='av1';});
+  var h264=sources.filter(function(s){return s.getAttribute('data-codec')!=='av1';});
+  h264.sort(function(a,b){
+    var da=Math.abs((Number(a.getAttribute('size'))||0)-target);
+    var db=Math.abs((Number(b.getAttribute('size'))||0)-target);
+    return da!==db?da-db:(Number(a.getAttribute('size'))||0)-(Number(b.getAttribute('size'))||0);
+  });
+  av1.sort(function(a,b){return (Number(b.getAttribute('size'))||0)-(Number(a.getAttribute('size'))||0);});
+  av1.concat(h264).forEach(function(source){video.appendChild(source);});
+
+  // Staying smooth matters more than the best pixels: if the chosen rendition
+  // stalls, step down to the next smaller one at the same position. It only
+  // ever steps down, so a flapping connection cannot ping-pong the player.
+  // Step-down ladder is the H.264 set: a stalled connection wants the copy
+  // every device can play, not a codec swap.
+  var ladder=h264.map(function(s){
+    return {url:s.getAttribute('src'),height:Number(s.getAttribute('size'))||0};
+  }).sort(function(a,b){return b.height-a.height;});
+  function active(){
+    var now=video.currentSrc||video.src||'';
+    for(var i=0;i<ladder.length;i++){if(now===ladder[i].url||now.indexOf(ladder[i].url)===0)return i;}
+    return 0;
+  }
+  var stallTimer=null;
+  function stepDown(){
+    var i=active();
+    if(i>=ladder.length-1)return;
+    var next=ladder[i+1],at=video.currentTime||0,wasPlaying=!video.paused;
+    video.src=next.url;
+    video.load();
+    video.addEventListener('loadedmetadata',function(){
+      try{video.currentTime=at;}catch(e){}
+      if(wasPlaying)video.play().catch(function(){});
+    },{once:true});
+  }
+  video.addEventListener('waiting',function(){
+    if(stallTimer)return;
+    stallTimer=setTimeout(function(){stallTimer=null;stepDown();},1800);
+  });
+  ['playing','canplay','pause'].forEach(function(ev){
+    video.addEventListener(ev,function(){if(stallTimer){clearTimeout(stallTimer);stallTimer=null;}});
+  });
+})();
+if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(){});}
+document.addEventListener('DOMContentLoaded',function(){
+  if(window.Plyr)document.querySelectorAll('video.plyr-player').forEach(function(v){
+    try{new Plyr(v,{controls:['play-large','play','rewind','fast-forward','progress','current-time','duration','mute','volume','settings','pip','fullscreen'],speed:{selected:1,options:[0.5,0.75,1,1.25,1.5,2]},seekTime:10,iconUrl:'/vendor/plyr-lucide.svg?v=2',keyboard:{global:false},tooltips:{controls:true,seek:true},invertTime:false});}catch(e){}
+  });
+  // Attach the adaptive stream after Plyr has initialised: initialising Plyr
+  // on an already MSE-attached element re-requests the blob URL (harmless but
+  // noisy in the console).
+  var first=document.querySelector('video.plyr-player');
+  if(first){
+    var master=first.getAttribute('data-hls');
+    if(master){
+      var Hls=window.Hls;
+      if(Hls&&Hls.isSupported()){
+        try{
+          var hls=new Hls({maxBufferLength:30,backBufferLength:30});
+          hls.loadSource(master);
+          hls.attachMedia(first);
+          window.__mwpHls=hls;
+          hls.on(Hls.Events.ERROR,function(_,data){
+            if(!data||!data.fatal)return;
+            try{hls.destroy();}catch(e){}
+            window.__mwpHls=null;
+            var src=first.querySelector('source');
+            if(src)first.src=src.getAttribute('src');
+            first.load();
+          });
+        }catch(e){}
+      }else if(first.canPlayType('application/vnd.apple.mpegurl')){
+        first.src=master;
+      }
+    }
+  }
+  if(window.MewTimeline)document.querySelectorAll('video.plyr-player').forEach(function(v){try{window.MewTimeline.attach(v);}catch(e){}});
+});
+</script>
+</body>
+</html>`;
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  return res.status(200).type('text/html; charset=utf-8').send(html);
+}
+
+async function serveFile(req, res) {
+  const name = String(req.params.name || '');
+  // Errors must never be pinned at the edge: a 404 cached while a preview was
+  // being replaced used to outlive the file itself.
+  res.setHeader('Cache-Control', 'no-store');
+  if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+  // Metadata is cached in Redis (or in-process) for a minute: a player pulls
+  // many ranges per file and each one used to cost a metadata query.
+  const row = await mediaCache.getRow(name, () => db.getFile(name));
+  if (!row || (row.expires_at && row.expires_at <= Date.now())) {
+    mediaCache.invalidate(name).catch(() => {});
+    return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+  }
+  if (!row.cdn_url) {
+    mediaCache.invalidate(name).catch(() => {});
+    return res.status(503).type('text/plain').send('This file is still being uploaded. Try again shortly.');
+  }
+
+  // File names are immutable, so this validator never goes stale for a live
+  // file. A conditional GET becomes a 304 the browser answers from its own
+  // cache instead of re-asking the origin for a body it already has.
+  // The version is part of the validator: when the transcoder swaps the bytes
+  // under this name, a conditional GET must not answer 304 for the old ones.
+  const wantHls = req.query.hls === '1';
+  const etag = `"${row.name}.${Number(row.size) || 0}.${mediaVersion(row)}"`;
+  res.setHeader('ETag', etag);
+  res.setHeader('Accept-Ranges', 'bytes');
+  if (req.method === 'GET' && !req.headers.range && req.headers['if-none-match'] === etag) {
+    res.setHeader('Cache-Control', fileCacheControl(row.expires_at));
+    return res.status(304).end();
+  }
+  if (req.method === 'GET' && req.query.stream !== '1' && !req.query.original && isWatchPageRequest(req, row)) {
+    return sendWatchPage(req, res, row);
+  }
+  let resolved;
+  try {
+    // One resolution per (file, quality) instead of one per range request.
+    // Header-signed variants are request-bound and never shared (mediaCache
+    // returns those without storing them).
+    const codec = req.query.codec ? String(req.query.codec).toLowerCase().replace(/[^a-z0-9]/g, '') : null;
+    const variant = req.query.original === '1'
+      ? 'original'
+      : (req.query.q
+        ? `${wantHls ? 'hls' : 'q'}:${Number(req.query.q)}${!wantHls && codec ? `:${codec}` : ''}`
+        : 'default');
+    resolved = await mediaCache.resolve(name, variant, async () => {
+      const result = await getStorage().resolveRequest(row, {
+        range: req.headers.range,
+        method: req.method,
+        original: req.query.original === '1',
+        quality: req.query.q ? Number(req.query.q) : undefined,
+        codec: codec || undefined,
+        hls: wantHls,
+      });
+      // Private/presigned results are request-bound: their ttlSeconds is 0 and
+      // mediaCache returns them without storing anything. A shareable URL gets
+      // half the presign lifetime at most, so a cached entry can never hand a
+      // browser a dead link.
+      if (result.ttlSeconds === 0) return result;
+      return { ...result, ttlSeconds: Math.min(300, Math.floor(config.large.presignTtlSeconds / 2)) };
+    });
+  } catch (err) {
+    console.error('file resolve failed:', err);
+    return res.status(503).type('text/plain').send('This file is temporarily unavailable. Please try again.');
+  }
+  const target = resolved.url.startsWith('/') ? publicUrl(req, resolved.url) : resolved.url;
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // The bytes decide the type, not the name the user uploaded. A .mkv/.webm
+  // served from its MP4 preview must not claim video/x-matroska: Safari refuses
+  // to play a file whose type contradicts its contents.
+  const servingPreview = (req.query.original !== '1' || row.original_dropped)
+    && row.preview_status === 'ready' && row.preview_key;
+  // Rows recorded before the type fix carry application/octet-stream for files
+  // whose name (or preview) says exactly what they are. Recover the type at
+  // serve time so an older video plays instead of downloading as a blob.
+  const servedMime = wantHls
+    ? (row.preview_mime || 'video/mp4')
+    : ((servingPreview && row.preview_mime)
+      ? row.preview_mime
+      : util.resolveMime(row.mime, row.original_name, row.name));
+  // A saved file must carry the extension of the bytes it holds. The URL slug
+  // keeps the name of the *original* upload, so a converted .mkv was saved as
+  // "film.mkv" while the content was an MP4 - most players and phones then show
+  // it as broken, even though the bytes are fine.
+  const savedName = downloadNameFor(row, servingPreview ? servedMime : null);
+  if (req.query.download === '1') {
+    res.setHeader('Content-Disposition', `attachment; filename="${savedName}"; filename*=UTF-8''${encodeURIComponent(savedName)}`);
+  }
+
+  if (row && row.storage === 'hf') {
+    if (resolved.headers) {
+      // Private bucket in proxy mode: stream with a header-signed GET so the
+      // gateway never issues a reusable download URL. Never cache the bytes.
+      return proxyBytes(target, req, res, servedMime, row.expires_at, resolved.headers, 'private, no-store');
+    }
+    // Public objects (or private presigned redirects) are served by the bucket
+    // CDN. Streaming gigabytes through this origin would defeat a
+    // direct-to-storage upload and tie up the runner.
+    //
+    // The redirect itself is cacheable when the target is stable (a public
+    // bucket's /resolve/<key> URL never changes). That matters because a
+    // browser issues one request per byte range: with the 302 held at the
+    // edge, every range request is answered by the nearest Cloudflare PoP
+    // (~20 ms) instead of crossing the tunnel (~300-1400 ms). The Xet signed
+    // URL behind it is range-bound and expires in an hour, so it is created
+    // fresh by Hugging Face on every range and never cached here.
+    const redirectTtl = Number(resolved.ttlSeconds) || 0;
+    res.setHeader('Cache-Control', redirectTtl > 0
+      ? `public, max-age=${Math.min(60, redirectTtl)}`
+      : 'private, no-store');
+    return res.redirect(302, target);
+  }
+
+  if (config.fileDelivery === 'redirect') {
+    // The signed storage URL is short-lived, so never cache the redirect.
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.redirect(302, target);
+  }
+  return proxyBytes(target, req, res, servedMime, row.expires_at);
+}
+
+// Immutable content can be cached for a year. Temporary files get a cache
+// lifetime bounded by their expiry so a link never outlives the file.
+function fileCacheControl(expiresAt) {
+  if (!expiresAt) return 'public, max-age=31536000, immutable';
+  const seconds = Math.floor((Number(expiresAt) - Date.now()) / 1000);
+  if (seconds <= 0) return 'no-store';
+  return `public, max-age=${seconds}, immutable`;
+}
+
+// Stream the signed storage URL to the browser under our own hostname. The
+// address bar never changes to the storage CDN, and no byte is written to disk.
+async function proxyBytes(sourceUrl, req, res, mime, expiresAt, extraHeaders = null, cacheControl = null) {
+  const controller = new AbortController();
+  const onClose = () => controller.abort();
+  res.on('close', onClose);
+
+  const headers = { 'user-agent': 'MewPocket/1.0', ...(extraHeaders || {}) };
+  // A header-signed request may already carry Range as a signed header; adding
+  // a second copy would invalidate the signature.
+  const signedRange = Object.keys(headers).some(name => name.toLowerCase() === 'range');
+  if (!signedRange && req.headers.range && /^bytes=/i.test(req.headers.range)) {
+    headers.range = req.headers.range;
+  }
+
+  let upstream;
+  try {
+    upstream = await fetch(sourceUrl, {
+      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+  } catch {
+    if (!res.headersSent) return res.status(502).type('text/plain').send('The file is temporarily unavailable.');
+    return res.end();
+  }
+  if (!upstream.ok && upstream.status !== 206) {
+    await upstream.body?.cancel().catch(() => {});
+    if (!res.headersSent) return res.status(502).type('text/plain').send('The file is temporarily unavailable.');
+    return res.end();
+  }
+
+  // Forward only safe, useful headers. Never leak the signed storage URL.
+  for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+    // A validator we already computed (serveFile's file-identity ETag) wins:
+    // storage-side etags differ per backend and would break If-None-Match
+    // revalidation across a migration.
+    if (name === 'etag' && res.getHeader('etag')) continue;
+    // The stored type wins over the storage host's guess. Discord types an
+    // attachment by its file name, and .ts is Qt Linguist to that lookup, so a
+    // forwarded type turned a video into text/vnd.trolltech.linguist and the
+    // browser refused to play it.
+    if (name === 'content-type' && mime) continue;
+    const value = upstream.headers.get(name);
+    if (value) res.setHeader(name, value);
+  }
+  if (mime) res.setHeader('Content-Type', mime);
+  else if (!res.getHeader('content-type')) res.type('application/octet-stream');
+  res.setHeader('Cache-Control', cacheControl || fileCacheControl(expiresAt));
+  if (!res.getHeader('accept-ranges')) res.setHeader('Accept-Ranges', 'bytes');
+  // Only the bare /files/<name> URL can answer with either the watch page or
+  // the bytes, so only that one needs to vary on Accept. `?stream=1`, `?q=`
+  // and `?original=1` are deterministic media: no Vary means the edge cache
+  // and the browser cache can share one entry per byte range.
+  const deterministic = req.query.stream === '1'
+    || req.query.q !== undefined
+    || req.query.original === '1';
+  if (!deterministic) res.setHeader('Vary', 'Accept');
+  res.status(upstream.status);
+
+  if (req.method === 'HEAD' || !upstream.body) {
+    await upstream.body?.cancel().catch(() => {});
+    res.end();
+    return;
+  }
+  try {
+    const reader = upstream.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.write(value)) await once(res, 'drain');
+    }
+  } catch {
+    // Client disconnected or the upstream stream dropped; nothing left to send.
+  } finally {
+    res.off('close', onClose);
+    res.end();
+  }
+}
+
+// The large path is only "available" when a bucket can actually take bytes.
+// /api/config and /api/metrics quote this so the UI never promises 2 GB uploads
+// to a fleet whose credentials are dead.
+function hfPoolState() {
+  try {
+    const storage = getStorage();
+    const pool = typeof storage.hfPool === 'function' ? storage.hfPool() : null;
+    if (!pool || !pool.enabled) return null;
+    return pool;
+  } catch {
+    return null;
+  }
+}
+
+function serveFileSafe(req, res) {
+  serveFile(req, res).catch(err => {
+    console.error('resolve failed:', err);
+    if (!res.headersSent) res.status(503).type('text/plain').send('Could not resolve the file right now.');
+  });
+}
+
+app.get('/files/:name', serveFileSafe);
+app.get('/i/:name', serveFileSafe); // image-host style alias
+
+// Test-only byte source for the mock transport. Production never registers it.
+if (config.discord.transport === 'mock') {
+  app.get('/__mock_cdn/:id', (req, res) => {
+    const item = getStorage().get(req.params.id);
+    if (!item) return res.status(404).type('text/plain').send('Not found.');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type(item.mime).send(item.buffer);
+  });
+}
+
+/* ----------------------------- browser pages --------------------------- */
+
+const browserPages = ['/', '/nofun.php', '/faq.php', '/tools.php', '/legal.php', '/contact.php', '/credits.php', '/litterbox.php', '/a/:short', '/user/login.php', '/user/register.php', '/user/forgotpassword.php', '/user/index.php', '/user/albums.php', '/user/settings.php'];
+app.get(browserPages, (req, res) => {
+  // Same reason as the static handler: keep the CDN from rewriting the shell.
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+app.get('/ops', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ops.html')));
+
+/* ------------------------------ contact -------------------------------- */
+
+const contactThrottle = makeThrottle({ windowMs: 10 * 60_000, max: 5, name: 'contact' });
+const registerThrottle = makeThrottle({ windowMs: 60 * 60_000, max: 5, name: 'register' });
+
+app.post('/do_contact.php', contactThrottle, asyncRoute(async (req, res) => {
+  // Cloudflare Turnstile human check when configured (free plan). Fail closed
+  // only when the operator has enabled it; self-hosted instances without the
+  // secret keep the plain form working.
+  const turnstileSecret = process.env.TURNSTILE_SECRET_KEY;
+  if (turnstileSecret) {
+    const token = String(req.body['cf-turnstile-response'] || '');
+    const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `secret=${encodeURIComponent(turnstileSecret)}&response=${encodeURIComponent(token)}&remoteip=${encodeURIComponent(req.ip || '')}`,
+      signal: AbortSignal.timeout(10_000),
+    }).then(r => r.json()).catch(() => null);
+    if (!verify || !verify.success) {
+      return res.status(403).type('text/plain; charset=utf-8').send('Please complete the human check and try again.');
+    }
+  }
+  const name = String(req.body.sendername || '').slice(0, 100);
+  const message = String(req.body.message || '').slice(0, 5000);
+  if (!name || !message) return res.status(400).type('text/plain; charset=utf-8').send('Name and message are required.');
+  await db.addMessage(name, String(req.body.email || '').slice(0, 200), message);
+  res.type('text/plain; charset=utf-8').send('Thanks. Your message has been recorded.');
+}));
+
+function localLitterboxUpload(req, res) {
+  litterboxUpload(req, res).catch(err => {
+    console.error('litterbox error:', err);
+    if (res.headersSent) return;
+    if (isDbUnavailable(err)) return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+    res.status(500).type('text/plain; charset=utf-8').send('Something went wrong. Please try again.');
+  });
+}
+
+app.all('/litterbox/api.php', spokeAuth, safeUpload, trackActiveUploads((req, res) => {
+  handleHubUpload(req, res, localLitterboxUpload);
+}));
+
+/* --------------------------- account actions --------------------------- */
+
+app.post('/user/dologin.php', asyncRoute(async (req, res) => {
+  const username = String((req.body && req.body.username) || '').trim();
+  const identity = `login:${username.toLowerCase() || req.ip}`;
+  const state = bruteForce.check(req.ip, identity);
+  if (state.blocked) {
+    const seconds = Math.max(1, Math.ceil(state.retryAfterMs / 1000));
+    return res.status(429).type('text/plain; charset=utf-8')
+      .send(`Too many failed attempts. Try again in ${seconds} seconds.`);
+  }
+  const user = await auth.authenticate(username, req.body.password);
+  if (!user) {
+    bruteForce.fail(req.ip, identity);
+    return res.status(401).type('text/plain; charset=utf-8').send('Wrong username or password.');
+  }
+  bruteForce.clear(req.ip, identity);
+  await auth.rotateSession(req, res, user);
+  res.type('text/plain; charset=utf-8').send('Authenticated. Session cookie set.');
+}));
+
+app.post('/user/doregister.php', registerThrottle, asyncRoute(async (req, res) => {
+  const { user, errors } = await auth.registerUser(req.body);
+  if (errors) return res.status(400).type('text/plain; charset=utf-8').send(errors.join(' '));
+  await auth.startSession(req, res, user);
+  res.status(201).type('text/plain; charset=utf-8').send('Account created. Session cookie set.');
+}));
+
+app.post('/user/reset_password.php', (req, res) => {
+  // Do not change credentials without a verified delivery channel. This build
+  // has no email or token-based recovery flow, so return the same safe response
+  // for every address and direct users to the contact page.
+  res.status(503).type('text/plain; charset=utf-8').send('Password reset is not configured. Use the contact form to ask the site operator for help.');
+});
+
+app.get('/user/logout.php', asyncRoute(async (req, res) => {
+  await auth.endSession(req, res);
+  res.type('text/plain; charset=utf-8').send('Logged out.');
+}));
+
+/* ------------------------------ 404 & boot ------------------------------ */
+
+function notFound(req, res) {
+  // Browsers that cold-load an unknown URL (mistyped link, stale bookmark)
+  // get the SPA shell with a 404 status so the app's own not-found page
+  // renders — the API origin is a first-class entry point via the hybrid CDN
+  // rotation. Everything else (API clients, curl, asset probes) keeps the
+  // plain-text 404 contract.
+  const acceptsHtml = String(req.headers.accept || '').includes('text/html');
+  const looksLikeAsset = /\.[a-z0-9]{1,8}$/i.test(req.path || '');
+  if (req.method === 'GET' && acceptsHtml && !looksLikeAsset) {
+    return res.status(404).type('html').sendFile(path.join(__dirname, 'public', 'index.html'));
+  }
+  res.status(404).type('text/plain; charset=utf-8').send('Not found.');
+}
+app.use(notFound);
+
+// Any rejected async route/session middleware lands here instead of hanging.
+function isDbUnavailable(err) {
+  const msg = String((err && (err.message || err)) || '').toLowerCase();
+  return /fetch failed|econn|enotfound|eai_again|timeout|network|socket|supabase|postgrest|cloudflare|530|521|522|523|524/.test(msg)
+    || [502,503,504].includes(Number(err && err.status));
+}
+app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
+  console.error('request failed:', err);
+  if (res.headersSent) return next(err);
+  if (isDbUnavailable(err)) {
+    return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+  }
+  res.status(500).type('text/plain; charset=utf-8').send('Something went wrong. Please try again.');
+});
+
+fs.mkdirSync(config.tmpDir, { recursive: true });
+
+// Hourly sweep: delete the Discord message first, then the metadata row.
+async function purgeExpired() {
+  const rows = await db.expiredFiles();
+  for (const row of rows) {
+    try {
+      await getStorage().remove(row);
+      await db.deleteFileRows([row.name]);
+      await mediaCache.invalidate(row.name, { purge: true, row }).catch(() => {});
+      try { await storyboard.forget(row.name); } catch { /* best effort */ }
+    } catch (err) {
+      console.error('purge failed for', row.name, err);
+    }
+  }
+}
+// Only the hub purges expired files: a spoke holds one bot token and cannot
+// delete messages belonging to the other bots.
+if (!config.nodeMode) {
+  setInterval(() => {
+    purgeExpired().catch(err => console.error('purge sweep failed:', err));
+  }, 60 * 60 * 1000).unref();
+}
+
+// Reclaim originals whose only unique content is the container. Runs after any
+// conversion settles and on a timer, because the session that finished a remux
+// may have died before it could delete the source (which is how a 711 MB .ts
+// ended up sitting next to its own MP4).
+if (!config.nodeMode) {
+  const reclaimTick = async () => {
+    if (reclaimState.running) return;
+    const derivative = require('./src/derivative');
+    const storage = getStorage();
+    const pool = typeof storage.hfPool === 'function' ? storage.hfPool() : null;
+    if (!pool || !pool.enabled) return;
+    reclaimState.running = true;
+    try {
+      const result = await require('./src/reclaim').sweep({ limit: 4, probe: derivative.probeMedia, pool });
+      reclaimState.lastRun = Date.now();
+      reclaimState.dropped += result.dropped;
+      reclaimState.freedBytes += result.bytes;
+      if (result.dropped) {
+        console.log(`[reclaim] freed ${Math.round(result.bytes / 1048576)} MiB from ${result.dropped} file(s)`);
+      }
+    } catch (err) {
+      console.warn('reclaim sweep failed:', err.message);
+    } finally {
+      reclaimState.running = false;
+    }
+  };
+  setTimeout(() => { reclaimTick(); }, 45 * 1000).unref();
+  setInterval(reclaimTick, 60 * 60 * 1000).unref();
+}
+
+// Warm seek-bar storyboards for recent videos that do not have one yet: files
+// uploaded before eager warming existed, or ones whose local cache did not
+// survive a runner restart. A trickle of background jobs (the storyboard queue
+// caps concurrency itself), newest first, so a big library warms up without a
+// burst of ffmpeg work or blocking a live request.
+if (!config.nodeMode) {
+  const STORYBOARD_SWEEP_EVERY_MS = 10 * 60 * 1000;
+  const STORYBOARD_SWEEP_BATCH = 6;
+  let storyboardSweeping = false;
+  const storyboardSweep = async () => {
+    if (storyboardSweeping) return;
+    storyboardSweeping = true;
+    try {
+      if (!(await require('./src/derivative').hasFfmpeg())) return;
+      await storyboard.runWarmSweep({ batch: STORYBOARD_SWEEP_BATCH, scan: 30 });
+    } catch (err) {
+      console.warn('storyboard warm sweep failed:', err.message);
+    } finally {
+      storyboardSweeping = false;
+    }
+  };
+  const firstSweepMs = Number(process.env.STORYBOARD_SWEEP_DELAY_MS) > 0
+    ? Number(process.env.STORYBOARD_SWEEP_DELAY_MS)
+    : 40 * 1000;
+  setTimeout(storyboardSweep, firstSweepMs).unref();
+  setInterval(storyboardSweep, STORYBOARD_SWEEP_EVERY_MS).unref();
+
+  // Clean up storyboard sheets whose video row is gone (deleted, expired, or
+  // removed while this process was down). Local files are cheap to scan; the
+  // durable bucket prefix listing is the slow part, so this runs rarely.
+  const STORYBOARD_PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
+  let storyboardPruning = false;
+  const storyboardPrune = async () => {
+    if (storyboardPruning) return;
+    storyboardPruning = true;
+    try {
+      await storyboard.pruneOrphans({ limit: 25 });
+    } catch (err) {
+      console.warn('storyboard prune sweep failed:', err.message);
+    } finally {
+      storyboardPruning = false;
+    }
+  };
+  const firstPruneMs = Number(process.env.STORYBOARD_PRUNE_DELAY_MS) > 0
+    ? Number(process.env.STORYBOARD_PRUNE_DELAY_MS)
+    : 90 * 1000;
+  setTimeout(storyboardPrune, firstPruneMs).unref();
+  setInterval(storyboardPrune, STORYBOARD_PRUNE_EVERY_MS).unref();
+}
+
+// Recover conversions that a previous session left unfinished. The durable queue
+// knows which ones nobody holds any more (a cancelled run, a killed runner), so
+// this needs no signal handling and no shutdown step: whatever was in flight is
+// simply free again, with its finished segments still in storage.
+if (!config.nodeMode) {
+  let resuming = false;
+  const resumeTick = async () => {
+    if (resuming) return;
+    resuming = true;
+    try {
+      await require('./src/derivative').resumePending(5);
+    } catch (err) {
+      console.warn('conversion resume sweep failed:', err.message);
+    } finally {
+      resuming = false;
+    }
+  };
+  setTimeout(() => { resumeTick(); }, 10 * 1000).unref();
+  setInterval(resumeTick, 5 * 60 * 1000).unref();
+}
+
+if (require.main === module) {
+  db.getDb();
+
+  // A spoke owns one bot and nothing else. It must not run the job runner,
+  // metadata mirror or admin console: all three assume a single writer.
+  nodeRouting.startHeartbeat(() => ({ active: activeUploads }));
+
+  if (!config.nodeMode) {
+    // Supabase can come back empty after its host restarts. Restore the
+    // Discord-backed metadata mirror before the job runner starts, so workers
+    // never race a half-restored table.
+    metadataMirror.start()
+      .catch(err => console.error('metadata mirror failed to start:', err))
+      .finally(() => {
+        jobs.start().catch(err => console.error('job runner failed to start:', err));
+      });
+
+    // A runner that dies without a graceful shutdown leaves status='up' in the
+    // registry forever. Reap rows whose heartbeat has gone stale so the hub
+    // stops routing uploads to a tunnel that no longer exists.
+    const reapStaleNodes = async () => {
+      try {
+        const now = Date.now();
+        for (const node of await db.listNodes()) {
+          if (node.node_id === 'local' || node.status === 'down') continue;
+          if (now - (Number(node.last_heartbeat) || 0) <= config.nodeStaleAfterMs) continue;
+          await db.upsertNode({
+            nodeId: node.node_id,
+            hostname: node.hostname,
+            webUrl: node.web_url,
+            status: 'down',
+            draining: true,
+            pending: 0,
+            active: 0,
+            stagedBytes: 0,
+            stagedFiles: 0,
+          });
+          console.log(`[hub] reaped stale node ${node.node_id}`);
+        }
+      } catch (err) {
+        console.warn('[hub] stale-node sweep failed:', err.message);
+      }
+    };
+    setInterval(reapStaleNodes, config.nodeHeartbeatMs).unref();
+
+    // Expire temporary files immediately at boot instead of waiting for the
+    // first hourly tick (restarts used to leave dead links' bytes behind
+    // until the next tick).
+    purgeExpired().catch(err => console.error('initial purge sweep failed:', err));
+
+    // Large-upload capacity is our own accounting: seed it from metadata rows
+    // and reconcile periodically, then reclaim abandoned reservations hourly.
+    const hfPool = typeof getStorage().hfPool === 'function' ? getStorage().hfPool() : null;
+    if (hfPool) {
+      hfPool.refreshUsage().catch(err => console.warn('[hf] initial usage refresh failed:', err.message));
+      setInterval(() => {
+        hfPool.refreshUsage().catch(err => console.warn('[hf] usage refresh failed:', err.message));
+      }, 6 * 60 * 60 * 1000).unref();
+      hfUpload.startSweeper(hfPool);
+      console.log(`[hf] large uploads enabled with ${hfPool.accounts.length} account(s)`);
+    }
+  }
+
+  const server = app.listen(config.port, () => {
+    console.log(`File sharing service listening on http://localhost:${config.port}${config.nodeMode ? ' (spoke)' : ' (hub)'}`);
+  });
+  // Never let a half-sent body hold a connection indefinitely. The browser
+  // watchdog reports a stalled transfer long before this ceiling is reached.
+  server.headersTimeout = 60_000;
+  server.requestTimeout = config.uploadRecovery.bodyTimeoutMs;
+
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down.`);
+    const finish = () => {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 5000).unref();
+    };
+    if (config.nodeMode) return finish();
+    console.log('Persisting final metadata snapshot.');
+    metadataMirror.flush().finally(() => {
+      metadataMirror.stop();
+      finish();
+    });
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+}
+
+module.exports = { app };
+
+/* Litterbox upload handler (server-side). */
+async function litterboxUpload(req, res) {
+  const send = (status, body) => res.status(status).type('text/plain; charset=utf-8').send(body);
+  let timeRaw = req.body.time;
+  if (Array.isArray(timeRaw)) timeRaw = timeRaw[timeRaw.length - 1];
+  const timeKey = String(timeRaw || '24h');
+  const ttl = config.litterboxTimes[timeKey];
+  if (!ttl) return send(400, 'That expiry is not valid. Use 1h, 12h, 24h or 72h.');
+  if (!req.file && req.body.reqtype === 'urlupload') return litterboxUrlUpload(req, res, ttl);
+  if (!req.file) return send(400, 'No file was supplied.');
+  const file = req.file;
+  if (util.isBlockedUpload(file.originalname, file.mimetype)) {
+    fs.unlink(file.path, () => {});
+    return send(403, "That file type isn't allowed here.");
+  }
+  if (file.size > config.maxFileSize) {
+    fs.unlink(file.path, () => {});
+    return send(413, util.limitMessage());
+  }
+  try {
+    const name = await api.commitUpload(
+      { ownerHash: null }, file.path, file.originalname, file.mimetype, file.size, Date.now() + ttl
+    );
+    return send(200, publicUrl(req, `/files/${name}`));
+  } catch (err) {
+    console.error('temporary upload failed:', err);
+    fs.unlink(file.path, () => {});
+    return send(500, 'Something went wrong storing that file.');
+  }
+}
+
+async function litterboxUrlUpload(req, res, ttl) {
+  const send = (status, body) => res.status(status).type('text/plain; charset=utf-8').send(body);
+  let parsed;
+  try { parsed = new URL(String(req.body.url || '').trim()); } catch { return send(400, 'That does not look like an http(s) URL.'); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) return send(400, 'That does not look like an http(s) URL.');
+  // Same SSRF discipline as the home URL upload: validate the host and
+  // re-validate every redirect hop, so a public URL cannot bounce the
+  // fetcher into internal addresses.
+  let target = parsed;
+  let response;
+  try {
+    for (let hop = 0; hop <= 5; hop++) {
+      target = await api.assertPublicUrl(target);
+      response = await fetch(target, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30_000),
+        headers: { 'user-agent': 'FileSharingService/1.0' },
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('location');
+        await response.body?.cancel().catch(() => {});
+        if (!location) break;
+        target = new URL(location, target);
+        continue;
+      }
+      break;
+    }
+  } catch (err) {
+    if (err && (err.message === 'blocked-host' || err.message === 'blocked-scheme')) {
+      return send(400, 'That URL points somewhere this service cannot fetch from.');
+    }
+    return send(412, 'Could not reach that URL.');
+  }
+  if (!response || !response.ok || !response.body) return send(412, 'Could not download that file.');
+  if (Number(response.headers.get('content-length') || 0) > config.maxFileSize) return send(413, util.limitMessage());
+  const mime = (response.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
+  const disposition = response.headers.get('content-disposition') || '';
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+  const candidate = match ? decodeURIComponent(match[1]) : path.basename(new URL(response.url).pathname);
+  const originalName = util.sanitizeOriginalName(candidate) || `file.${util.extForMime(mime)}`;
+  if (util.isBlockedUpload(originalName, mime)) return send(403, "That file type isn't allowed here.");
+  const tmpPath = path.join(config.tmpDir, `url_${crypto.randomBytes(12).toString('hex')}`);
+  const out = fs.createWriteStream(tmpPath);
+  let size = 0;
+  try {
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > config.maxFileSize) { reader.cancel(); throw new Error('too-big'); }
+      if (!out.write(Buffer.from(value))) await new Promise(resolve => out.once('drain', resolve));
+    }
+    await new Promise((resolve, reject) => out.end(error => error ? reject(error) : resolve()));
+  } catch (error) {
+    out.destroy(); fs.unlink(tmpPath, () => {});
+    return send(error.message === 'too-big' ? 413 : 412, error.message === 'too-big' ? util.limitMessage() : 'Could not download that file.');
+  }
+  if (!size) { fs.unlink(tmpPath, () => {}); return send(412, 'That URL returned nothing.'); }
+  try {
+    const name = await api.commitUpload({ ownerHash: null }, tmpPath, originalName, mime, size, Date.now() + ttl);
+    return send(200, publicUrl(req, `/files/${name}`));
+  } catch (error) {
+    fs.unlink(tmpPath, () => {});
+    console.error('temporary URL upload failed:', error);
+    return send(500, 'Something went wrong storing that file.');
+  }
+}

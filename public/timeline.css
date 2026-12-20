@@ -1,0 +1,1517 @@
+/* ==========================================================================
+   MewPocket Timeline
+   A YouTube-grade seek bar layered over Plyr's native range input.
+
+   What is drawn here:
+     - a taller, easier hit target and a thicker rail on hover / drag
+     - multi-range buffered track, played fill, and watched-history band
+     - chapter / marker ticks that are real buttons
+     - a hover / scrub preview card (sampled frame + time + delta + chapter)
+     - an A-B loop band with draggable start/end handles and a control-bar button
+     - a "Resume from 3:42" pill
+
+   The native <input type="range"> stays on top and keeps every bit of its
+   keyboard, touch and screen-reader behaviour. This layer only draws and
+   assists; if the script never runs, Plyr's default scrubber still works.
+   ========================================================================== */
+
+/* Off-screen decoder used to sample preview frames (never display:none:
+   a hidden video is not decoded reliably in every browser). */
+.mwp-tl__probe {
+  position: fixed !important;
+  left: 0;
+  bottom: 0;
+  width: 2px;
+  height: 2px;
+  margin: 0;
+  padding: 0;
+  opacity: 0.001;
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* --------------------------------------------------------------------------
+   The progress container
+   -------------------------------------------------------------------------- */
+.mwp-tl {
+  --mwp-tl-accent: #f3a6d3;
+  --mwp-tl-accent-deep: #c766a4;
+  --mwp-tl-focus: #ffe6f5;
+  --mwp-tl-ink: #160f19;
+  --plyr-focus-visible-color: #ffe6f5;
+  position: relative;
+  height: 30px;
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Plyr's own progress bar + tooltip are replaced by our layers. */
+.mwp-tl > .plyr__progress__buffer,
+.mwp-tl > .plyr__tooltip,
+.mwp-tl > .plyr__progress__marker {
+  display: none !important;
+}
+
+/* Bigger vertical hit area, same horizontal geometry as Plyr. */
+.plyr .mwp-tl > input[type="range"] {
+  height: 30px;
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Let our rail be the only visible track. */
+.plyr--full-ui .mwp-tl > input[type="range"]::-webkit-slider-runnable-track,
+.plyr--full-ui.plyr--video .mwp-tl > input[type="range"]::-webkit-slider-runnable-track {
+  background: transparent !important;
+  box-shadow: none;
+}
+.plyr--full-ui .mwp-tl > input[type="range"]::-moz-range-track,
+.plyr--full-ui.plyr--video .mwp-tl > input[type="range"]::-moz-range-track,
+.plyr--full-ui .mwp-tl > input[type="range"]::-moz-range-progress {
+  background: transparent !important;
+  box-shadow: none;
+}
+.plyr--full-ui .mwp-tl > input[type="range"]::-ms-track,
+.plyr--full-ui.plyr--video .mwp-tl > input[type="range"]::-ms-track,
+.plyr--full-ui .mwp-tl > input[type="range"]::-ms-fill-lower,
+.plyr--full-ui .mwp-tl > input[type="range"]::-ms-fill-upper {
+  background: transparent !important;
+}
+
+/* The keyboard focus ring lives on the rail (Plyr's dashed outline would
+   wrap an invisible track). Fallback: plain outline if :has() is unsupported. */
+.plyr--full-ui .mwp-tl > input[type="range"]:focus-visible::-webkit-slider-runnable-track,
+.plyr--full-ui .mwp-tl > input[type="range"]:focus-visible::-moz-range-track {
+  outline: 2px dashed var(--mwp-tl-focus);
+  outline-offset: 2px;
+}
+.mwp-tl:has(> input[type="range"]:focus-visible) .mwp-tl__rail {
+  box-shadow: 0 0 0 2px var(--mwp-tl-ink), 0 0 0 4px var(--mwp-tl-focus);
+}
+.mwp-tl:has(> input[type="range"]:focus-visible) > input[type="range"]::-webkit-slider-runnable-track,
+.mwp-tl:has(> input[type="range"]:focus-visible) > input[type="range"]::-moz-range-track {
+  outline: none;
+}
+
+/* Thumb: Plyr keeps it positioned; we add an accent halo on hover. */
+.plyr .mwp-tl > input[type="range"]:hover::-webkit-slider-thumb,
+.plyr .mwp-tl > input[type="range"]:active::-webkit-slider-thumb {
+  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(243, 166, 211, 0.26),
+    0 2px 6px rgba(0, 0, 0, 0.5) !important;
+}
+.plyr .mwp-tl > input[type="range"]:hover::-moz-range-thumb,
+.plyr .mwp-tl > input[type="range"]:active::-moz-range-thumb {
+  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(243, 166, 211, 0.26),
+    0 2px 6px rgba(0, 0, 0, 0.5) !important;
+}
+
+/* --------------------------------------------------------------------------
+   Rail + fills
+   -------------------------------------------------------------------------- */
+.mwp-tl__surface {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.mwp-tl__rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  overflow: hidden;
+  transition: height 0.16s ease, margin-top 0.16s ease, background-color 0.16s ease;
+}
+
+.mwp-tl.is-hovering .mwp-tl__rail,
+.mwp-tl.is-scrubbing .mwp-tl__rail {
+  height: 8px;
+  margin-top: -4px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.mwp-tl__layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.mwp-tl__seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.mwp-tl__watched {
+  background: rgba(243, 166, 211, 0.56);
+}
+
+.mwp-tl__buf {
+  background: rgba(255, 255, 255, 0.36);
+}
+
+.mwp-tl__played {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--mwp-tl-accent-deep), var(--mwp-tl-accent));
+  box-shadow: 0 0 10px rgba(243, 166, 211, 0.3);
+  pointer-events: none;
+  will-change: width;
+}
+
+/* Selected A-B loop section, drawn over the fills as a bright band. */
+.mwp-tl__loop-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  background: rgba(255, 255, 255, 0.26);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.92), 0 0 8px rgba(255, 255, 255, 0.3);
+  pointer-events: none;
+}
+
+.mwp-tl__loop-fill[hidden] {
+  display: none;
+}
+
+/* Thin white line that tracks the pointer while hovering / scrubbing. */
+.mwp-tl__hover {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 2px;
+  height: 18px;
+  margin: -9px 0 0 -1px;
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(22, 15, 25, 0.35);
+  opacity: 0;
+  transform: scaleY(0.55);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.mwp-tl.is-hovering .mwp-tl__hover {
+  opacity: 1;
+  transform: none;
+}
+
+/* --------------------------------------------------------------------------
+   "Most replayed" heat map (the mountain above the rail)
+   -------------------------------------------------------------------------- */
+.mwp-tl__heat {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 50%;
+  display: block;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.mwp-tl.has-heat .mwp-tl__heat {
+  opacity: 1;
+}
+
+.mwp-tl__heat-tag {
+  position: absolute;
+  bottom: calc(50% + 6px);
+  transform: translateX(-50%);
+  z-index: 4;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(243, 166, 211, 0.55);
+  background: rgba(22, 15, 25, 0.9);
+  color: var(--mwp-tl-focus);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-shadow: none;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.mwp-tl__heat-tag.is-visible {
+  opacity: 1;
+}
+
+/* --------------------------------------------------------------------------
+   Chapter markers (real buttons, above the input)
+   -------------------------------------------------------------------------- */
+.mwp-tl__chapters {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.mwp-tl__chapters[hidden] {
+  display: none;
+}
+
+.plyr .mwp-tl__chapter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  height: auto;
+  min-width: 0;
+  margin: 0 0 0 -9px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.plyr .mwp-tl__chapter::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 13px;
+  margin: -6.5px 0 0 -1px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 0 0 1px rgba(16, 10, 18, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: height 0.14s ease, margin 0.14s ease, width 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.plyr .mwp-tl__chapter:hover::before,
+.plyr .mwp-tl__chapter:focus-visible::before {
+  width: 3px;
+  height: 21px;
+  margin: -10.5px 0 0 -1.5px;
+  background: #fff;
+}
+
+.plyr .mwp-tl__chapter:focus-visible {
+  outline: 2px solid var(--mwp-tl-focus);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   Hover / scrub preview card
+   -------------------------------------------------------------------------- */
+.mwp-tl__preview {
+  --tl-pv-w: 176px;
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 6;
+  box-sizing: border-box;
+  width: var(--tl-pv-w);
+  max-width: 100%;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(22, 15, 25, 0.94);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-family: inherit;
+  line-height: 1.25;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(4px) scale(0.98);
+  transform-origin: 50% 100%;
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+}
+
+.mwp-tl__preview.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0) scale(1);
+}
+
+.mwp-tl__pv-media {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #2b1f2f;
+}
+
+.mwp-tl__pv-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  transition: opacity 0.12s ease;
+}
+
+/* Loading shimmer covers the frame slot instead of jumping in size. */
+.mwp-tl__pv-media::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.03) 20%,
+    rgba(255, 255, 255, 0.13) 42%,
+    rgba(255, 255, 255, 0.03) 64%
+  );
+  background-size: 220% 100%;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.mwp-tl__preview.is-loading .mwp-tl__pv-media::after {
+  opacity: 1;
+  animation: mwp-tl-shimmer 1.15s linear infinite;
+}
+
+.mwp-tl__preview.is-loading .mwp-tl__pv-canvas {
+  opacity: 0;
+}
+
+.mwp-tl__pv-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 3px 1px;
+  white-space: nowrap;
+}
+
+.mwp-tl__pv-time {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.mwp-tl__pv-delta {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.mwp-tl__pv-chapter {
+  margin-left: auto;
+  max-width: 58%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f6c4e3;
+}
+
+.mwp-tl__pv-delta[hidden],
+.mwp-tl__pv-chapter[hidden] {
+  display: none;
+}
+
+/* When previews are unavailable (slow/lean mode, audio-only, tiny clip)
+   the card collapses to a compact time pill. */
+.mwp-tl__preview.is-bare {
+  width: auto;
+  min-width: 74px;
+  padding: 7px 11px;
+}
+
+.mwp-tl__preview.is-bare .mwp-tl__pv-media {
+  display: none;
+}
+
+.mwp-tl__preview.is-bare .mwp-tl__pv-info {
+  padding: 0;
+}
+
+.mwp-tl__preview.is-bare .mwp-tl__pv-chapter {
+  max-width: 180px;
+}
+
+@keyframes mwp-tl-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   A-B loop region handles, tooltip and status toast
+   -------------------------------------------------------------------------- */
+.mwp-tl__loop {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.mwp-tl__loop[hidden] {
+  display: none;
+}
+
+.plyr .mwp-tl__loop-handle {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 32px;
+  margin: -16px 0 0 -10px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.plyr .mwp-tl__loop-handle[hidden] {
+  display: none !important;
+}
+
+.plyr .mwp-tl__loop-handle:focus {
+  outline: 0;
+}
+
+/* Vertical stem crossing the rail. */
+.plyr .mwp-tl__loop-handle::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 3px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 1px 4px rgba(0, 0, 0, 0.5);
+  transition: width 0.12s ease, margin 0.12s ease, background-color 0.12s ease;
+}
+
+.plyr .mwp-tl__loop-handle:hover::before,
+.plyr .mwp-tl__loop-handle:focus-visible::before,
+.plyr .mwp-tl__loop-handle.is-dragging::before {
+  width: 4px;
+  margin-left: -2px;
+  background: var(--mwp-tl-accent);
+}
+
+/* Small "A" / "B" flag above the rail. */
+.mwp-tl__loop-tag {
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 5px;
+  background: var(--mwp-tl-accent);
+  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.5), 0 2px 5px rgba(0, 0, 0, 0.42);
+  color: var(--mwp-tl-ink);
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0;
+  transform: translateX(-50%);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.plyr .mwp-tl__loop-handle:hover .mwp-tl__loop-tag,
+.plyr .mwp-tl__loop-handle.is-dragging .mwp-tl__loop-tag {
+  transform: translateX(-50%) scale(1.12);
+  background: #fff;
+}
+
+.plyr .mwp-tl__loop-handle:focus-visible .mwp-tl__loop-tag {
+  outline: 2px solid var(--mwp-tl-focus);
+  outline-offset: 2px;
+  background: #fff;
+}
+
+.mwp-tl__loop-tip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 7;
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+  background: rgba(22, 15, 25, 0.95);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.mwp-tl__loop-tip[hidden] {
+  display: none;
+}
+
+/* Control-bar loop button. */
+.plyr .mwp-tl-loopbtn svg {
+  fill: none;
+  stroke: currentColor;
+}
+
+.plyr .mwp-tl-loopbtn[data-state="armed"] {
+  color: #f3a6d3;
+}
+
+.plyr .mwp-tl-loopbtn[data-state="armed"]::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f3a6d3;
+  box-shadow: 0 0 0 2px rgba(22, 15, 25, 0.55);
+  animation: mwp-tl-pulse 1.25s ease-in-out infinite;
+}
+
+.plyr .mwp-tl-loopbtn[data-state="active"],
+.plyr .mwp-tl-loopbtn[data-state="active"]:hover {
+  background: #f3a6d3 !important;
+  color: #160f19 !important;
+}
+
+.plyr .mwp-tl-loopbtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+@keyframes mwp-tl-pulse {
+  0%, 100% { transform: scale(0.8); opacity: 0.55; }
+  50% { transform: scale(1.1); opacity: 1; }
+}
+
+/* Transient status pill at the top of the player. */
+.mwp-tl-toast {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 8;
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  padding: 8px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 14px;
+  background: rgba(22, 15, 25, 0.9);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+  color: #fff;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  text-wrap: balance;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, -6px);
+  transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.mwp-tl-toast.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+/* --------------------------------------------------------------------------
+   Resume pill (only in the modal / watch page, never on album cards)
+   -------------------------------------------------------------------------- */
+.mwp-tl-resume {
+  position: absolute;
+  z-index: 4;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: calc(64px + env(safe-area-inset-bottom));
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 24px);
+  padding: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(22, 15, 25, 0.88);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  color: #fff;
+  font-family: inherit;
+  line-height: 1.2;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(6px);
+  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.mwp-tl-resume.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+}
+
+/* Like the controls, the prompt belongs to the "controls visible" moment.
+   While playing idle it gets out of the picture; pausing or moving the
+   pointer brings both back together. */
+.plyr--hide-controls .mwp-tl-resume.is-visible {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(6px);
+}
+
+.plyr .mwp-tl-resume__go,
+.plyr .mwp-tl-resume__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.plyr .mwp-tl-resume__go {
+  width: auto;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 15px 0 11px;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.mwp-tl-resume__go svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--mwp-tl-accent, #f3a6d3);
+}
+
+.plyr .mwp-tl-resume__close {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.mwp-tl-resume__close svg {
+  width: 14px;
+  height: 14px;
+}
+
+.plyr .mwp-tl-resume__go:hover,
+.plyr .mwp-tl-resume__close:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.plyr .mwp-tl-resume__go:hover {
+  color: #fff;
+}
+
+.plyr .mwp-tl-resume__close:hover {
+  color: #fff;
+}
+
+.plyr .mwp-tl-resume__go:focus-visible,
+.plyr .mwp-tl-resume__close:focus-visible {
+  outline: 2px solid #ffe6f5;
+  outline-offset: 1px;
+}
+
+/* --------------------------------------------------------------------------
+   Loop band, close-handle split hit zone, speed / link controls, zoom pill
+   -------------------------------------------------------------------------- */
+.mwp-tl__loop-band {
+  position: absolute;
+  top: 50%;
+  height: 22px;
+  margin-top: -11px;
+  z-index: 3;
+  box-sizing: border-box;
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(243, 166, 211, 0.08), rgba(243, 166, 211, 0.18));
+  box-shadow: inset 0 0 0 1px rgba(243, 166, 211, 0.32);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.mwp-tl__loop-band[hidden] {
+  display: none !important;
+}
+
+.mwp-tl__loop-band:hover {
+  background: linear-gradient(180deg, rgba(243, 166, 211, 0.14), rgba(243, 166, 211, 0.26));
+}
+
+.mwp-tl.is-band-dragging .mwp-tl__loop-band {
+  cursor: grabbing;
+  background: rgba(243, 166, 211, 0.3);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+
+.mwp-tl__loop-hit {
+  position: absolute;
+  top: 50%;
+  width: 36px;
+  height: 38px;
+  margin: -19px 0 0 -18px;
+  z-index: 5;
+  border-radius: 8px;
+  background: transparent;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mwp-tl__loop-hit[hidden] {
+  display: none !important;
+}
+
+/* Tight loops: tags fan outward and the split hit zone takes the drag. */
+.mwp-tl.is-close .mwp-tl__loop-handle {
+  pointer-events: none !important;
+}
+
+.mwp-tl.is-close .mwp-tl__loop-handle--start .mwp-tl__loop-tag {
+  transform: translateX(-140%) !important;
+}
+
+.mwp-tl.is-close .mwp-tl__loop-handle--end .mwp-tl__loop-tag {
+  transform: translateX(40%) !important;
+}
+
+.mwp-tl.is-close .mwp-tl__loop-handle:hover .mwp-tl__loop-tag,
+.mwp-tl.is-close .mwp-tl__loop-handle.is-dragging .mwp-tl__loop-tag {
+  background: #fff;
+}
+
+.plyr .mwp-tl-loopbtn,
+.plyr .mwp-tl-speedbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  min-width: 32px;
+  padding-left: 7px;
+  padding-right: 7px;
+  white-space: nowrap;
+}
+
+.plyr .mwp-tl-loopbtn svg {
+  flex: none;
+}
+
+.mwp-tl-loopbtn__time {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+.mwp-tl-loopbtn__time[hidden] {
+  display: none;
+}
+
+.plyr .mwp-tl-speedbtn {
+  min-width: 40px;
+}
+
+.mwp-tl-speedbtn__label {
+  display: inline-block;
+  min-width: 28px;
+  font-size: 11.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  text-align: center;
+}
+
+.plyr .mwp-tl-speedbtn[hidden] {
+  display: none !important;
+}
+
+.plyr .mwp-tl-speedbtn[data-rate="0.5"],
+.plyr .mwp-tl-speedbtn[data-rate="0.75"] {
+  color: #f3a6d3;
+}
+
+/* Zoom readout / reset pill floating just above the rail. */
+.mwp-tl__zoom {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin: 0;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(22, 15, 25, 0.9);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+  color: #fff;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  transition: background-color 0.14s ease, opacity 0.14s ease, visibility 0.14s;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mwp-tl__zoom[hidden] {
+  display: none !important;
+}
+
+.mwp-tl__zoom:hover {
+  background: rgba(44, 29, 49, 0.96);
+}
+
+.mwp-tl__zoom:focus-visible {
+  outline: 2px solid var(--mwp-tl-focus, #ffe6f5);
+  outline-offset: 2px;
+}
+
+.mwp-tl__zoom-reset {
+  color: var(--mwp-tl-accent, #f3a6d3);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Buffered-ahead readout inside the preview card. */
+.mwp-tl__pv-buffer {
+  display: block;
+  padding: 5px 3px 1px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+}
+
+.mwp-tl__pv-buffer[hidden] {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   Buffering / stalled chip and autoplay-blocked prompt
+   -------------------------------------------------------------------------- */
+.mwp-tl__status {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  z-index: 8;
+  box-sizing: border-box;
+  max-width: calc(100% - 20px);
+  padding: 6px 11px 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(22, 15, 25, 0.88);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  color: #fff;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.mwp-tl__status[hidden] {
+  display: none;
+}
+
+.mwp-tl__status.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+
+.mwp-tl__status::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--mwp-tl-accent, #f3a6d3);
+  vertical-align: 0;
+  animation: mwp-tl-pulse 1s ease-in-out infinite;
+}
+
+.mwp-tl__status.is-stalled {
+  color: #ffe2b3;
+  border-color: rgba(255, 196, 120, 0.4);
+}
+
+.mwp-tl__status.is-stalled::before {
+  background: #ffc478;
+}
+
+@keyframes mwp-tl-spin {
+  to { transform: rotate(360deg); }
+}
+
+.plyr .mwp-tl-autoplay,
+.mwp-tl-autoplay {
+  position: absolute;
+  left: 50%;
+  bottom: calc(64px + env(safe-area-inset-bottom));
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  padding: 12px 16px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 14px;
+  background: rgba(22, 15, 25, 0.92);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+  color: #fff;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  text-wrap: balance;
+  transform: translateX(-50%);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.mwp-tl-autoplay[hidden] {
+  display: none !important;
+}
+
+.plyr .mwp-tl-autoplay__play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  background: #f3a6d3;
+  color: #160f19;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.14s ease, transform 0.14s ease;
+}
+
+.plyr .mwp-tl-autoplay__play:hover {
+  background: #ffd3ee;
+}
+
+.plyr .mwp-tl-autoplay__play:active {
+  transform: scale(0.97);
+}
+
+.plyr .mwp-tl-autoplay__play:focus-visible {
+  outline: 2px solid #ffe6f5;
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   Keyboard shortcut sheet (overlay inside the player)
+   -------------------------------------------------------------------------- */
+.mwp-tl-shortcuts {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: clamp(8px, 2.2vw, 20px);
+  background: rgba(12, 8, 14, 0.82);
+  color: #fff;
+  font-family: inherit;
+  line-height: 1.3;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.mwp-tl-shortcuts[hidden] {
+  display: none !important;
+}
+
+.mwp-tl-shortcuts__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  width: min(520px, 100%);
+  max-height: 100%;
+  padding: 14px 16px 12px;
+  overflow: auto;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 16px;
+  background: rgba(28, 20, 31, 0.97);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.56);
+  scrollbar-width: thin;
+}
+
+.mwp-tl-shortcuts__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mwp-tl-shortcuts__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: #fff;
+}
+
+.plyr .mwp-tl-shortcuts__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.plyr .mwp-tl-shortcuts__close svg {
+  width: 15px;
+  height: 15px;
+}
+
+.plyr .mwp-tl-shortcuts__close:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.mwp-tl-shortcuts__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 4px 14px;
+}
+
+.mwp-tl-shortcuts__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+}
+
+.mwp-tl-shortcuts__keys {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  min-width: 58px;
+}
+
+.mwp-tl-shortcuts__keys kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffe6f5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mwp-tl-shortcuts__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.mwp-tl-shortcuts__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.plyr .mwp-tl-shortcuts__done {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 14px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.plyr .mwp-tl-shortcuts__done {
+  flex: 1;
+  border: 0;
+  background: #f3a6d3;
+  color: #160f19;
+  font-weight: 800;
+}
+
+.plyr .mwp-tl-shortcuts__done:hover {
+  background: #ffd3ee;
+}
+
+.plyr .mwp-tl-shortcuts__done:focus-visible,
+.plyr .mwp-tl-shortcuts__close:focus-visible {
+  outline: 2px solid #ffe6f5;
+  outline-offset: 2px;
+}
+
+/* While Plyr hides the controls during idle playback, the hover card, loop
+   tip and zoom pill leave the picture as well. */
+.plyr--hide-controls .mwp-tl__preview,
+.plyr--hide-controls .mwp-tl__loop-tip,
+.plyr--hide-controls .mwp-tl__zoom {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+.plyr .mwp-tl__chapter[hidden] {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   Compact players (album cards): slightly shorter bar, no resume pill.
+   -------------------------------------------------------------------------- */
+.album-file .mwp-tl {
+  height: 28px;
+}
+
+.album-file .plyr .mwp-tl > input[type="range"],
+.album-file .mwp-tl > input[type="range"] {
+  height: 28px;
+}
+
+/* --------------------------------------------------------------------------
+   Preferences & forced colors
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .mwp-tl__rail,
+  .mwp-tl__hover,
+  .mwp-tl__chapter::before,
+  .mwp-tl__preview,
+  .mwp-tl__pv-canvas,
+  .mwp-tl__pv-media::after,
+  .mwp-tl__loop-handle::before,
+  .mwp-tl__loop-band,
+  .mwp-tl__loop-tag,
+  .mwp-tl__zoom,
+  .mwp-tl__status,
+  .mwp-tl-autoplay,
+  .mwp-tl-autoplay__play,
+  .mwp-tl-toast,
+  .mwp-tl-resume,
+  .mwp-tl-resume__go,
+  .mwp-tl-resume__close {
+    transition: none !important;
+  }
+  .mwp-tl__preview.is-loading .mwp-tl__pv-media::after {
+    animation: none;
+  }
+  .plyr .mwp-tl-loopbtn[data-state="armed"]::after,
+  .mwp-tl__status::before {
+    animation: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .mwp-tl__rail {
+    background: rgba(255, 255, 255, 0.42);
+  }
+  .mwp-tl__buf {
+    background: rgba(255, 255, 255, 0.62);
+  }
+  .mwp-tl__preview,
+  .mwp-tl-resume {
+    border-color: #fff;
+    background: #160f19;
+  }
+}
+
+@media (forced-colors: active) {
+  .mwp-tl__rail {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+  .mwp-tl__played {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .mwp-tl__buf {
+    background: GrayText;
+    forced-color-adjust: none;
+  }
+  .mwp-tl__watched {
+    background: LinkText;
+    forced-color-adjust: none;
+  }
+  .mwp-tl__loop-fill {
+    background: Highlight;
+    box-shadow: inset 0 0 0 1px CanvasText;
+    forced-color-adjust: none;
+  }
+  .mwp-tl__hover,
+  .mwp-tl__chapter::before,
+  .plyr .mwp-tl__loop-handle::before {
+    background: Canvas;
+    forced-color-adjust: none;
+  }
+  .mwp-tl__loop-tag {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+  .plyr .mwp-tl-loopbtn[data-state="active"],
+  .plyr .mwp-tl-loopbtn[data-state="active"]:hover {
+    background: Highlight !important;
+    color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+  .mwp-tl__preview,
+  .mwp-tl__loop-tip,
+  .mwp-tl-toast,
+  .mwp-tl-resume,
+  .mwp-tl__zoom,
+  .mwp-tl__status,
+  .mwp-tl-autoplay {
+    border-color: CanvasText;
+  }
+  .mwp-tl-toast,
+  .mwp-tl__zoom,
+  .mwp-tl__status,
+  .mwp-tl-autoplay {
+    background: Canvas;
+    color: CanvasText;
+  }
+  .mwp-tl__loop-band {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px CanvasText;
+    forced-color-adjust: none;
+  }
+  .mwp-tl__pv-buffer {
+    color: CanvasText;
+    border-top-color: CanvasText;
+  }
+  .plyr .mwp-tl-autoplay__play,
+  .plyr .mwp-tl-shortcuts__done {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+  .mwp-tl-shortcuts {
+    background: Canvas;
+    color: CanvasText;
+    forced-color-adjust: none;
+  }
+  .mwp-tl-shortcuts__panel {
+    background: Canvas;
+    border-color: CanvasText;
+    color: CanvasText;
+  }
+  .mwp-tl-shortcuts__title,
+  .mwp-tl-shortcuts__close,
+  .mwp-tl-shortcuts__keys kbd {
+    color: CanvasText;
+  }
+  .mwp-tl-shortcuts__label {
+    color: CanvasText;
+  }
+  .mwp-tl__zoom-reset {
+    color: LinkText;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Touch: larger targets for handles, chapters and the band grab zone
+   -------------------------------------------------------------------------- */
+@media (pointer: coarse) {
+  .mwp-tl {
+    height: 40px;
+  }
+  .plyr .mwp-tl > input[type="range"],
+  .mwp-tl > input[type="range"] {
+    height: 40px;
+  }
+  .album-file .mwp-tl {
+    height: 36px;
+  }
+  .album-file .plyr .mwp-tl > input[type="range"],
+  .album-file .mwp-tl > input[type="range"] {
+    height: 36px;
+  }
+  .plyr .mwp-tl__loop-handle {
+    width: 30px;
+    height: 42px;
+    margin: -21px 0 0 -15px;
+  }
+  .mwp-tl__loop-tag {
+    top: -7px;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
+  .mwp-tl__loop-band {
+    height: 30px;
+    margin-top: -15px;
+  }
+  .mwp-tl__loop-hit {
+    width: 46px;
+    height: 46px;
+    margin: -23px 0 0 -23px;
+  }
+  .plyr .mwp-tl__chapter {
+    width: 28px;
+    margin-left: -14px;
+  }
+  .plyr .mwp-tl__chapter::before {
+    width: 3px;
+    height: 17px;
+    margin: -8.5px 0 0 -1.5px;
+  }
+  .plyr .mwp-tl-loopbtn,
+  .plyr .mwp-tl-speedbtn {
+    min-height: 42px;
+    padding-left: 9px;
+    padding-right: 9px;
+  }
+  .mwp-tl__zoom {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+  .mwp-tl-toast {
+    padding: 10px 16px;
+    font-size: 13px;
+  }
+  .mwp-tl__loop-tip {
+    padding: 7px 11px;
+    font-size: 12.5px;
+  }
+  .plyr .mwp-tl-shortcuts__close {
+    width: 42px;
+    height: 42px;
+  }
+  .mwp-tl-shortcuts__row {
+    padding: 6px 0;
+    font-size: 12.5px;
+  }
+  .mwp-tl-shortcuts__keys kbd {
+    min-width: 22px;
+    height: 22px;
+  }
+}

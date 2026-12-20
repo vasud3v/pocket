@@ -1,0 +1,39 @@
+name: Purge CDN
+
+# Purge Cloudflare URLs after a deploy changes an asset whose cache key did
+# not change (the zone's cache rule ignores query strings, so a re-deployed
+# /styles.css keeps serving the stale edge entry until purged).
+
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: 'Space-separated absolute URLs to purge'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Purge URLs
+        env:
+          TOKEN: ${{ secrets.HUB_CLOUDFLARE_FIREWALL_TOKEN }}
+          ZONE: ${{ vars.HUB_CLOUDFLARE_ZONE_ID }}
+          URLS: ${{ inputs.urls }}
+        run: |
+          set -euo pipefail
+          if [ "$URLS" = "PURGE_EVERYTHING" ]; then
+            body='{"purge_everything":true}'
+          else
+            IFS=' ' read -r -a arr <<< "$URLS"
+            json=$(printf '"%s",' "${arr[@]}")
+            body="{\"files\":[${json%,}]}"
+          fi
+          curl -sS -X POST "https://api.cloudflare.com/client/v4/zones/$ZONE/purge_cache" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$body" | jq '{success, errors}'

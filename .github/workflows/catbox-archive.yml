@@ -1,0 +1,284 @@
+name: Catbox archive (Telegram cold storage)
+
+# Keeps the Telegram cold archive moving: scan the metadata backend, reconcile
+# orphans, copy a batch into Telegram, then build video ladders for whatever is
+# already safe.
+#
+# Dispatch-only, exactly like the rest of the fleet: GitHub cron is suppressed for
+# this account (verified 2026-12-16), so sessions are started by mewpocket-watchman
+# and by the self-dispatch step at the end of this workflow.
+#
+# Continuous archive mode: dispatch once with `chain=1`. Each session then
+# re-dispatches the next one; if a session dies without chaining, the watchman
+# dispatches a replacement with chain=1 within a few minutes. A manual dispatch
+# without inputs (chain=0) is a single session and does not continue.
+#
+# One session = one batch. Everything is resumable: an interrupted upload loses at
+# most one part, because parts are recorded as they land.
+#
+# Required secrets:
+#   TG_API_ID, TG_API_HASH, TG_SESSION      Telegram (user session, Premium for 4 GB)
+#   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY metadata backend
+#   DISCORD_BOT_TOKEN/DISCORD_BOTS, DISCORD_CHANNEL_ID, HF_ACCOUNTS  byte sources
+#   ARCHIVE_PAT                             optional PAT for self-dispatch
+#
+# Manual run: Actions -> "Catbox archive" -> Run workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_items:
+        description: 'Blobs to upload this session'
+        required: false
+        default: '40'
+      max_bytes:
+        description: 'Upload budget this session (e.g. 400gb)'
+        required: false
+        default: '400gb'
+      ladder_items:
+        description: 'Videos to build a ladder for this session'
+        required: false
+        default: '2'
+      ladder_budget:
+        description: 'Encode budget per video, minutes'
+        required: false
+        default: '30'
+      chain:
+        description: 'Continuous mode: chain the next session when this one finishes (1/0)'
+        required: false
+        default: '0'
+      chain_depth:
+        description: 'Sessions already chained in this run (guards against an endless loop)'
+        required: false
+        default: '0'
+      repair:
+        description: 'Re-upload blobs whose parts cannot be addressed (1/0)'
+        required: false
+        default: '0'
+      audit_items:
+        description: 'How many archived blobs to restore and verify'
+        required: false
+        default: '2'
+      reclaim_hf:
+        description: 'Reclaim HF originals whose Telegram backup round-trip verifies (dry run unless apply)'
+        required: false
+        default: '0'
+      deep:
+        description: 'Run the deep check (multi-part restore, captions, channels, queue)'
+        required: false
+        default: '0'
+      verify_only:
+        description: 'Run only the end-to-end verification, skip the copy steps (1/0)'
+        required: false
+        default: '0'
+      ladder_blob:
+        description: 'Encode the ladder for one specific blob id (empty = pending videos)'
+        required: false
+        default: ''
+
+concurrency:
+  # Only one archive session may exist at a time. The session string is bound to a
+  # single DC connection: two concurrent sessions from different IPs make Telegram
+  # revoke it, which would stop the archive dead.
+  group: catbox-archive
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  archive:
+    name: archive-session
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ secrets.ARCHIVE_PAT || secrets.GITHUB_TOKEN }}
+      TG_API_ID: ${{ secrets.HUB_TG_API_ID }}
+      TG_API_HASH: ${{ secrets.HUB_TG_API_HASH }}
+      TG_SESSION: ${{ secrets.HUB_TG_SESSION }}
+      SUPABASE_URL: ${{ secrets.HUB_SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}
+      DISCORD_CHANNEL_ID: ${{ secrets.HUB_DISCORD_CHANNEL_ID }}
+      DISCORD_BOT_TOKEN: ${{ secrets.HUB_DISCORD_BOT_TOKEN }}
+      DISCORD_BOT_2_TOKEN: ${{ secrets.HUB_DISCORD_BOT_2_TOKEN }}
+      DISCORD_BOT_3_TOKEN: ${{ secrets.HUB_DISCORD_BOT_3_TOKEN }}
+      DISCORD_BOT_4_TOKEN: ${{ secrets.HUB_DISCORD_BOT_4_TOKEN }}
+      DISCORD_BOT_5_TOKEN: ${{ secrets.HUB_DISCORD_BOT_5_TOKEN }}
+      CATBOX_CHANNEL_2: ${{ vars.HUB_CATBOX_CHANNEL_2 }}
+      CATBOX_CHANNEL_3: ${{ vars.HUB_CATBOX_CHANNEL_3 }}
+      CATBOX_CHANNEL_4: ${{ vars.HUB_CATBOX_CHANNEL_4 }}
+      CATBOX_CHANNEL_5: ${{ vars.HUB_CATBOX_CHANNEL_5 }}
+      HF_ACCOUNTS: ${{ secrets.HUB_HF_ACCOUNTS }}
+      STAGING_DIR: D:\archive_staging
+      # A video ladder is worth doing only inside this session's lifetime.
+      DERIVATIVE_MAX_SOURCE_BYTES: '1610612736'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: "Prepare staging on D:"
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:STAGING_DIR | Out-Null
+          $free = (Get-PSDrive D).Free / 1GB
+          Write-Host ("staging free space: {0:N1} GiB" -f $free)
+          if ($free -lt 20) { throw "not enough staging space on D: ($free GiB)" }
+
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          # windows-latest ships no ffmpeg; the ladder needs one with libx264.
+          choco install ffmpeg --no-progress -y | Out-Host
+          $env:HF_FFMPEG_PATH = (Get-Command ffmpeg).Source
+          "HF_FFMPEG_PATH=$env:HF_FFMPEG_PATH" | Out-File -FilePath $env:GITHUB_ENV -Append
+          & $env:HF_FFMPEG_PATH -hide_banner -encoders 2>&1 | Select-String 'libx264' | Select-Object -First 1
+
+      - name: Verify the Telegram session (cheap, fails fast)
+        shell: pwsh
+        run: |
+          # One authenticated call: proves the session is alive before a 6-hour run.
+          node -e @"
+          const { createMtcuteDriver } = require('./src/archive/tg');
+          (async () => {
+            const d = await createMtcuteDriver({ apiId: process.env.TG_API_ID, apiHash: process.env.TG_API_HASH, session: process.env.TG_SESSION });
+            const me = await d.self();
+            console.log('session ok: ' + me.displayName + ' premium=' + me.premium);
+            await d.close();
+          })().catch(e => { console.error('SESSION FAILED: ' + e.message); process.exit(1); });
+          "@
+
+      - name: Preflight the archive schema
+        shell: pwsh
+        if: inputs.verify_only != '1'
+        # The Supabase host applies schema.sql at boot, so the archive tables can be
+        # missing if this session started before that change shipped. Fail here with
+        # the fix rather than a raw PGRST205 four steps later.
+        run: node scripts/archive-preflight.js
+
+      - name: Scan metadata into the manifest
+        shell: pwsh
+        if: inputs.verify_only != '1'
+        run: node scripts/archive-scan.js --apply
+
+      - name: Build the Discord bot fleet
+        shell: pwsh
+        # config.parseBots() reads DISCORD_BOTS. Without this step the crawl finds
+        # no bots and silently reports "skipping discord crawl", which is how the
+        # Discord half of the orphan crawl went untested for the first six runs.
+        run: |
+          $channel = $env:DISCORD_CHANNEL_ID
+          if (-not $env:CATBOX_CHANNEL_2) { $env:CATBOX_CHANNEL_2 = $channel }
+          if (-not $env:CATBOX_CHANNEL_3) { $env:CATBOX_CHANNEL_3 = $channel }
+          if (-not $env:CATBOX_CHANNEL_4) { $env:CATBOX_CHANNEL_4 = $channel }
+          if (-not $env:CATBOX_CHANNEL_5) { $env:CATBOX_CHANNEL_5 = $channel }
+          $fleet = @(
+            @{ id = 'primary'; token = $env:DISCORD_BOT_TOKEN; channelId = $channel },
+            @{ id = 'bot2'; token = $env:DISCORD_BOT_2_TOKEN; channelId = $env:CATBOX_CHANNEL_2 },
+            @{ id = 'bot3'; token = $env:DISCORD_BOT_3_TOKEN; channelId = $env:CATBOX_CHANNEL_3 },
+            @{ id = 'bot4'; token = $env:DISCORD_BOT_4_TOKEN; channelId = $env:CATBOX_CHANNEL_4 },
+            @{ id = 'bot5'; token = $env:DISCORD_BOT_5_TOKEN; channelId = $env:CATBOX_CHANNEL_5 }
+          ) | Where-Object { $_.token }
+          "DISCORD_BOTS=$($fleet | ConvertTo-Json -Compress -Depth 5)" |
+            Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Discord fleet: $($fleet.Count) bot(s) with a token"
+
+      - name: Reconcile orphans (Discord + HuggingFace)
+        shell: pwsh
+        if: inputs.verify_only != '1'
+        # Read-only against both providers; findings become archive sources.
+        run: node scripts/archive-orphans.js --apply --max-pages 40
+
+      - name: Repair unaddressable parts
+        shell: pwsh
+        if: inputs.repair == '1'
+        # A part recorded without an access hash can never be downloaded again, so
+        # the blob is re-uploaded rather than left looking verified.
+        run: node scripts/archive-repair.js
+
+      - name: Upload batch to Telegram
+        shell: pwsh
+        if: inputs.verify_only != '1'
+        run: |
+          node scripts/archive-backfill.js --max-items "${{ inputs.max_items || '40' }}" --max-bytes "${{ inputs.max_bytes || '400gb' }}"
+
+      - name: Video ladders
+        shell: pwsh
+        if: (!cancelled()) && inputs.verify_only != '1'
+        # Runs even if the upload step failed: the bytes already archived deserve
+        # their renditions, and a failure above must not starve them.
+        run: |
+          if ("${{ inputs.ladder_items || '2' }}" -eq "0") { Write-Host "ladder disabled"; exit 0 }
+          $blob = "${{ inputs.ladder_blob }}"
+          if ($blob) {
+            node scripts/archive-ladder.js --blob "$blob" --budget-minutes "${{ inputs.ladder_budget || '30' }}"
+            exit $LASTEXITCODE
+          }
+          node scripts/archive-ladder.js --pending "${{ inputs.ladder_items || '2' }}" --budget-minutes "${{ inputs.ladder_budget || '30' }}"
+
+      - name: Integrity audit (sample)
+        shell: pwsh
+        if: (!cancelled())
+        run: node scripts/archive-restore.js --audit "${{ inputs.audit_items || '2' }}"
+
+      - name: End-to-end verification
+        shell: pwsh
+        if: (!cancelled())
+        # Runs last and always: a red step above still gets a layer-by-layer verdict
+        # of what is actually wrong, instead of a stack trace nobody can place.
+        run: node scripts/archive-verify.js --restore "${{ inputs.audit_items || '2' }}"
+
+      - name: Reclaim HuggingFace originals (gated)
+        shell: pwsh
+        if: (!cancelled()) && inputs.reclaim_hf != '0'
+        # Deletes an HF object only after the Telegram copy passed a live round
+        # trip and the row has a preview to serve instead. Discord is untouched.
+        run: node scripts/archive-reclaim-hf.js ${{ inputs.reclaim_hf == 'apply' && '--apply' || '' }} --max 10 --min-size-mb 50
+
+      - name: Deep check (multi-part restore + captions)
+        shell: pwsh
+        if: (!cancelled()) && inputs.deep == '1'
+        run: node scripts/archive-deep-check.js
+
+      - name: Reclaim staging
+        shell: pwsh
+        if: (!cancelled())
+        run: |
+          # Interrupted runs leave slices behind; the archive never needs them.
+          Get-ChildItem $env:STAGING_DIR -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-1) } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+          "{0:N1} GiB free after reclaim" -f ((Get-PSDrive D).Free / 1GB) | Write-Host
+
+      - name: Chain the next session
+        shell: pwsh
+        # NOT `always()`: a cancelled run must stop the chain, not dispatch a
+        # successor (cancelling run #63 on 2026-12-20 spawned run #64 this way).
+        # `!cancelled()` still chains after an ordinary step failure.
+        if: (!cancelled()) && inputs.chain == '1' && inputs.verify_only != '1'
+        # `chain=1` means continuous archive mode: every session re-dispatches the
+        # next one so new uploads are picked up on the next cycle. It is opt-in
+        # (default 0) and verification/one-off runs never chain. Do not put a fixed
+        # depth cap here: the old cap of 5 stopped the archive dead on 2026-12-19
+        # with 200 blobs still pending. Runner deaths are recovered by the watchman.
+        run: |
+          $depth = [int]"${{ inputs.chain_depth || '0' }}"
+          $next = $depth + 1
+          Write-Host "chaining archive session #$next"
+          Start-Sleep -Seconds 20
+          gh workflow run catbox-archive.yml --ref master `
+            -f max_items="${{ inputs.max_items || '40' }}" `
+            -f max_bytes="${{ inputs.max_bytes || '400gb' }}" `
+            -f ladder_items="${{ inputs.ladder_items || '2' }}" `
+            -f ladder_budget="${{ inputs.ladder_budget || '30' }}" `
+            -f chain=1 -f chain_depth="$next" -f repair=0 -f verify_only=0

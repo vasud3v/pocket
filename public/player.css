@@ -1,0 +1,670 @@
+/* ==========================================================================
+   MewPocket Player — modern glass control bar over Plyr.
+   Loaded after vendor/plyr.css and timeline.css on every player surface:
+   the watch page, the SPA media modal and album cards.
+
+   Layout:
+     [  full-width seek bar with hover storyboard preview  ]
+     [ play  ⏪  ⏩  0:12 / 3:40          loop link 🔊 ▮▮ ⚙ ⧉ ⛶ ]
+   ========================================================================== */
+
+.plyr {
+  --plyr-color-main: #f472b6;
+  --plyr-video-control-color: #fff;
+  --plyr-video-control-color-hover: #fff;
+  --plyr-video-control-background-hover: rgba(255, 255, 255, 0.14);
+  --plyr-video-controls-background: none;
+  --plyr-control-spacing: 8px;
+  --plyr-control-icon-size: 20px;
+  --plyr-control-radius: 999px;
+  --plyr-font-size-base: 13px;
+  --plyr-font-size-small: 12px;
+  --plyr-font-size-time: 12.5px;
+  --plyr-font-weight-regular: 550;
+  --plyr-range-thumb-height: 12px;
+  --plyr-range-thumb-background: #fff;
+  --plyr-range-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.2);
+  --plyr-range-track-height: 4px;
+  --plyr-range-fill-background: #f472b6;
+  --plyr-focus-visible-color: #fdd5ea;
+  --plyr-menu-background: rgba(20, 15, 26, 0.96);
+  --plyr-menu-color: #fff;
+  --plyr-menu-radius: 14px;
+  --plyr-menu-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --plyr-menu-arrow-size: 5px;
+  --plyr-menu-arrow-color: rgba(255, 255, 255, 0.45);
+  --plyr-menu-back-border-color: rgba(255, 255, 255, 0.12);
+  --plyr-menu-back-border-shadow-color: transparent;
+  --plyr-control-toggle-checked-background: #f472b6;
+  --plyr-tooltip-background: rgba(18, 13, 23, 0.96);
+  --plyr-tooltip-color: #fff;
+  --plyr-tooltip-radius: 8px;
+  --plyr-tooltip-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #050308;
+  color: #fff;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.plyr__video-wrapper {
+  background: #050308;
+}
+
+.plyr__poster {
+  background-color: #050308;
+}
+
+/* The native <video> keeps its own aspect; never letterbox it in white. */
+.plyr video {
+  background: #000;
+}
+
+/* --------------------------------------------------------------------------
+   Controls shell
+   -------------------------------------------------------------------------- */
+.plyr__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 32px 10px 8px;
+  border-radius: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 4, 10, 0) 0%,
+    rgba(6, 4, 10, 0.4) 42%,
+    rgba(6, 4, 10, 0.88) 100%
+  );
+  color: #fff;
+  text-align: left;
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+
+/* Seek bar gets the whole top row, controls sit underneath. */
+.plyr__controls .plyr__progress__container {
+  order: -1;
+  flex: 0 0 100%;
+  width: 100%;
+  max-width: none;
+  margin: 0 0 2px;
+  padding: 0 2px;
+  box-sizing: border-box;
+}
+
+.plyr__controls > .plyr__controls__item {
+  margin-left: 0;
+}
+
+.plyr__controls > .plyr__controls__item:first-child {
+  margin-right: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Buttons
+   -------------------------------------------------------------------------- */
+.plyr__control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.12s ease,
+    opacity 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.plyr__control:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.plyr__control:active {
+  transform: scale(0.93);
+}
+
+.plyr__control[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.plyr__control:focus-visible {
+  outline: 2px solid #fdd5ea;
+  outline-offset: 2px;
+}
+
+/* Lucide symbols carry their own stroke; never fill them. */
+.plyr__control svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  pointer-events: none;
+  transition: transform 0.18s ease, opacity 0.16s ease;
+}
+
+/* The solid play triangle is already optically centred in its viewBox. */
+.plyr__control[data-plyr="play"] svg,
+.plyr .plyr__control--overlaid svg {
+  transform: none;
+}
+
+.plyr__control--pressed .icon--not-pressed,
+.plyr__control:not(.plyr__control--pressed) .icon--pressed {
+  display: none;
+}
+
+.plyr__controls .plyr__control[disabled] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* --------------------------------------------------------------------------
+   Big play button
+   -------------------------------------------------------------------------- */
+/* Plyr's own rules (`plyr button { width:auto }`, the 3-class display:block
+   and hover background) outrank a single `.plyr__control--overlaid` selector,
+   which squashed the button to 38x76 and let the hover background swallow the
+   gradient. Matching its specificity (and loading later) keeps the circle
+   round, flex-centred and pink on hover. */
+.plyr.plyr--full-ui .plyr__control--overlaid {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 76px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-radius: 50%;
+  box-sizing: border-box;
+  background: linear-gradient(160deg, rgba(40, 24, 52, 0.72), rgba(12, 8, 18, 0.58));
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5), 0 0 0 6px rgba(255, 255, 255, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  color: #fff;
+  transition: transform 0.18s ease, background-color 0.18s ease, border-color 0.18s ease,
+    box-shadow 0.18s ease, opacity 0.18s ease;
+}
+
+.plyr.plyr--full-ui .plyr__control--overlaid:hover,
+.plyr.plyr--full-ui .plyr__control--overlaid:focus-visible {
+  background: linear-gradient(160deg, #f9a8d4, #f472b6);
+  border-color: transparent;
+  box-shadow: 0 18px 50px rgba(244, 114, 182, 0.38), 0 0 0 8px rgba(244, 114, 182, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  color: #2a1324;
+  transform: translate(-50%, -50%) scale(1.06);
+  opacity: 1;
+}
+
+.plyr.plyr--full-ui .plyr__control--overlaid:active {
+  transform: translate(-50%, -50%) scale(0.96);
+}
+
+.plyr.plyr--full-ui .plyr__control--overlaid svg {
+  position: static;
+  left: auto;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  transform: none;
+}
+
+.plyr.plyr--full-ui .plyr__control--overlaid:hover svg,
+.plyr.plyr--full-ui .plyr__control--overlaid:focus-visible svg {
+  transform: scale(1.04);
+}
+
+/* --------------------------------------------------------------------------
+   Time readout
+   -------------------------------------------------------------------------- */
+.plyr__controls .plyr__time {
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.95);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Plyr hides the total duration below 768px; we have room for both. */
+.plyr__controls .plyr__time + .plyr__time { display: block; }
+
+.plyr__controls .plyr__time--current {
+  margin-left: 4px;
+}
+
+.plyr__controls .plyr__time--duration {
+  margin-right: auto;
+  padding-right: 8px;
+  color: rgba(255, 255, 255, 0.58);
+  font-weight: 500;
+}
+
+/* Plyr prints its own "/" separator; keep it quiet. */
+.plyr__controls .plyr__time + .plyr__time::before {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+/* --------------------------------------------------------------------------
+   Volume
+   -------------------------------------------------------------------------- */
+.plyr__volume {
+  align-items: center;
+}
+
+.plyr__volume input[type="range"] {
+  --plyr-range-fill-background: #fff;
+  --plyr-range-thumb-height: 10px;
+  --plyr-range-track-height: 4px;
+  width: 64px;
+  max-width: 64px;
+  min-width: 48px;
+  margin: 0 3px 0 3px;
+}
+
+/* --------------------------------------------------------------------------
+   Settings menu
+   -------------------------------------------------------------------------- */
+.plyr__menu .plyr__control[aria-expanded="true"] svg {
+  transform: none;
+  color: #f9a8d4;
+}
+
+.plyr__menu__container {
+  margin-bottom: 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+.plyr__menu__container [role="menu"] {
+  padding: 6px;
+}
+
+.plyr__menu__container .plyr__control {
+  width: 100%;
+  height: auto;
+  min-height: 36px;
+  padding: 8px 10px;
+  justify-content: flex-start;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.plyr__menu__container .plyr__control:hover,
+.plyr__menu__container .plyr__control:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.plyr__menu__container .plyr__control[aria-checked="true"] {
+  color: #f9a8d4;
+}
+
+.plyr__menu__container .plyr__control[role="menuitemradio"]::before {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.plyr__menu__container .plyr__control[role="menuitemradio"]:hover::before {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.plyr__menu__container .plyr__control[role="menuitemradio"][aria-checked="true"]::before {
+  background: #f472b6;
+}
+
+.plyr__menu__container .plyr__menu__value {
+  color: inherit;
+  opacity: 0.68;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+   Tooltips
+   -------------------------------------------------------------------------- */
+.plyr__tooltip {
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+}
+
+/* --------------------------------------------------------------------------
+   Fullscreen / modal surfaces
+   -------------------------------------------------------------------------- */
+.media-modal-box .plyr {
+  border-radius: 16px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+}
+
+.watch-page .plyr {
+  border-radius: 16px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
+}
+
+.plyr:fullscreen,
+.plyr--fullscreen-fallback {
+  border-radius: 0;
+}
+
+.plyr:fullscreen .plyr__controls,
+.plyr--fullscreen-fallback .plyr__controls {
+  padding: 64px 18px 14px;
+}
+
+.plyr:fullscreen .plyr__control svg,
+.plyr--fullscreen-fallback .plyr__control svg {
+  width: 22px;
+  height: 22px;
+}
+
+/* --------------------------------------------------------------------------
+   Custom timeline controls sit in the same icon rhythm
+   -------------------------------------------------------------------------- */
+.plyr .mwp-tl-loopbtn,
+.plyr .mwp-tl-speedbtn {
+  width: auto;
+  min-width: 38px;
+  padding: 0 9px;
+  gap: 5px;
+  border-radius: 999px;
+}
+
+.plyr .mwp-tl-loopbtn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.plyr .mwp-tl-loopbtn[data-state="active"],
+.plyr .mwp-tl-loopbtn[data-state="active"]:hover {
+  background: #f9a8d4 !important;
+  color: #1a1020 !important;
+}
+
+/* --------------------------------------------------------------------------
+   Seek bar + preview card (overrides timeline.css visuals)
+   -------------------------------------------------------------------------- */
+.mwp-tl {
+  --mwp-tl-accent: #f9a8d4;
+  --mwp-tl-accent-deep: #f472b6;
+  --mwp-tl-focus: #fdd5ea;
+  --mwp-tl-ink: #140d1b;
+}
+
+.mwp-tl__rail {
+  height: 4px;
+  margin-top: -2px;
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: none;
+}
+
+.mwp-tl.is-hovering .mwp-tl__rail,
+.mwp-tl.is-scrubbing .mwp-tl__rail {
+  height: 6px;
+  margin-top: -3px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.mwp-tl__played {
+  background: linear-gradient(90deg, #f472b6, #f9a8d4);
+  box-shadow: 0 0 12px rgba(244, 114, 182, 0.45);
+}
+
+.mwp-tl__watched {
+  background: rgba(249, 168, 212, 0.48);
+}
+
+.mwp-tl__buf {
+  background: rgba(255, 255, 255, 0.34);
+}
+
+.mwp-tl__hover {
+  width: 2px;
+  height: 14px;
+  margin: -7px 0 0 -1px;
+}
+
+.mwp-tl__preview {
+  --tl-pv-w: 216px;
+  bottom: calc(100% + 10px);
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(14, 10, 20, 0.96);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  transform: translateX(-50%) translateY(6px) scale(0.97);
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s;
+}
+
+.mwp-tl__preview.is-visible {
+  transform: translateX(-50%) translateY(0) scale(1);
+}
+
+.mwp-tl__pv-media {
+  border-radius: 0;
+  background: #1a1121;
+}
+
+.mwp-tl__pv-info {
+  padding: 7px 9px 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: linear-gradient(180deg, rgba(20, 15, 26, 0.6), rgba(14, 10, 20, 0.95));
+}
+
+.mwp-tl__pv-time {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.mwp-tl__pv-delta {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.mwp-tl__pv-chapter {
+  color: #f9a8d4;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mwp-tl__pv-buffer {
+  margin-top: 0;
+  padding: 5px 9px 7px;
+  border-top: 0;
+}
+
+.mwp-tl__preview.is-bare {
+  width: auto;
+  min-width: 76px;
+  padding: 7px 11px;
+  overflow: visible;
+}
+
+.mwp-tl__preview.is-bare .mwp-tl__pv-info {
+  padding: 0;
+  border-top: 0;
+  background: none;
+}
+
+/* --------------------------------------------------------------------------
+   Compact album cards
+   -------------------------------------------------------------------------- */
+.album-file .plyr {
+  border-radius: 12px;
+}
+
+.album-file .plyr__controls {
+  flex-wrap: nowrap;
+  padding: 10px 4px 4px;
+  gap: 0;
+}
+
+/* Compact cards keep a single slim row: play, seek bar, time, loop, settings,
+   fullscreen. No second row, no volume slider, no duration readout. */
+.album-file .plyr__controls .plyr__progress__container {
+  order: 0;
+  flex: 1 1 40px;
+  width: auto;
+  min-width: 40px;
+  margin: 0 2px;
+  padding: 0;
+}
+
+.album-file .plyr__control {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+}
+
+.album-file .plyr__control svg {
+  width: 15px;
+  height: 15px;
+}
+
+.album-file .plyr__controls .plyr__time {
+  padding: 0 2px;
+  font-size: 10.5px;
+}
+
+.album-file .plyr__controls .plyr__time--duration,
+.album-file .plyr__controls .plyr__volume {
+  display: none;
+}
+
+.album-file .plyr__controls .plyr__time + .plyr__time {
+  display: none;
+}
+
+.album-file .plyr.plyr--full-ui .plyr__control--overlaid {
+  width: 54px;
+  height: 54px;
+}
+
+.album-file .plyr.plyr--full-ui .plyr__control--overlaid svg {
+  width: 22px;
+  height: 22px;
+}
+
+.album-file .mwp-tl {
+  height: 26px;
+}
+
+.album-file .mwp-tl__preview {
+  --tl-pv-w: 168px;
+}
+
+.album-file .plyr .mwp-tl-loopbtn,
+.album-file .plyr .mwp-tl-speedbtn {
+  min-width: 28px;
+  padding: 0 5px;
+  gap: 3px;
+}
+
+.album-file .plyr .mwp-tl-loopbtn svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* --------------------------------------------------------------------------
+   Narrow screens
+   -------------------------------------------------------------------------- */
+@media (max-width: 620px) {
+  .plyr__controls {
+    padding: 32px 6px 6px;
+  }
+  .plyr__control {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+  }
+  .plyr__controls .plyr__controls__item[data-plyr="pip"],
+  .plyr__volume input[type="range"] {
+    display: none;
+  }
+  .plyr__controls .plyr__time--duration {
+    padding-right: 4px;
+  }
+  .plyr .mwp-tl-loopbtn,
+  .plyr .mwp-tl-speedbtn {
+    min-width: 36px;
+    padding: 0 7px;
+  }
+}
+
+@media (max-width: 420px) {
+  .plyr__controls .plyr__controls__item[data-plyr="fast-forward"],
+  .plyr__controls .plyr__controls__item[data-plyr="rewind"] {
+    display: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Preferences & accessibility
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .plyr__controls,
+  .plyr__control,
+  .plyr__control svg,
+  .plyr__control--overlaid,
+  .plyr__menu__container,
+  .mwp-tl__preview {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .plyr__controls {
+    background: rgba(6, 4, 10, 0.94);
+  }
+  .plyr__control:hover {
+    background: rgba(255, 255, 255, 0.26);
+  }
+  .mwp-tl__preview {
+    border-color: #fff;
+    background: #100a16;
+  }
+}
+
+@media (forced-colors: active) {
+  .plyr__control {
+    color: ButtonText;
+  }
+  .plyr__control:hover,
+  .plyr__control[aria-expanded="true"] {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+  .plyr__control--overlaid {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .plyr__menu__container {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+}

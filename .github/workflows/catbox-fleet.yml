@@ -1,0 +1,1584 @@
+name: MewPocket fleet session
+'on':
+  workflow_dispatch:
+    inputs:
+      roles:
+        description: 'JSON array of legs to run: supabase, hub, spoke-1..5'
+        required: false
+        default: '["supabase","hub","spoke-1","spoke-2","spoke-3","spoke-4","spoke-5"]'
+      inputs:
+        description: Freeform JSON forwarded to every leg (as in the original workflows)
+        required: false
+        default: '{}'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  session:
+    name: 'session (${{ matrix.grp }})'
+    runs-on: '${{ matrix.os }}'
+    timeout-minutes: 360
+    concurrency:
+      group: 'session-${{ matrix.grp }}'
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        grp: '${{ fromJSON(github.event.inputs.roles || ''["supabase","hub","spoke-1","spoke-2","spoke-3","spoke-4","spoke-5"]'') }}'
+        include:
+        - grp: supabase
+          role: supabase
+          idx: 0
+          os: ubuntu-latest
+        - grp: hub
+          role: hub
+          idx: 0
+          os: windows-latest
+        - grp: spoke-1
+          role: spoke
+          idx: 1
+          os: windows-latest
+        - grp: spoke-2
+          role: spoke
+          idx: 2
+          os: windows-latest
+        - grp: spoke-3
+          role: spoke
+          idx: 3
+          os: windows-latest
+        - grp: spoke-4
+          role: spoke
+          idx: 4
+          os: windows-latest
+        - grp: spoke-5
+          role: spoke
+          idx: 5
+          os: windows-latest
+    env:
+      SELF_GRP: '${{ matrix.grp }}'
+      SELF_ROLE: '${{ matrix.role }}'
+      SELF_IDX: '${{ matrix.idx }}'
+      FLEET_INPUTS: '${{ github.event.inputs.inputs }}'
+    steps:
+    - name: Checkout repo
+      uses: 'actions/checkout@v7'
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+      if: matrix.role == 'supabase'
+    - name: "\U0001F511 Expose GitHub Actions cache runtime credentials"
+      uses: 'actions/github-script@v9'
+      with:
+        script: |
+          if (process.env.ACTIONS_RUNTIME_TOKEN) {
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
+          }
+          if (process.env.ACTIONS_RESULTS_URL) {
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
+            core.exportVariable('ACTIONS_CACHE_SERVICE_V2', 'true');
+          }
+          core.info('GitHub Actions cache runtime credentials exported to job environment (Cache Service v2)');
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+      if: matrix.role == 'supabase'
+    - name: Restore state cache
+      id: cache-db
+      uses: 'actions/cache/restore@v6'
+      with:
+        path: '${{ env.BACKUP_FILE }}'
+        key: 'supabase-db-live-${{ github.run_id }}'
+        restore-keys: |
+          supabase-db-live-
+          supabase-db-
+        fail-on-cache-miss: false
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+      if: matrix.role == 'supabase'
+    - name: Restore PGDATA snapshot cache
+      uses: 'actions/cache/restore@v6'
+      with:
+        path: supabase/supabase-pgdata.tar.zst
+        key: 'supabase-pgdata-${{ github.run_id }}'
+        restore-keys: |
+          supabase-pgdata-
+        fail-on-cache-miss: false
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+      if: matrix.role == 'supabase'
+    - name: Super-fast startup
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        CF_TUNNEL_TOKEN: '${{ secrets.SUPA_CF_TUNNEL_TOKEN }}'
+        CF_TUNNEL_DOMAIN: '${{ vars.SUPA_CF_TUNNEL_DOMAIN || secrets.SUPA_CF_TUNNEL_DOMAIN }}'
+        JWT_SECRET: '${{ secrets.SUPA_JWT_SECRET }}'
+        POSTGRES_PASSWORD: '${{ secrets.SUPA_POSTGRES_PASSWORD }}'
+        REDIS_PASSWORD: '${{ secrets.SUPA_REDIS_PASSWORD }}'
+        DASHBOARD_PASSWORD: '${{ secrets.SUPA_DASHBOARD_PASSWORD }}'
+        SUPABASE_API_KEY: '${{ secrets.SUPA_SUPABASE_API_KEY }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
+        OPENAI_API_KEY: '${{ secrets.SUPA_OPENAI_API_KEY }}'
+        SMTP_HOST: '${{ secrets.SUPA_SMTP_HOST }}'
+        SMTP_PORT: '${{ secrets.SUPA_SMTP_PORT }}'
+        SMTP_USER: '${{ secrets.SUPA_SMTP_USER }}'
+        SMTP_PASS: '${{ secrets.SUPA_SMTP_PASS }}'
+        SMTP_ADMIN_EMAIL: '${{ secrets.SUPA_SMTP_ADMIN_EMAIL }}'
+        SMTP_SENDER_NAME: '${{ secrets.SUPA_SMTP_SENDER_NAME }}'
+        GOOGLE_CLIENT_ID: '${{ secrets.SUPA_GOOGLE_CLIENT_ID }}'
+        GOOGLE_SECRET: '${{ secrets.SUPA_GOOGLE_SECRET }}'
+        GITHUB_CLIENT_ID: '${{ secrets.SUPA_GITHUB_CLIENT_ID }}'
+        GITHUB_SECRET: '${{ secrets.SUPA_GITHUB_SECRET }}'
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\nif [ -z \"$CF_TUNNEL_TOKEN\" ]; then\n  echo \"::error::CF_TUNNEL_TOKEN is required to start the public Cloudflare tunnel\"\n  exit 1\nfi\nif [ -z \"$CF_TUNNEL_DOMAIN\" ]; then\n  echo \"::error::CF_TUNNEL_DOMAIN is required to publish a permanent public Redis HTTPS endpoint\"\n  exit 1\nfi\n\n# \n# PHASE 1: Prepare dependencies (parallel background jobs)\n# \n(\n  # Download cloudflared for the public Supabase tunnel.\n  curl -sL --retry 3 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \\\n    -o /usr/local/bin/cloudflared &&\n  chmod +x /usr/local/bin/cloudflared &&\n  cloudflared version\n) &\npip install 'ecdsa>=0.19.0' -q &\n(npm install --prefix utils --no-save @actions/cache@^4.0.0 @actions/core@^1.10.1 -q) &\n(mkdir -p volumes/{db/data,functions,pooler,snippets,api,logs,redis/data,inbucket/data} && chmod -R 777 volumes/redis/data) &\n\n# Pull Docker images in the background\
+        \ (runs in parallel with setup).\n# No image cache anymore  images are re-pullable and pull quickly.\necho \" Pulling Docker images in background...\"\ndocker compose pull 2>&1 | tail -3 &\n\nwait\n\n# Guard: the compose file declares db-config as external: true, so docker\n# compose up will hard-fail if a Docker volume named exactly \"db-config\"\n# does not exist on the runner (fresh runner or after a cache miss).\ndocker volume create db-config >/dev/null 2>&1 || true\n\n# \n# PHASE 2: Configure .env (fast  ~3s)\n# \ncp .env.example .env\nCF_DOMAIN=\"$CF_TUNNEL_DOMAIN\"\nexport PUBLIC_URL=\"https://$CF_DOMAIN\"\npython3 << 'PYEOF'\nimport os, hmac, hashlib, base64, json, re, uuid\nfrom ecdsa import SigningKey, NIST256p\nfrom ecdsa.util import sigencode_string\n\nsecret = os.environ['JWT_SECRET']\npublic_url = os.environ['PUBLIC_URL']\n\ndef derive_hex(name, num_bytes):\n    return hmac.new(secret.encode(), name.encode(), hashlib.sha512).hexdigest()[:num_bytes * 2]\ndef derive_b64(name,\
+        \ length):\n    return base64.urlsafe_b64encode(\n        hmac.new(secret.encode(), name.encode(), hashlib.sha512).digest()).decode()[:length]\ndef validate_api_key(name, value, expected_role):\n    if not value:\n        return\n    try:\n        header, payload, signature = value.split('.')\n        decoded_header = json.loads(base64.urlsafe_b64decode(header + '=' * (-len(header) % 4)))\n        decoded_payload = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))\n        base64.urlsafe_b64decode(signature + '=' * (-len(signature) % 4))\n    except (ValueError, json.JSONDecodeError):\n        raise SystemExit(f'{name} must be a three-part JWT')\n    if decoded_header.get('alg') != 'HS256' or decoded_payload.get('role') != expected_role:\n        raise SystemExit(f'{name} must be an HS256 JWT with role {expected_role}')\n    if not re.fullmatch(r'[A-Za-z0-9_-]+', header) or not re.fullmatch(r'[A-Za-z0-9_-]+', payload) or not re.fullmatch(r'[A-Za-z0-9_-]+',\
+        \ signature):\n        raise SystemExit(f'{name} contains unsupported characters')\ndef b64url(d):\n    return base64.urlsafe_b64encode(d).rstrip(b'=').decode()\ndef sign_hs256(payload_dict, secret):\n    header = json.dumps({\"alg\": \"HS256\", \"typ\": \"JWT\"}).encode()\n    payload = json.dumps(payload_dict).encode()\n    b64_h = b64url(header)\n    b64_p = b64url(payload)\n    sig = hmac.new(secret.encode(), f\"{b64_h}.{b64_p}\".encode(), hashlib.sha256).digest()\n    return f\"{b64_h}.{b64_p}.{b64url(sig)}\"\ndef sign_es256(payload_dict, sk, kid):\n    header = json.dumps({\"alg\": \"ES256\", \"typ\": \"JWT\", \"kid\": kid}).encode()\n    payload = json.dumps(payload_dict).encode()\n    b64_h = b64url(header)\n    b64_p = b64url(payload)\n    sig = sk.sign(f\"{b64_h}.{b64_p}\".encode(), hashfunc=hashlib.sha256, sigencode=sigencode_string)\n    return f\"{b64_h}.{b64_p}.{b64url(sig)}\"\n\niat = 1700000000\nexp = iat + 315360000\nanon_key = sign_hs256({'role': 'anon', 'iss':\
+        \ 'supabase', 'iat': iat, 'exp': exp}, secret)\nservice_key = sign_hs256({'role': 'service_role', 'iss': 'supabase', 'iat': iat, 'exp': exp}, secret)\napi_key = os.environ.get('SUPABASE_API_KEY', '')\nservice_role_key = os.environ.get('SUPABASE_SERVICE_ROLE_KEY', '')\nvalidate_api_key('SUPABASE_API_KEY', api_key, 'anon')\nvalidate_api_key('SUPABASE_SERVICE_ROLE_KEY', service_role_key, 'service_role')\n\nskb = derive_b64('secret_key_base', 64)\nrek = derive_hex('realtime_enc_key', 8)\nvek = derive_hex('vault_enc_key', 16)\npmk = derive_b64('pg_meta_crypto_key', 32)\nptid = derive_hex('pooler_tenant_id', 8)\n# s3 keys no longer needed  storage service removed\nlfp = derive_b64('logflare_public', 32)\nlpv = derive_b64('logflare_private', 32)\nredis_pass = os.environ.get('REDIS_PASSWORD') or derive_hex('redis_password', 16)\n\n# Generate ES256 P-256 key pair deterministically from JWT_SECRET\nec_seed = hmac.new(secret.encode(), b'asymmetric_es256', hashlib.sha512).digest()[:32]\nsk_ec\
+        \ = SigningKey.from_string(ec_seed, curve=NIST256p)\nvk = sk_ec.verifying_key\npub_point = vk.pubkey.point\njwk_x = b64url(pub_point.x().to_bytes(32, 'big'))\njwk_y = b64url(pub_point.y().to_bytes(32, 'big'))\njwk_d = b64url(sk_ec.privkey.secret_multiplier.to_bytes(32, 'big'))\njwk_k = b64url(secret.encode())\nkid = str(uuid.UUID(bytes=hmac.new(secret.encode(), b'jwks_kid', hashlib.sha512).digest()[:16]))\njwt_keys = json.dumps([{\"kty\":\"EC\",\"kid\":kid,\"use\":\"sig\",\"key_ops\":[\"sign\",\"verify\"],\"alg\":\"ES256\",\"ext\":True,\"crv\":\"P-256\",\"x\":jwk_x,\"y\":jwk_y,\"d\":jwk_d},{\"kty\":\"oct\",\"alg\":\"HS256\",\"k\":jwk_k,\"kid\":\"legacy-hs256\"}])\njwt_jwks = json.dumps({\"keys\":[{\"kty\":\"EC\",\"kid\":kid,\"use\":\"sig\",\"key_ops\":[\"verify\"],\"alg\":\"ES256\",\"ext\":True,\"crv\":\"P-256\",\"x\":jwk_x,\"y\":jwk_y},{\"kty\":\"oct\",\"alg\":\"HS256\",\"k\":jwk_k,\"kid\":\"legacy-hs256\"}]})\nanon_asymmetric = sign_es256({'role':'anon','iss':'supabase','iat':iat,'exp':exp},\
+        \ sk_ec, kid)\nservice_asymmetric = sign_es256({'role':'service_role','iss':'supabase','iat':iat,'exp':exp}, sk_ec, kid)\ndef mk_opaque(p):\n    r = b64url(hmac.new(secret.encode(),f'opaque_{p}'.encode(),hashlib.sha512).digest()[:17])[:22]\n    c = b64url(hmac.new(f'supabase-self-hosted|{p}{r}'.encode(),b'checksum',hashlib.sha256).digest()[:6])[:8]\n    return f'{p}{r}_{c}'\npub_k, sec_k = mk_opaque('sb_publishable_'), mk_opaque('sb_secret_')\n\nwith open('.env') as f: env_content = f.read()\nreps = {\n  'your-super-secret-and-long-postgres-password': os.environ['POSTGRES_PASSWORD'],\n  'your-super-secret-jwt-token-with-at-least-32-characters-long': os.environ['JWT_SECRET'],\n  'this_password_is_insecure_and_should_be_updated': os.environ['DASHBOARD_PASSWORD'],\n  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyAgCiAgICAicm9sZSI6ICJhbm9uIiwKICAgICJpc3MiOiAic3VwYWJhc2UtZGVtbyIsCiAgICAiaWF0IjogMTY0MTc2OTIwMCwKICAgICJleHAiOiAxNzk5NTM1NjAwCn0.dc_X5iR_VP_qT0zsiyj_I_OZ2T9FtRU2BBNWN8Bu4GE': anon_key,\n\
+        \  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyAgCiAgICAicm9sZSI6ICJzZXJ2aWNlX3JvbGUiLAogICAgImlzcyI6ICJzdXBhYmFzZS1kZW1vIiwKICAgICJpYXQiOiAxNjQxNzY5MjAwLAogICAgImV4cCI6IDE3OTk1MzU2MDAKfQ.DaYlNEoUrrEn2Ig7tqibS-PHK5vgusbcbo7X36XVt4Q': service_key,\n  'UpNVntn3cDxHJpq99YMc1T1AQgQpc8kfYTuRgBiYa15BLrx8etQoXz3gZv1/u2oq': skb,\n  'http://localhost:8000': public_url,\n  'SITE_URL=http://localhost:3000': f'SITE_URL={public_url}',\n  'ADDITIONAL_REDIRECT_URLS=': f'ADDITIONAL_REDIRECT_URLS={public_url}',\n  'REALTIME_DB_ENC_KEY=supabaserealtime': f'REALTIME_DB_ENC_KEY={rek}',\n  'VAULT_ENC_KEY=your-32-character-encryption-key': f'VAULT_ENC_KEY={vek}',\n  'PG_META_CRYPTO_KEY=your-encryption-key-32-chars-min': f'PG_META_CRYPTO_KEY={pmk}',\n  'POOLER_TENANT_ID=your-tenant-id': f'POOLER_TENANT_ID={ptid}',\n  # S3_PROTOCOL_ACCESS_KEY_ID/SECRET removed  storage service removed\n  'your-super-secret-and-long-logflare-key-public': lfp,\n  'your-super-secret-and-long-logflare-key-private': lpv,\n  'SUPABASE_PUBLISHABLE_KEY=':\
+        \ f'SUPABASE_PUBLISHABLE_KEY={pub_k}',\n  'SUPABASE_SECRET_KEY=': f'SUPABASE_SECRET_KEY={sec_k}',\n  'JWT_KEYS=': f'JWT_KEYS={jwt_keys}',\n  'JWT_JWKS=': f'JWT_JWKS={jwt_jwks}',\n  'ANON_KEY_ASYMMETRIC=': f'ANON_KEY_ASYMMETRIC={anon_asymmetric}',\n  'SERVICE_ROLE_KEY_ASYMMETRIC=': f'SERVICE_ROLE_KEY_ASYMMETRIC={service_asymmetric}',\n  'your-redis-password': redis_pass,\n}\n# Real SMTP (optional)  replaces the fake inbucket defaults so auth\n# confirmation/reset emails actually deliver. Leave SMTP_HOST unset\n# to keep inbucket (dev-only fake SMTP).\nif os.environ.get('SMTP_HOST'):\n    reps.update({\n        'SMTP_ADMIN_EMAIL=admin@example.com': f'SMTP_ADMIN_EMAIL={os.environ.get(\"SMTP_ADMIN_EMAIL\", \"admin@example.com\")}',\n        'SMTP_HOST=supabase-mail': f'SMTP_HOST={os.environ[\"SMTP_HOST\"]}',\n        'SMTP_PORT=2500': f'SMTP_PORT={os.environ.get(\"SMTP_PORT\", \"587\")}',\n        'SMTP_USER=fake_mail_user': f'SMTP_USER={os.environ.get(\"SMTP_USER\", \"resend\")}',\n\
+        \        'SMTP_PASS=fake_mail_password': f'SMTP_PASS={os.environ.get(\"SMTP_PASS\", \"\")}',\n        'SMTP_SENDER_NAME=fake_sender': f'SMTP_SENDER_NAME={os.environ.get(\"SMTP_SENDER_NAME\", \"Supabase\")}',\n    })\n    print(\"SMTP: real provider configured\")\nelse:\n    # No real SMTP  enable autoconfirm so signup/password-reset\n    # work without needing a reachable mail server.\n    reps['ENABLE_EMAIL_AUTOCONFIRM=false'] = 'ENABLE_EMAIL_AUTOCONFIRM=true'\n    print(\"SMTP: SMTP_HOST not set  enabling autoconfirm (no email verification required)\")\n# OAuth providers (optional): enabling is driven purely by the client-ID\n# secret being set. Redirect URI is API_EXTERNAL_URL/callback (the\n# public URL), already handled by the compose file.\nfor prov in ('GOOGLE', 'GITHUB'):\n    if os.environ.get(f'{prov}_CLIENT_ID'):\n        reps[f'{prov}_ENABLED=false'] = f'{prov}_ENABLED=true'\n        reps[f'{prov}_CLIENT_ID='] = f'{prov}_CLIENT_ID={os.environ[f\"{prov}_CLIENT_ID\"]}'\n\
+        \        reps[f'{prov}_SECRET='] = f'{prov}_SECRET={os.environ[f\"{prov}_SECRET\"]}'\n        print(f'OAuth: {prov} enabled')\nmissing = []\nfor old, new in reps.items():\n    if old in env_content:\n        env_content = env_content.replace(old, new)\n    else:\n        missing.append(old[:40])\nif missing:\n    print(f\"WARNING: {len(missing)} placeholder(s) not found:\")\n    for m in missing: print(f\"  - {m}...\")\nelse:\n    print(f\"All {len(reps)} replacements applied\")\nwith open('.env','w') as f: f.write(env_content)\nwith open('.env','a') as f:\n    if api_key:\n        f.write(f'SUPABASE_API_KEY={api_key}\\n')\n    if service_role_key:\n        f.write(f'SUPABASE_SERVICE_ROLE_KEY={service_role_key}\\n')\n    if os.environ.get('OPENAI_API_KEY'):\n        f.write(f'OPENAI_API_KEY={os.environ[\"OPENAI_API_KEY\"]}\\n')\nprint(\".env configured\")\nPYEOF\n"
+      if: matrix.role == 'supabase'
+    - name: Wire Cloudflare backup creds
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        CF_API_TOKEN: '${{ secrets.SUPA_CLOUDFLARE_BACKUP_TOKEN }}'
+        CF_BACKUP_ACCOUNT_ID: '${{ vars.SUPA_CF_BACKUP_ACCOUNT_ID || secrets.SUPA_CF_BACKUP_ACCOUNT_ID }}'
+        CF_BACKUP_KV_NAMESPACE_ID: '${{ vars.SUPA_CF_BACKUP_KV_NAMESPACE_ID || secrets.SUPA_CF_BACKUP_KV_NAMESPACE_ID }}'
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\nsed -i -E '/^CF_(ACCOUNT_ID|KV_NAMESPACE_ID|API_TOKEN|REFRESH_TOKEN)=/d' .env 2>/dev/null || true\n\nif [ -n \"${CF_BACKUP_ACCOUNT_ID}\" ] && [ -n \"${CF_BACKUP_KV_NAMESPACE_ID}\" ]; then\n  {\n    echo \"CF_ACCOUNT_ID=${CF_BACKUP_ACCOUNT_ID}\"\n    echo \"CF_KV_NAMESPACE_ID=${CF_BACKUP_KV_NAMESPACE_ID}\"\n  } >> .env\n  echo \"  Cloudflare KV backup target configured (namespace ${CF_BACKUP_KV_NAMESPACE_ID})\"\nelse\n  echo \"  ::warning::CF_BACKUP_ACCOUNT_ID / CF_BACKUP_KV_NAMESPACE_ID not configured \u2014 off-site KV backup will be skipped\"\nfi\n\n# (The archived rotated refresh token is loaded further down, only\n# when it is actually needed  avoids a second CF_REFRESH_TOKEN line\n# shadowing a freshly minted one.)\n\nif [ -n \"${CF_API_TOKEN}\" ]; then\n  case \"${CF_API_TOKEN}\" in\n    cfor*)\n      RESP=$(curl -sS --max-time 20 -X POST \"https://dash.cloudflare.com/oauth2/token\" \\\n        -H \"Content-Type:\
+        \ application/x-www-form-urlencoded\" \\\n        --data \"grant_type=refresh_token&refresh_token=${CF_API_TOKEN}&client_id=54d11594-84e4-41aa-b438-e81b8fa78ee7\")\n      AT=$(printf '%s' \"$RESP\" | sed -n 's/.*\"access_token\":\"\\([^\"]*\\)\".*/\\1/p')\n      RT=$(printf '%s' \"$RESP\" | sed -n 's/.*\"refresh_token\":\"\\([^\"]*\\)\".*/\\1/p')\n      if [ -n \"$AT\" ]; then\n        echo \"CF_API_TOKEN=${AT}\" >> .env\n        [ -n \"$RT\" ] && echo \"CF_REFRESH_TOKEN=${RT}\" >> .env\n        echo \"  Cloudflare creds minted from OAuth refresh token (chain continues via rotated token)\"\n      else\n        echo \"  Secret refresh token already consumed  falling back to the archived .cf-creds token...\"\n      fi\n      ;;\n    *)\n      echo \"CF_API_TOKEN=${CF_API_TOKEN}\" >> .env\n      echo \"  Cloudflare permanent API token configured\"\n      ;;\n  esac\nelse\n  echo \"  Cloudflare secret not set  relying on the archived .cf-creds token (if any)\"\nfi\n\n# Continuity: if\
+        \ no access token could be minted from the secret,\n# renew one from a rotated refresh token  first whatever survived in\n# .env, otherwise the ARCHIVED .cf-creds fallback (state archive ->\n# restored by the step below). This is what keeps the single-use\n# cfor* chain alive across sessions. cloudflare-backup.sh refresh\n# re-persists the newly rotated token into .cf-creds as well.\nif ! grep -q '^CF_API_TOKEN=.' .env 2>/dev/null; then\n  if ! grep -q '^CF_REFRESH_TOKEN=.' .env 2>/dev/null && [ -f ./.cf-creds ] \\\n     && grep -q '^CF_REFRESH_TOKEN=.' ./.cf-creds 2>/dev/null; then\n    grep -E '^CF_REFRESH_TOKEN=' ./.cf-creds | head -1 >> .env\n    echo \"  Cloudflare rotated refresh token restored from .cf-creds (state archive)\"\n  fi\n  if grep -q '^CF_REFRESH_TOKEN=.' .env 2>/dev/null; then\n    bash utils/cloudflare-backup.sh refresh || true\n  fi\nfi\n\n# Persist whatever refresh token we ended up with for the next session.\n# Only overwrite .cf-creds when a real token exists\
+        \ \u2014 never clobber a\n# working archived token with an empty file when minting fails.\nif grep -q '^CF_REFRESH_TOKEN=.' .env 2>/dev/null; then\n  grep -E '^CF_REFRESH_TOKEN=' .env | head -1 > ./.cf-creds \\\n    && chmod 600 ./.cf-creds 2>/dev/null || true\nfi\n\nif ! grep -q '^CF_API_TOKEN=.' .env 2>/dev/null; then\n  echo \"::warning::Cloudflare backup NOT configured  set a permanent Workers-KV Edit API token as the CLOUDFLARE_BACKUP_TOKEN secret\"\nelse\n  bash utils/cloudflare-backup.sh list 2>/dev/null | head -3 || true\n  echo \"  Cloudflare backup ready (off-site mirror + disaster-recovery restore)\"\nfi\n"
+      if: matrix.role == 'supabase'
+    - name: "\U0001F310 Wire Hugging Face & Discord backup creds"
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        HF_TOKEN: '${{ secrets.SUPA_HF_TOKEN }}'
+        HF_REPO: '${{ vars.SUPA_HF_REPO || secrets.SUPA_HF_REPO }}'
+        DISCORD_BACKUP_WEBHOOK: '${{ secrets.SUPA_DISCORD_BACKUP_WEBHOOK }}'
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\n[ -n \"$HF_TOKEN\" ] && echo \"HF_TOKEN=$HF_TOKEN\" >> .env\n[ -n \"$HF_REPO\" ] && echo \"HF_REPO=$HF_REPO\" >> .env\n[ -n \"$DISCORD_BACKUP_WEBHOOK\" ] && echo \"DISCORD_BACKUP_WEBHOOK=$DISCORD_BACKUP_WEBHOOK\" >> .env\n[ -n \"$HF_TOKEN\" ] && echo \"  \U0001F917 Hugging Face backup enabled ($HF_REPO)\"\n[ -n \"$DISCORD_BACKUP_WEBHOOK\" ] && echo \"  \U0001F4AC Discord backup enabled\"\ntrue\n"
+      if: matrix.role == 'supabase'
+    - name: 'Restore full state (databases, Redis, mail, functions, settings)'
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        DASHBOARD_PASSWORD: '${{ secrets.SUPA_DASHBOARD_PASSWORD }}'
+        REDIS_DASHBOARD_PASSWORD: '${{ secrets.SUPA_REDIS_DASHBOARD_PASSWORD }}'
+        GH_TOKEN: '${{ github.token }}'
+        GITHUB_TOKEN: '${{ github.token }}'
+        HF_TOKEN: '${{ secrets.SUPA_HF_TOKEN }}'
+        HF_REPO: '${{ vars.SUPA_HF_REPO || secrets.SUPA_HF_REPO }}'
+        DISCORD_BACKUP_WEBHOOK: '${{ secrets.SUPA_DISCORD_BACKUP_WEBHOOK }}'
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\n\nextract_state_archive() {\n  local archive=\"$1\"\n  local members_file member perms og size fdate ftime\n  members_file=$(mktemp)\n  # ONE listing pass (was 3 separate full decompression passes: a\n  # -tf validity probe, a -tvf type check, and a -tf member list).\n  # Validates readability, rejects non-regular/non-dir members, and\n  # builds the extraction list in a single sweep. GNU tar sniffs\n  # gzip and zstd automatically, so legacy archives still read.\n  while read -r perms og size fdate ftime member; do\n    [ -n \"$member\" ] || continue\n    case \"${perms:0:1}\" in\n      -|d) ;;\n      *) rm -f \"$members_file\"; return 1 ;;\n    esac\n    case \"$member\" in\n      backup.dump|./backup.dump|pgsodium_root.key|./pgsodium_root.key|postgresql.auto.conf|./postgresql.auto.conf|dump.rdb|./dump.rdb|appendonlydir|./appendonlydir|appendonlydir/|./appendonlydir/|appendonlydir/appendonly.aof.manifest|./appendonlydir/appendonly.aof.manifest|volumes/functions|./volumes/functions|volumes/functions/|./volumes/functions/|volumes/snippets|./volumes/snippets|volumes/snippets/|./volumes/snippets/|volumes/inbucket/data|./volumes/inbucket/data|volumes/inbucket/data/|./volumes/inbucket/data/|volumes/redis/data/dump.rdb|./volumes/redis/data/dump.rdb|volumes/redis/data/appendonly.aof|./volumes/redis/data/appendonly.aof|volumes/redis/data/appendonlydir|./volumes/redis/data/appendonlydir|volumes/redis/data/appendonlydir/|./volumes/redis/data/appendonlydir/|db-backups|./db-backups|db-backups/|./db-backups/|db-backups/globals.sql|./db-backups/globals.sql|db-backups/manifest.tsv|./db-backups/manifest.tsv|db-backups/db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d|./db-backups/db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d|db-backups/db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d/|./db-backups/db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d/|db-backups/db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d/*|./db-backups/db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d/*|db-backups/db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].dump|./db-backups/db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].dump|.state-settings.env|./.state-settings.env|.cf-creds|./.cf-creds|state-ts|./state-ts)\n\
+        \        case \"$member\" in\n          */) ;;\n          *) printf '%s\\n' \"$member\" >> \"$members_file\" ;;\n        esac\n        ;;\n      volumes/functions/*|./volumes/functions/*|volumes/snippets/*|./volumes/snippets/*|volumes/inbucket/data/*|./volumes/inbucket/data/*)\n        archive_member=\"${member#./}\"\n        case \"$archive_member\" in */) archive_member=\"${archive_member%/}\" ;; esac\n        case \"$archive_member\" in\n          /*|*\\\\*) rm -f \"$members_file\"; return 1 ;;\n        esac\n        IFS='/' read -r -a path_parts <<< \"$archive_member\"\n        for path_part in \"${path_parts[@]}\"; do\n          case \"$path_part\" in\n            \"\"|\".\"|\"..\") rm -f \"$members_file\"; return 1 ;;\n          esac\n        done\n        case \"$member\" in\n          */) ;;\n          *) printf '%s\\n' \"$member\" >> \"$members_file\" ;;\n        esac\n        ;;\n      appendonlydir/*|./appendonlydir/*)\n        redis_member=\"${member#./}\"\n        redis_member=\"\
+        ${redis_member#appendonlydir/}\"\n        if printf '%s\\n' \"$redis_member\" | grep -Eq '^appendonly\\.aof\\.[0-9]+\\.(base\\.rdb|incr\\.aof)$'; then\n          printf '%s\\n' \"$member\" >> \"$members_file\"\n        else\n          rm -f \"$members_file\"\n          return 1\n        fi\n        ;;\n    esac\n  done < <(tar -tvf \"$archive\" 2>/dev/null)\n  if [ ! -s \"$members_file\" ] || ! tar -xf \"$archive\" -C . --no-same-owner --no-same-permissions -T \"$members_file\"; then\n    rm -f \"$members_file\"\n    return 1\n  fi\n  rm -f \"$members_file\"\n}\n\n# Multi-source disaster recovery: check GitHub Release, Cloudflare KV, and Actions Cache\nif [ ! -f ./supabase-state.tar.zst ] && [ -n \"${GH_TOKEN:-${GITHUB_TOKEN:-}}\" ]; then\n  echo \"  \u2139\uFE0F No cached state archive on disk \u2014 checking GitHub Release (live-backup)...\"\n  if GH_TOKEN=\"${GH_TOKEN:-$GITHUB_TOKEN}\" gh release download live-backup -p \"supabase-state.tar.zst\" -O ./supabase-state.tar.zst 2>/dev/null\
+        \ && [ -s ./supabase-state.tar.zst ]; then\n    echo \"  \u2705 Adopted state archive from GitHub Release!\"\n  fi\nfi\n\nif [ ! -f ./supabase-state.tar.zst ] && grep -q '^CF_API_TOKEN=.' .env 2>/dev/null; then\n  echo \"  No state archive on disk  attempting Cloudflare restore...\"\n  if bash utils/cloudflare-backup.sh restore ./supabase-state.tar.zst 2>/dev/null && [ -s ./supabase-state.tar.zst ]; then\n    echo \"  \u2705 Adopted state archive from Cloudflare KV\"\n  fi\nfi\n\nif [ ! -f ./supabase-state.tar.zst ] && [ \"${GITHUB_RUN_NUMBER:-0}\" -gt 1 ]; then\n  echo \"::error::no cached or off-site state archive exists after the first workflow run; refusing to create an empty replacement database\"\n  exit 1\nfi\n\nif [ -f ./supabase-state.tar.zst ]; then\n  echo \" State archive found  restoring databases, roles, Redis, functions, snippets, settings, and pgsodium key...\"\n\n  LOCAL_TS=\"$(tar -xf ./supabase-state.tar.zst -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)\"\n\
+        \  LOCAL_TS=\"${LOCAL_TS:-0}\"\n\n  GH_TS=0\n  if [ -n \"${GH_TOKEN:-${GITHUB_TOKEN:-}}\" ]; then\n    if GH_TOKEN=\"${GH_TOKEN:-$GITHUB_TOKEN}\" gh release download live-backup -p \"supabase-state.tar.zst\" -O ./supabase-state.tar.zst.gh 2>/dev/null && [ -s ./supabase-state.tar.zst.gh ]; then\n      GH_TS=\"$(tar -xf ./supabase-state.tar.zst.gh -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)\"\n      GH_TS=\"${GH_TS:-0}\"\n    fi\n  fi\n\n  KV_TS=\"$(bash utils/cloudflare-backup.sh manifest 2>/dev/null | tr -dc '0-9' | head -1 || echo 0)\"\n  KV_TS=\"${KV_TS:-0}\"\n\n  echo \"  \U0001F50D Available backups: Cache ts=$LOCAL_TS | GitHub Release ts=$GH_TS | Cloudflare KV ts=$KV_TS\"\n\n  if [ \"$GH_TS\" -gt \"$LOCAL_TS\" ] && [ \"$GH_TS\" -ge \"$KV_TS\" ]; then\n    echo \"  \U0001F4E6 GitHub Release backup is the freshest ($GH_TS > $LOCAL_TS) \u2014 adopting it\"\n    mv -f ./supabase-state.tar.zst.gh ./supabase-state.tar.zst\n  elif [ \"$KV_TS\" -gt \"$LOCAL_TS\" ] && [ \"$KV_TS\"\
+        \ -gt \"$GH_TS\" ]; then\n    echo \"  \u2601\uFE0F Cloudflare KV backup is the freshest ($KV_TS > $LOCAL_TS) \u2014 adopting it\"\n    if bash utils/cloudflare-backup.sh restore ./supabase-state.tar.zst.kv 2>/dev/null && [ -s ./supabase-state.tar.zst.kv ]; then\n      mv -f ./supabase-state.tar.zst.kv ./supabase-state.tar.zst\n    fi\n  else\n    echo \"  \U0001F4BE Using Actions Cache backup ($LOCAL_TS)\"\n  fi\n  rm -f ./supabase-state.tar.zst.gh ./supabase-state.tar.zst.kv\n\n  # Extraction must NOT fail silently: continuing without the archive\n  # can leave the stack running on an incomplete state.\n  if ! extract_state_archive ./supabase-state.tar.zst; then\n    echo \"::warning::cached state archive is unreadable or unsupported \u2014 attempting off-site recovery\"\n    if bash utils/cloudflare-backup.sh restore ./supabase-state.tar.zst.offsite \\\n       && [ -s ./supabase-state.tar.zst.offsite ] \\\n       && extract_state_archive ./supabase-state.tar.zst.offsite; then\n\
+        \      mv -f ./supabase-state.tar.zst.offsite ./supabase-state.tar.zst\n      echo \"  \u2705 state recovered from the off-site Cloudflare backup\"\n    else\n      rm -f ./supabase-state.tar.zst.offsite\n      echo \"::error::state archive is corrupt and no off-site copy could be restored. Refusing to continue as a silent fresh start. Delete the bad supabase-db-* cache entries or restore from Cloudflare KV, then re-run.\"\n      exit 1\n    fi\n  fi\n  # Inject the pgsodium root key into the db-config named volume BEFORE the\n  # DB boots, so the same encryption key is used and Vault data stays decryptable.\n  if [ -f ./pgsodium_root.key ]; then\n    echo \"   Injecting pgsodium root key into db-config volume...\"\n    DB_VOL=db-config\n    if ! docker volume inspect \"$DB_VOL\" >/dev/null 2>&1; then\n      echo \"::error::required PostgreSQL db-config volume is missing; refusing to generate a replacement encryption key\"\n      exit 1\n    fi\n    if docker run --rm -v \"$DB_VOL\"\
+        :/etc/postgresql-custom \\\n      -v \"$PWD/pgsodium_root.key:/tmp/pgsodium_root.key:ro\" \\\n      supabase/postgres:17.6.1.136 sh -c \"cp /tmp/pgsodium_root.key /etc/postgresql-custom/pgsodium_root.key && chmod 644 /etc/postgresql-custom/pgsodium_root.key\"; then\n      echo \"   pgsodium root key injected into $DB_VOL\"\n    else\n      echo \"::error::pgsodium key injection failed; refusing to start with a different Vault encryption key\"\n      exit 1\n    fi\n    rm -f ./pgsodium_root.key\n  else\n    echo \"    No pgsodium key in archive (fresh encryption key will be generated)\"\n  fi\n  # Committed functions (e.g. the 'logs' system function) MUST win over\n  # stale copies restored from an older session's archive  re-apply\n  # tracked files after extraction. Untracked user functions (sample, )\n  # stay as restored.\n  git checkout -- volumes/functions/ 2>/dev/null || true\n  echo \"   functions: $(ls volumes/functions 2>/dev/null | tr '\\n' ' ')\"\n  echo \"   snippets:\
+        \  $(ls volumes/snippets 2>/dev/null | tr '\\n' ' ')\"\n  if [ -f ./db-backups/manifest.tsv ]; then\n    echo \"    Database set: $(wc -l < ./db-backups/manifest.tsv | tr -d ' ') database(s) will be restored by restore_db()\"\n  elif [ -f ./backup.dump ]; then\n    echo \"    Legacy DB dump: $(du -h ./backup.dump | cut -f1)  will be restored by restore_db()\"\n  else\n    echo \"    DB dump: absent (fresh database)\"\n  fi\n  if [ -f ./dump.rdb ]; then\n    echo \"   Redis dump: $(du -h ./dump.rdb | cut -f1)  restoring to volumes/redis/data\"\n    mkdir -p volumes/redis/data\n    cp -f ./dump.rdb volumes/redis/data/dump.rdb\n    chmod -R 777 volumes/redis/data\n    rm -f ./dump.rdb\n  elif [ -f ./volumes/redis/data/dump.rdb ]; then\n    echo \"   Redis dump: $(du -h ./volumes/redis/data/dump.rdb | cut -f1)  ready for redis container\"\n    chmod -R 777 volumes/redis/data 2>/dev/null || true\n  fi\n  if [ -d ./appendonlydir ]; then\n    AOF_FILE_COUNT=0\n    while IFS= read -r AOF_LINE\
+        \ || [ -n \"$AOF_LINE\" ]; do\n      AOF_LINE=\"${AOF_LINE%$'\\r'}\"\n      [ -n \"$AOF_LINE\" ] || continue\n      if ! [[ \"$AOF_LINE\" =~ ^file[[:space:]]+(appendonly\\.aof\\.[0-9]+\\.(base\\.rdb|incr\\.aof))[[:space:]]+seq[[:space:]]+([0-9]+)[[:space:]]+type[[:space:]]+([bi])$ ]]; then\n        echo \"::error::Redis AOF manifest references an invalid or missing file\"\n        exit 1\n      fi\n      AOF_FILE=\"${BASH_REMATCH[1]}\"\n      AOF_KIND=\"${BASH_REMATCH[4]}\"\n      if [ ! -f \"./appendonlydir/$AOF_FILE\" ] \\\n         || { [ \"$AOF_KIND\" = \"b\" ] && [ ! -s \"./appendonlydir/$AOF_FILE\" ]; } \\\n         || { [ \"$AOF_KIND\" = \"i\" ] && [[ \"$AOF_FILE\" != *.incr.aof ]]; } \\\n         || { [ \"$AOF_KIND\" = \"b\" ] && [[ \"$AOF_FILE\" != *.base.rdb ]]; }; then\n        echo \"::error::Redis AOF manifest references an invalid or missing file\"\n        exit 1\n      fi\n      AOF_FILE_COUNT=$((AOF_FILE_COUNT + 1))\n    done < ./appendonlydir/appendonly.aof.manifest\n\
+        \    if [ ! -s ./appendonlydir/appendonly.aof.manifest ] || [ \"$AOF_FILE_COUNT\" -eq 0 ]; then\n      echo \"::error::Redis AOF archive is incomplete; refusing to restore it\"\n      exit 1\n    fi\n    mkdir -p ./volumes/redis/data\n    rm -rf ./volumes/redis/data/appendonlydir.restore\n    cp -a ./appendonlydir ./volumes/redis/data/appendonlydir.restore\n    rm -rf ./volumes/redis/data/appendonlydir.previous\n    [ ! -d ./volumes/redis/data/appendonlydir ] \\\n      || mv ./volumes/redis/data/appendonlydir ./volumes/redis/data/appendonlydir.previous\n    if ! mv ./volumes/redis/data/appendonlydir.restore ./volumes/redis/data/appendonlydir; then\n      [ ! -d ./volumes/redis/data/appendonlydir.previous ] \\\n        || mv ./volumes/redis/data/appendonlydir.previous ./volumes/redis/data/appendonlydir\n      echo \"::error::could not install the validated Redis AOF archive\"\n      exit 1\n    fi\n    rm -rf ./volumes/redis/data/appendonlydir.previous\n    chmod -R 777 ./volumes/redis/data\n\
+        \    echo \"   Redis AOF restored to volumes/redis/data/appendonlydir\"\n  else\n    rm -rf ./volumes/redis/data/appendonlydir\n  fi\nelse\n  echo \"  No state archive  fresh start\"\n  echo \"::warning::No state archive found anywhere (cache miss or first run) \u2014 starting with a fresh Supabase database.\"\nfi\n\n# Persistence baseline: record exactly what this session restored, so\n# the shutdown step can prove the archive it saves is not older or\n# smaller than its own input. Captured here - after extraction, before\n# the first new snapshot overwrites ./state-ts and the archive.\nrm -f ./.state-baseline\nif [ -f ./supabase-state.tar.zst ]; then\n  BASELINE_BYTES=$(wc -c < ./supabase-state.tar.zst | tr -d ' \\n')\n  BASELINE_TS=$(tar -xf ./supabase-state.tar.zst -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)\n  printf 'size=%s\\nts=%s\\n' \"${BASELINE_BYTES:-0}\" \"${BASELINE_TS:-0}\" > ./.state-baseline\n  echo \"   state baseline: ${BASELINE_BYTES:-0} bytes, state-ts\
+        \ ${BASELINE_TS:-unknown}\"\nfi\n\nif ! bash utils/state-settings.sh restore; then\n  echo \"::error::persisted runtime settings could not be restored\"\n  exit 1\nfi\nif [ -z \"$DASHBOARD_PASSWORD\" ] || [ -z \"$REDIS_DASHBOARD_PASSWORD\" ]; then\n  echo \"::error::dashboard passwords must be configured as GitHub Actions secrets\"\n  exit 1\nfi\npython3 <<'PY'\nimport os\nfrom pathlib import Path\n\nenv_file = Path(\".env\")\nlines = env_file.read_text().splitlines()\nsettings = {\n    \"DASHBOARD_USERNAME\": \"supabase\",\n    \"DASHBOARD_PASSWORD\": os.environ[\"DASHBOARD_PASSWORD\"],\n    \"REDIS_DASHBOARD_USER\": \"redis\",\n    \"REDIS_DASHBOARD_PASSWORD\": os.environ[\"REDIS_DASHBOARD_PASSWORD\"],\n}\nfor key, value in settings.items():\n    prefix = f\"{key}=\"\n    lines = [line for line in lines if not line.startswith(prefix)]\n    lines.append(f\"{key}={value}\")\nenv_file.write_text(\"\\n\".join(lines) + \"\\n\")\nPY\nchmod 600 .env\necho \"Supabase and Redis dashboard\
+        \ credentials applied from Actions secrets.\"\n# Fail closed on an archive that restored no USABLE database backup.\n# Checking only for the db-backups DIRECTORY was not enough: restore_db()\n# prints \"No database backup found; starting a fresh database\" and keeps\n# going when the directory exists but the manifest/globals are missing,\n# which booted an empty stack and then snapshotted it over the good archive.\nif [ -f ./supabase-state.tar.zst ] \\\n   && [ ! -f ./backup.dump ] \\\n   && { [ ! -s ./db-backups/manifest.tsv ] || [ ! -s ./db-backups/globals.sql ]; }; then\n  echo \"::error::state archive contains no usable database backup (manifest/globals missing); refusing to start a silent fresh database\"\n  exit 1\nfi\n\n# Ensure the 'main' edge function exists BEFORE containers start.\n# (edge-runtime boots with --main-service /home/deno/functions/main,\n# so 'main' must exist at compose-up time or the service errors out.)\n#\n#  'main' MUST be the dispatcher (official Supabase\
+        \ pattern): the\n# edge-runtime hands EVERY request to 'main', which then loads\n# /home/deno/functions/<name> per request via EdgeRuntime.userWorkers.\n# A naive \"Hello from main\" fallback silently swallows every other\n# function (logs, sample, ...)  exactly the bug we hit with /api/logs.\n# We ALWAYS overwrite main after the state-archive restore so an older\n# archived \"Hello from main\" can never shadow the router again.\nmkdir -p volumes/functions/main volumes/snippets\ncat > volumes/functions/main/index.ts <<'EOF'\n// Dispatcher: routes /<function_name>/* to /home/deno/functions/<function_name>\n// (official Supabase self-hosted pattern  functions load from disk per request)\nDeno.serve(async (req) => {\n  const url = new URL(req.url);\n  const name = url.pathname.split('/')[1] || '';\n  if (!name) {\n    // Edge-runtime root  report alive (used by /api/logs/health)\n    return new Response(JSON.stringify({ ok: true, service: 'edge-runtime' }), {\n      status: 200,\n \
+        \     headers: { 'content-type': 'application/json' },\n    });\n  }\n  const servicePath = `/home/deno/functions/${name}`;\n  try {\n    const worker = await EdgeRuntime.userWorkers.create({\n      servicePath,\n      memoryLimitMb: 150,\n      workerTimeoutMs: 60 * 1000,\n      noModuleCache: false,\n      importMapPath: null,\n      envVars: Object.entries(Deno.env.toObject()),\n    });\n    return await worker.fetch(req);\n  } catch (e) {\n    return new Response(JSON.stringify({ msg: String(e) }), {\n      status: 500,\n      headers: { 'content-type': 'application/json' },\n    });\n  }\n});\nEOF\necho \"   edge functions ready: $(ls volumes/functions 2>/dev/null | tr '\\n' ' ')\"\n"
+      if: matrix.role == 'supabase'
+    - name: Prune stale snapshot cache entries
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        GH_TOKEN: '${{ github.token }}'
+        GITHUB_TOKEN: '${{ github.token }}'
+        HF_TOKEN: '${{ secrets.SUPA_HF_TOKEN }}'
+        HF_REPO: '${{ vars.SUPA_HF_REPO || secrets.SUPA_HF_REPO }}'
+        DISCORD_BACKUP_WEBHOOK: '${{ secrets.SUPA_DISCORD_BACKUP_WEBHOOK }}'
+      run: |
+        cd "$GITHUB_WORKSPACE/supabase"
+        cd "$SUPABASE_DIR"
+        bash utils/prune-caches.sh || true
+        bash utils/cloudflare-backup.sh prune || true
+      if: matrix.role == 'supabase'
+    - name: Start containers + restore DB
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        POSTGRES_PASSWORD: '${{ secrets.SUPA_POSTGRES_PASSWORD }}'
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\n\n# Keep application connections away while the database is restored.\nSTATUS_FILE=$(mktemp)\necho 0 > \"$STATUS_FILE\"\n\n# \u2500\u2500 PGDATA fast path \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n# A clean-shutdown tarball of the Postgres data directory, captured\n# at the end of the previous session. Restoring it is \"untar +\n# start postgres\" \u2014 no init scripts, no settings dance, no\n# pg_restore rebuild (that rebuild alone was ~185s). The dump-based\n# path below remains the fallback for sessions that ended\n# abnormally (no pgdata archive) or if the fast path fails smoke\n# checks, so this can only ever be faster, never riskier.\nPGDATA_OK=0\nif [ -s ./supabase-pgdata.tar.zst ]; then\n  echo\
+        \ \"PGDATA snapshot found \u2014 attempting fast-path restore...\"\n  # sudo: a previous fast-path attempt (or the extraction below) may\n  # have left root/uid-999-owned files that a plain rm cannot delete.\n  sudo rm -rf ./volumes/db/data\n  if sudo tar -I 'zstd -T0 -3' -xf ./supabase-pgdata.tar.zst -C . 2>/dev/null \\\n     && [ -f ./volumes/db/data/PG_VERSION ]; then\n    # The db-config volume (postgres custom config + pgsodium key)\n    # is regenerated by init scripts on a fresh datadir \u2014 which the\n    # fast path skips \u2014 so restore the captured copy before start.\n    docker compose create db >/dev/null 2>&1 || true\n    if [ -d ./db-config-snapshot ] && [ -n \"$(ls ./db-config-snapshot 2>/dev/null)\" ]; then\n      docker compose cp ./db-config-snapshot/. db:/etc/postgresql-custom/ >/dev/null 2>&1 || true\n    fi\n    docker compose start db >/dev/null 2>&1 || true\n    DB_READY=0\n    for i in $(seq 1 45); do\n      if docker compose exec -T db pg_isready -U\
+        \ postgres >/dev/null 2>&1; then DB_READY=1; break; fi\n      sleep 2\n    done\n    if [ \"$DB_READY\" -eq 1 ] \\\n       && docker compose exec -T db psql -U postgres -t -c \"SELECT 1\" >/dev/null 2>&1 \\\n       && docker compose exec -T db psql -U postgres -t -c \\\n            \"SELECT COUNT(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')\" 2>/dev/null | tr -dc '0-9' | grep -q '[1-9]'; then\n      PGDATA_OK=1\n      echo \"  \u2705 PostgreSQL is up from the PGDATA snapshot (fast path \u2014 no pg_restore)\"\n    else\n      echo \"  \u26A0\uFE0F  PGDATA snapshot did not pass smoke checks\"\n    fi\n  else\n    echo \"  \u26A0\uFE0F  PGDATA snapshot is not a valid datadir archive\"\n  fi\n  if [ \"$PGDATA_OK\" -ne 1 ]; then\n    echo \"  \u21A9\uFE0F  falling back to the dump-based restore\"\n    docker compose rm -sf db >/dev/null 2>&1 || true\n    # sudo: the extracted datadir is uid-999/root-owned; a plain rm\n    # would fail and leave\
+        \ a dirty datadir that breaks the fresh\n    # initdb on the fallback path.\n    sudo rm -rf ./volumes/db/data ./db-config-snapshot\n  fi\nfi\n\nif [ \"$PGDATA_OK\" -eq 1 ]; then\n  docker compose up -d redis\n  echo \"Redis started; database already restored via PGDATA fast path.\"\nelse\n  docker compose up -d db redis\n  echo \"Database and Redis started; waiting for database initialization...\"\nfi\n\nrestore_db() {\n  # FIX: docker compose wait <svc> blocks until the container STOPS (not\n  # until healthy), so the old `timeout 120 docker compose wait db` always\n  # timed out and the restore NEVER ran. Poll pg_isready instead.\n  DB_READY=0\n  for i in $(seq 1 60); do\n    if docker compose exec -T db pg_isready -U postgres >/dev/null 2>&1; then\n      DB_READY=1\n      break\n    fi\n    sleep 2\n  done\n  if [ \"$DB_READY\" -ne 1 ]; then\n    echo \"  Timed out waiting for db to accept connections\"\n    echo 1 > \"$STATUS_FILE\"\n    return\n  fi\n  echo \"PostgreSQL is\
+        \ accepting connections...\"\n\n  #  CRITICAL: Wait for init scripts to finish \n  # pg_isready returns success BEFORE Supabase's init scripts complete.\n  # If we restore before they finish, pg_restore conflicts with them\n  # and fails silently (data lost). We wait for 'supabase_functions'\n  # (created by init-scripts/98-webhooks.sql) OR '_supabase' (created\n  # by migrations/97-_supabase.sql). Both are created by our init\n  # scripts, not the base image. After either exists, remaining\n  # scripts (99-jwt, 99-roles, zz-init-data) only set GUCs/passwords\n  # and won't conflict with pg_restore.\n  echo \"Waiting for Supabase init scripts to complete...\"\n  INIT_TIMEOUT=120\n  INIT_ELAPSED=0\n  while [ $INIT_ELAPSED -lt $INIT_TIMEOUT ]; do\n    if docker compose exec -T db psql -U postgres -t -c \\\n      \"SELECT 1 FROM information_schema.schemata WHERE schema_name IN ('_supabase','supabase_functions')\" 2>/dev/null | grep -q 1; then\n      echo \" Supabase init scripts complete\"\
+        \n      break\n    fi\n    sleep 1\n    INIT_ELAPSED=$((INIT_ELAPSED + 1))\n  done\n  if [ $INIT_ELAPSED -ge $INIT_TIMEOUT ]; then\n    echo \"::error::timed out waiting for database initialization; refusing to restore over an incomplete database\"\n    echo 1 > \"$STATUS_FILE\"\n    return\n  fi\n\n  if [ -s ./postgresql.auto.conf ]; then\n    echo \"Restoring PostgreSQL ALTER SYSTEM settings...\"\n    if ! docker compose exec -T db sh -c \\\n         'cat > \"$PGDATA/postgresql.auto.conf\" && chmod 600 \"$PGDATA/postgresql.auto.conf\"' \\\n         < ./postgresql.auto.conf; then\n      echo \"::error::could not install the saved PostgreSQL settings\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    # Restore-mode WAL tuning: with wal_level=minimal, COPY into\n    # newly-created tables skips WAL entirely \u2014 a major pg_restore\n    # speedup. Requires a RESTART (the one below applies it).\n    # max_wal_senders/slots MUST be 0 with minimal or Postgres\n    # refuses\
+        \ to start. Reverted + restarted after the restore.\n    docker compose exec -T db psql -U supabase_admin -d postgres -q \\\n      -c \"ALTER SYSTEM SET wal_level = minimal;\" \\\n      -c \"ALTER SYSTEM SET max_wal_senders = 0;\" \\\n      -c \"ALTER SYSTEM SET max_replication_slots = 0;\" >/dev/null 2>&1 \\\n      || echo \"  \u26A0\uFE0F  could not apply WAL restore-mode tuning\"\n    if ! docker compose restart db >/dev/null; then\n      echo \"::error::PostgreSQL could not restart with the saved settings\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    DB_READY=0\n    for i in $(seq 1 60); do\n      if docker compose exec -T db pg_isready -U postgres >/dev/null 2>&1; then\n        DB_READY=1\n        break\n      fi\n      sleep 2\n    done\n    if [ \"$DB_READY\" -ne 1 ]; then\n      echo \"::error::PostgreSQL did not become ready after restoring saved settings\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n  fi\n\n  if [ -d ./db-backups ] \\\n     &&\
+        \ { [ ! -s ./db-backups/manifest.tsv ] || [ ! -s ./db-backups/globals.sql ]; }; then\n    echo \"::error::database backup set is incomplete (manifest or PostgreSQL globals are missing)\"\n    echo 1 > \"$STATUS_FILE\"\n    return\n  fi\n\n  # \u2500\u2500 Restore-mode Postgres tuning (3-5x faster pg_restore) \u2500\u2500\n  # All of these are SIGHUP/user-reloadable, so no restart is needed.\n  # Safe because a crashed restore simply re-restores from the cache\n  # on the next session; the settings are REVERTED right after the\n  # restore (and again in the final-backup step) so fsync=off can\n  # never leak into a state snapshot.\n  if ! docker compose exec -T db psql -U supabase_admin -d postgres -q \\\n       -c \"ALTER SYSTEM SET fsync = off;\" \\\n       -c \"ALTER SYSTEM SET synchronous_commit = off;\" \\\n       -c \"ALTER SYSTEM SET full_page_writes = off;\" \\\n       -c \"ALTER SYSTEM SET max_wal_size = '10GB';\" \\\n       -c \"ALTER SYSTEM SET maintenance_work_mem = '1GB';\"\
+        \ \\\n       -c \"SELECT pg_reload_conf();\" >/dev/null 2>&1; then\n    echo \"  \u26A0\uFE0F  could not apply restore-mode tuning; continuing with default settings\"\n  else\n    echo \"  \u26A1 restore-mode Postgres tuning applied (fsync/synchronous_commit off, 1GB maintenance_work_mem)\"\n  fi\n\n  if [ -s ./db-backups/manifest.tsv ] && [ -s ./db-backups/globals.sql ]; then\n    echo \"Restoring all databases and PostgreSQL roles from the complete state backup...\"\n    PREFLIGHT_NAMES=$(mktemp)\n    PREFLIGHT_COUNT=0\n    mapfile -t MANIFEST_ENTRIES < ./db-backups/manifest.tsv\n    for MANIFEST_LINE in \"${MANIFEST_ENTRIES[@]}\"; do\n      [ -n \"$MANIFEST_LINE\" ] || continue\n      IFS=$'\\t' read -r DB_DUMP_NAME DB_NAME_B64 DB_OWNER_B64 EXTRA_FIELD <<< \"$MANIFEST_LINE\"\n      [ -n \"$DB_DUMP_NAME\" ] || continue\n      if [ -n \"$EXTRA_FIELD\" ] \\\n         || ! [[ \"$DB_DUMP_NAME\" =~ ^db-[0-9]{8}\\.(d|dump)$ ]] \\\n         || [ -z \"$DB_NAME_B64\" ] || [ -z \"$DB_OWNER_B64\"\
+        \ ]; then\n        echo \"::error::invalid database entry in backup manifest\"\n        rm -f \"$PREFLIGHT_NAMES\"\n        echo 1 > \"$STATUS_FILE\"\n        return\n      fi\n      DB_NAME=\"$(printf '%s' \"$DB_NAME_B64\" | base64 -d 2>/dev/null)\" || {\n        echo \"::error::invalid database name in backup manifest\"\n        rm -f \"$PREFLIGHT_NAMES\"\n        echo 1 > \"$STATUS_FILE\"\n        return\n      }\n      DB_OWNER=\"$(printf '%s' \"$DB_OWNER_B64\" | base64 -d 2>/dev/null)\" || {\n        echo \"::error::invalid database owner in backup manifest\"\n        rm -f \"$PREFLIGHT_NAMES\"\n        echo 1 > \"$STATUS_FILE\"\n        return\n      }\n      if [ -z \"$DB_NAME\" ] || [ -z \"$DB_OWNER\" ] \\\n         || [ \"$(printf '%s' \"$DB_NAME\" | base64 -w0)\" != \"$DB_NAME_B64\" ] \\\n         || [ \"$(printf '%s' \"$DB_OWNER\" | base64 -w0)\" != \"$DB_OWNER_B64\" ] \\\n         || grep -Fxq \"$DB_NAME\" \"$PREFLIGHT_NAMES\" \\\n         || { [ ! -d \"./db-backups/$DB_DUMP_NAME\"\
+        \ ] && [ ! -s \"./db-backups/$DB_DUMP_NAME\" ]; }; then\n        echo \"::error::invalid or duplicate database metadata in backup manifest\"\n        rm -f \"$PREFLIGHT_NAMES\"\n        echo 1 > \"$STATUS_FILE\"\n        return\n      fi\n      printf '%s\\n' \"$DB_NAME\" >> \"$PREFLIGHT_NAMES\"\n      # Dumps are read directly through the /mnt/host bind mount \u2014\n      # no docker cp (that copy cost ~55s per dump).\n      if ! DUMP_DB_NAME=$(docker compose exec -T db pg_restore -U postgres \\\n        --list \"/mnt/host/db-backups/$DB_DUMP_NAME\" </dev/null 2>/dev/null \\\n        | sed -n -e 's/^;[[:space:]]*dbname: //p' \\\n            -e 's/^; Database: //p' | tr -d '\\r'); then\n        echo \"::error::database dump failed pre-restore validation: $DB_DUMP_NAME\"\n        rm -f \"$PREFLIGHT_NAMES\"\n        echo 1 > \"$STATUS_FILE\"\n        return\n      fi\n      if [ \"$DUMP_DB_NAME\" != \"$DB_NAME\" ]; then\n        echo \"::error::database dump name does not match the\
+        \ manifest entry: $DB_DUMP_NAME\"\n        rm -f \"$PREFLIGHT_NAMES\"\n        echo 1 > \"$STATUS_FILE\"\n        return\n      fi\n      PREFLIGHT_COUNT=$((PREFLIGHT_COUNT + 1))\n    done\n    rm -f \"$PREFLIGHT_NAMES\"\n    if [ \"$PREFLIGHT_COUNT\" -eq 0 ]; then\n      echo \"::error::database manifest contains no database entries\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    DUMP_FILE_COUNT=$(find ./db-backups -maxdepth 1 \\( -type d -name 'db-*.d' -o -type f -name 'db-*.dump' \\) | wc -l)\n    if [ \"$DUMP_FILE_COUNT\" -ne \"$PREFLIGHT_COUNT\" ]; then\n      echo \"::error::database backup contains unreferenced or missing dump files\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n\n    # Pre-create roles needed by extensions/services (like realtime) so\n    # that they always exist even before globals or DB restores run.\n    docker compose exec -T db psql -U supabase_admin -d postgres </dev/null \\\n      -c \"DO \\$\\$ BEGIN CREATE ROLE supabase_realtime_admin\
+        \ NOINHERIT CREATEROLE REPLICATION; EXCEPTION WHEN duplicate_object THEN NULL; END \\$\\$;\" \\\n      -c \"DO \\$\\$ BEGIN CREATE ROLE supabase_replication_admin NOINHERIT REPLICATION; EXCEPTION WHEN duplicate_object THEN NULL; END \\$\\$;\" >/dev/null 2>&1 || true\n\n    GLOBAL_LOG=$(mktemp)\n    GLOBAL_RESTORE_FILE=$(mktemp)\n    # The filter drops a GRANT/REVOKE only when the role being\n    # granted IS a managed one. It used to drop them when either side\n    # was managed, which silently discarded memberships such as\n    # \"GRANT app_owner TO authenticated\" - audited against a real\n    # server: that membership was gone after every restart. Keeping\n    # them is safe because the managed grantee is recreated by the\n    # image init scripts before the globals are replayed.\n    # (Kept outside the quoted awk program: an apostrophe here would\n    # terminate the shell string.)\n    if ! awk '\n      function managed_role(role) {\n        gsub(/\"/, \"\", role)\n      \
+        \  sub(/;$/, \"\", role)\n        return role == \"anon\" || role == \"authenticated\" \\\n          || role == \"authenticator\" || role == \"dashboard_user\" \\\n          || role == \"pgbouncer\" || role == \"postgres\" \\\n          || role == \"service_role\" \\\n          || role == \"supabase_admin\" || role == \"supabase_auth_admin\" \\\n          || role == \"supabase_functions_admin\" || role == \"supabase_storage_admin\"\n      }\n      ($1 == \"CREATE\" && $2 == \"ROLE\" && managed_role($3)) { next }\n      ($1 == \"ALTER\" && $2 == \"ROLE\" && managed_role($3)) { next }\n      ($1 == \"COMMENT\" && $2 == \"ON\" && $3 == \"ROLE\" && managed_role($4)) { next }\n    (($1 == \"GRANT\" && $3 == \"TO\") || ($1 == \"REVOKE\" && $3 == \"FROM\")) \\\n      && managed_role($2) { next }\n      { print }\n    ' ./db-backups/globals.sql > \"$GLOBAL_RESTORE_FILE\"; then\n      echo \"::error::could not prepare PostgreSQL globals for restore\"\n      rm -f \"$GLOBAL_LOG\" \"$GLOBAL_RESTORE_FILE\"\
+        \n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    docker compose exec -T db psql -U supabase_admin -d postgres \\\n      < \"$GLOBAL_RESTORE_FILE\" >\"$GLOBAL_LOG\" 2>&1 || true\n    GLOBAL_ERRORS=$(grep -i \"ERROR:\" \"$GLOBAL_LOG\" 2>/dev/null \\\n      | grep -viE 'role \".*\" already exists|tablespace \".*\" already exists' || true)\n    rm -f \"$GLOBAL_RESTORE_FILE\"\n    if [ -n \"$GLOBAL_ERRORS\" ]; then\n      echo \"::error::failed to restore PostgreSQL roles/global settings\"\n      echo \"$GLOBAL_ERRORS\" | head -10 | sed 's/^/    /'\n      rm -f \"$GLOBAL_LOG\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    rm -f \"$GLOBAL_LOG\"\n\n    RESTORE_FAILED=0\n    RESTORE_COUNT=0\n    for MANIFEST_LINE in \"${MANIFEST_ENTRIES[@]}\"; do\n      [ -n \"$MANIFEST_LINE\" ] || continue\n      IFS=$'\\t' read -r DB_DUMP_NAME DB_NAME_B64 DB_OWNER_B64 <<< \"$MANIFEST_LINE\"\n      [ -n \"$DB_DUMP_NAME\" ] || continue\n      case \"$DB_DUMP_NAME\" in\n        db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d)\
+        \ ;;\n        db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].dump) ;;\n        *)\n          echo \"::error::invalid database dump entry in backup manifest\"\n          RESTORE_FAILED=1\n          break\n          ;;\n      esac\n      DB_NAME=\"$(printf '%s' \"$DB_NAME_B64\" | base64 -d 2>/dev/null)\" || {\n        echo \"::error::invalid database name in backup manifest\"\n        RESTORE_FAILED=1\n        break\n      }\n      DB_OWNER=\"$(printf '%s' \"$DB_OWNER_B64\" | base64 -d 2>/dev/null)\" || {\n        echo \"::error::invalid database owner in backup manifest\"\n        RESTORE_FAILED=1\n        break\n      }\n      if [ -z \"$DB_NAME\" ] || [ -z \"$DB_OWNER\" ] \\\n         || { [ ! -d \"./db-backups/$DB_DUMP_NAME\" ] && [ ! -s \"./db-backups/$DB_DUMP_NAME\" ]; }; then\n        echo \"::error::incomplete database entry in backup manifest: $DB_DUMP_NAME\"\n        RESTORE_FAILED=1\n        break\n      fi\n      echo \"Restoring database: $DB_NAME\"\n      # Reads the dump\
+        \ straight through the /mnt/host bind mount \u2014\n      # zero docker cp.\n      # Exclude analytics log tables from the restore: ephemeral\n      # Kong access-log noise, and one malformed JSON row aborts the\n      # entire COPY (this exact failure broke a session restore).\n      # Schema still restores; only the noise rows are skipped.\n      TOC_FILE=\"./.restore-toc.$DB_INDEX\"\n      docker compose exec -T db pg_restore -U postgres \\\n        --list \"/mnt/host/db-backups/$DB_DUMP_NAME\" </dev/null 2>/dev/null \\\n        | grep -vE 'TABLE DATA [^ ]+ log_events' > \"$TOC_FILE\" || true\n      RESTORE_LOG=$(mktemp)\n      RESTORE_STATUS=0\n      if [ \"$DB_NAME\" = \"postgres\" ]; then\n        # The root database 'postgres' must NEVER be dropped:\n        # background workers like pg_cron run inside it, and dropping\n        # 'postgres' triggers \"FATAL: database postgres does not exist\",\n        # causing postmaster crash recovery and aborting pg_restore.\n        #\
+        \ Instead, wipe non-system schemas with CASCADE so pg_restore\n        # can cleanly recreate all user/app objects without conflicts.\n        CLEAN_LOG=$(mktemp)\n        if ! printf '%s\\n' \\\n             'DO $$' \\\n             'DECLARE s text;' \\\n             'BEGIN' \\\n             '  FOR s IN' \\\n             '    SELECT nspname FROM pg_namespace' \\\n             '    WHERE nspname NOT IN ('\\''pg_catalog'\\'', '\\''information_schema'\\'', '\\''pg_toast'\\'', '\\''cron'\\'')' \\\n             '      AND nspname NOT LIKE '\\''pg_%'\\''' \\\n             '  LOOP' \\\n             '    EXECUTE '\\''DROP SCHEMA IF EXISTS '\\'' || quote_ident(s) || '\\'' CASCADE;'\\'';' \\\n             '  END LOOP;' \\\n             'END $$;' \\\n             'CREATE SCHEMA IF NOT EXISTS public;' \\\n             'GRANT ALL ON SCHEMA public TO postgres, public, anon, authenticated, service_role;' \\\n             | docker compose exec -T db psql -U supabase_admin -d postgres \\\n     \
+        \          -v ON_ERROR_STOP=1 </dev/null >\"$CLEAN_LOG\" 2>&1; then\n          echo \"::error::failed to clean schemas in database postgres before restore\"\n          cat \"$CLEAN_LOG\" | sed 's/^/    /'\n          rm -f \"$CLEAN_LOG\"\n          RESTORE_FAILED=1\n          break\n        fi\n        rm -f \"$CLEAN_LOG\"\n\n        # Replay database-level GUCs (ALTER DATABASE ... SET) from the archive\n        docker compose exec -T db pg_restore -C -f - -L \"/mnt/host/.restore-toc.$DB_INDEX\" \"/mnt/host/db-backups/$DB_DUMP_NAME\" 2>/dev/null \\\n          | grep -E '^ALTER DATABASE [^ ]+ SET ' \\\n          | docker compose exec -T db psql -U supabase_admin -d postgres >/dev/null 2>&1 || true\n\n        docker compose exec -T db pg_restore -U supabase_admin \\\n          --clean --if-exists --disable-triggers --exit-on-error --jobs 4 \\\n          -L \"/mnt/host/.restore-toc.$DB_INDEX\" \\\n          -d postgres \"/mnt/host/db-backups/$DB_DUMP_NAME\" </dev/null 2>\"$RESTORE_LOG\"\
+        \ || RESTORE_STATUS=$?\n        if [ \"$RESTORE_STATUS\" -ne 0 ]; then\n          echo \"::error::PostgreSQL restore failed for postgres:\"\n          tail -20 \"$RESTORE_LOG\" | sed 's/^/    /'\n          echo \"=== POSTGRESQL CONTAINER LOGS ===\"\n          docker compose logs --tail=40 db 2>&1 | sed 's/^/    /' || true\n          RESTORE_FAILED=1\n        fi\n      else\n        # Non-system databases (e.g. _supabase, tenant databases):\n        # Terminate active sessions and drop existing database so\n        # pg_restore --create can recreate it cleanly.\n        DROP_LOG=$(mktemp)\n        if ! docker compose exec -T db dropdb -U supabase_admin \\\n             --maintenance-db=template1 --if-exists --force \"$DB_NAME\" </dev/null >\"$DROP_LOG\" 2>&1; then\n          echo \"::error::failed to drop database before restore: $DB_NAME\"\n          cat \"$DROP_LOG\" | sed 's/^/    /'\n          rm -f \"$DROP_LOG\"\n          RESTORE_FAILED=1\n          break\n        fi\n     \
+        \   rm -f \"$DROP_LOG\"\n\n        # MUST be the image's superuser: not $DB_OWNER, and not merely\n        # `postgres` \u2014 on the real stack `postgres` is a plain role, so\n        # even DROP DATABASE on a Supabase-managed database died with\n        # \"must be owner of database _supabase\" (live chain run on the\n        # real archive). `supabase_admin` owns the image-created\n        # databases and is superuser. --create issues CREATE DATABASE\n        # (needs CREATEDB) and --disable-triggers needs superuser.\n        docker compose exec -T db pg_restore -U supabase_admin \\\n          --clean --if-exists --create --disable-triggers --exit-on-error --jobs 4 \\\n          -L \"/mnt/host/.restore-toc.$DB_INDEX\" \\\n          -d template1 \"/mnt/host/db-backups/$DB_DUMP_NAME\" </dev/null 2>\"$RESTORE_LOG\" || RESTORE_STATUS=$?\n        if [ \"$RESTORE_STATUS\" -ne 0 ]; then\n          echo \"::error::PostgreSQL restore failed for $DB_NAME:\"\n          tail -20 \"$RESTORE_LOG\"\
+        \ | sed 's/^/    /'\n          echo \"=== POSTGRESQL CONTAINER LOGS ===\"\n          docker compose logs --tail=40 db 2>&1 | sed 's/^/    /' || true\n          RESTORE_FAILED=1\n        fi\n      fi\n      rm -f \"$RESTORE_LOG\" \"$TOC_FILE\"\n      if [ \"$RESTORE_FAILED\" -ne 0 ]; then\n        break\n      fi\n    # Also run as a superuser: pg_restore just recreated the database\n    # as supabase_admin, so $DB_OWNER could not alter it (\"must be\n    # owner of database\"). A superuser can hand ownership to any role.\n    if ! printf '%s\\n' 'ALTER DATABASE :\"db_name\" OWNER TO :\"db_owner\";' \\\n         | docker compose exec -T db psql -U supabase_admin -d template1 \\\n           -v ON_ERROR_STOP=1 -v \"db_name=$DB_NAME\" -v \"db_owner=$DB_OWNER\" </dev/null \\\n           >/dev/null; then\n        echo \"::error::failed to restore database owner for $DB_NAME\"\n        RESTORE_FAILED=1\n        break\n      fi\n      RESTORE_COUNT=$((RESTORE_COUNT + 1))\n    done\n\n  \
+        \  if [ \"$RESTORE_COUNT\" -eq 0 ]; then\n      echo \"::error::database manifest did not contain any restorable databases\"\n      RESTORE_FAILED=1\n    fi\n    if [ \"$RESTORE_FAILED\" -ne 0 ]; then\n      echo \"::error::one or more database backups could not be fully restored\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    echo \" All databases and PostgreSQL global objects restored\"\n  elif [ -f ./backup.dump ]; then\n    echo \"Restoring legacy database backup ($(du -h ./backup.dump | cut -f1))...\"\n    # Read directly through the /mnt/host bind mount \u2014 no docker cp.\n    if ! docker compose exec -T db pg_restore -U supabase_admin \\\n         --list /mnt/host/backup.dump >/dev/null; then\n      echo \"::error::legacy database backup is not a valid PostgreSQL archive\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    # Legacy full-database dumps contain Supabase-managed schemas and\n    # extensions. Cleaning objects inside the initialized database\n\
+        \    # leaves dependency/permission conflicts; replace the database\n    # from template1, then restore into the empty database.\n    if ! docker compose exec -T db dropdb -U supabase_admin \\\n         --maintenance-db=template1 --if-exists --force postgres; then\n      echo \"::error::could not replace database before legacy restore\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    if ! docker compose exec -T db createdb -U supabase_admin \\\n         --template=template1 postgres; then\n      echo \"::error::could not recreate database for legacy restore\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    RESTORE_LOG=$(mktemp)\n    if ! docker compose exec -T db pg_restore -U supabase_admin -d postgres \\\n       --no-owner --no-privileges --disable-triggers --exit-on-error --jobs 4 \\\n         /mnt/host/backup.dump 2>\"$RESTORE_LOG\"; then\n      echo \"::error::legacy database restore failed\"\n      tail -20 \"$RESTORE_LOG\" | sed 's/^/    /'\n      rm\
+        \ -f \"$RESTORE_LOG\"\n      echo 1 > \"$STATUS_FILE\"\n      return\n    fi\n    rm -f \"$RESTORE_LOG\"\n  else\n    echo \"No database backup found; starting a fresh database\"\n    return\n  fi\n\n  # \u2500\u2500 Revert restore-mode tuning BEFORE anything snapshots auto.conf \u2500\u2500\n  # fsync=off must never survive into postgresql.auto.conf (which\n  # snapshot-state.sh archives) or the next session boots non-durable.\n  # wal_level needs a RESTART (not just a reload) to return to logical\n  # \u2014 done here so app services start against the normal config.\n  docker compose exec -T db psql -U supabase_admin -d postgres -q \\\n    -c \"ALTER SYSTEM RESET fsync;\" \\\n    -c \"ALTER SYSTEM RESET synchronous_commit;\" \\\n    -c \"ALTER SYSTEM RESET full_page_writes;\" \\\n    -c \"ALTER SYSTEM RESET max_wal_size;\" \\\n    -c \"ALTER SYSTEM RESET maintenance_work_mem;\" \\\n    -c \"ALTER SYSTEM RESET wal_level;\" \\\n    -c \"ALTER SYSTEM RESET max_wal_senders;\" \\\n\
+        \    -c \"ALTER SYSTEM RESET max_replication_slots;\" \\\n    -c \"SELECT pg_reload_conf();\" \\\n    -c \"CHECKPOINT;\" >/dev/null 2>&1 || true\n  docker compose restart db >/dev/null 2>&1 || true\n  for i in $(seq 1 30); do\n    docker compose exec -T db pg_isready -U postgres >/dev/null 2>&1 && break\n    sleep 2\n  done\n\n  #  Verify restore success \n  echo \"Verifying restore...\"\n  # Count tables in the 'public' schema specifically  on a fresh Supabase\n  # init, 'public' has 0 tables. User data lives in 'public' and custom\n  # schemas, so counting public tables isolates user-created data from\n  # system schemas (auth, realtime, extensions, etc.)\n  PUBLIC_TABLES=$(docker compose exec -T db psql -U postgres -t -A -c \\\n    \"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';\" 2>/dev/null || echo \"0\")\n  echo \" User tables (public schema): $PUBLIC_TABLES\"\n  if [ \"$PUBLIC_TABLES\" -gt 0 ] 2>/dev/null; then\n\
+        \    echo \" Restore verified  user data present in public schema\"\n  else\n    # Could be a fresh DB with no user tables, OR a failed restore\n    SYSTEM_TABLES=$(docker compose exec -T db psql -U postgres -t -A -c \\\n      \"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema IN ('auth','realtime','_realtime','supabase_functions','_analytics','_supabase','extensions','storage');\" 2>/dev/null || echo \"0\")\n    echo \" System tables (all schemas): $SYSTEM_TABLES\"\n    if [ \"$SYSTEM_TABLES\" -gt 0 ] 2>/dev/null; then\n      echo \"  System schemas are present  this may be a fresh start or a restore of a DB without user tables\"\n    else\n      echo \"  No tables found anywhere  database may be empty!\"\n    fi\n  fi\n}\n\nif [ \"$PGDATA_OK\" -eq 1 ]; then\n  echo \"Skipping dump-based restore (PGDATA fast path already restored the database)\"\nelse\n  restore_db\nfi\nif [ \"$(cat \"$STATUS_FILE\")\" -ne 0 ]; then\n  echo \"::error::database restore failed; application\
+        \ services will not be started\"\n  cat \"$STATUS_FILE\"\n  rm -f \"$STATUS_FILE\"\n  exit 1\nfi\n\n docker compose up -d || true\necho \"Database restore complete; all Supabase services are starting...\"\n\nsleep 15\necho \"=== KONG LOGS ===\"\ndocker compose logs kong 2>&1 | tail -50 || true\necho \"=== KONG STATUS ===\"\ndocker compose ps kong 2>&1 || true\n\n# FIX: supavisor (pooler) crash-loops at boot  it starts before the\n# DB is fully stable and its migrate/eval fail, causing restart loops.\n# Restart it after restore, then POLL until healthy (up to 60s).\necho \"   Restarting supavisor after DB restore...\"\ndocker compose restart supavisor > /dev/null 2>&1 || echo \"    pooler restart signal failed\"\nPOOLER_READY=0\nfor i in $(seq 1 12); do\n  sleep 5\n  STATUS=$(docker compose ps supavisor --format json 2>/dev/null | grep -o '\"Health\":\"[^\"]*\"' | cut -d'\"' -f4 || true)\n  STATE=$(docker compose ps supavisor --format json 2>/dev/null | grep -o '\"State\":\"[^\"]*\"\
+        ' | cut -d'\"' -f4 || true)\n  if [ \"$STATE\" = \"running\" ] && [ \"$STATUS\" = \"healthy\" ]; then\n    echo \"   supavisor healthy after ${i}x5s\"\n    POOLER_READY=1\n    break\n  elif [ \"$i\" -eq 6 ] && [ \"$POOLER_READY\" -eq 0 ]; then\n    # Give it one more restart at 30s if still not healthy\n    echo \"   supavisor still starting  second restart at 30s...\"\n    docker compose restart supavisor > /dev/null 2>&1 || true\n  fi\ndone\nif [ \"$POOLER_READY\" -eq 0 ]; then\n  echo \"    supavisor not healthy after 60s  Docker restart policy will recover it\"\nfi\n\nERR=$(cat \"$STATUS_FILE\")\nrm -f \"$STATUS_FILE\"\nif [ \"$ERR\" -ne 0 ]; then\n  echo \"WARNING: Some services failed to start\"\nfi\necho \"All services ready!\"\ndocker compose ps 2>/dev/null | head -15\n"
+      if: matrix.role == 'supabase'
+    - name: Apply committed migrations
+      run: |
+        cd "$GITHUB_WORKSPACE/supabase"
+        cd "$SUPABASE_DIR"
+
+        PG_READY=0
+        for i in $(seq 1 60); do
+          if docker compose exec -T db pg_isready -U postgres >/dev/null 2>&1; then
+            PG_READY=1
+            break
+          fi
+          sleep 2
+        done
+        if [ "$PG_READY" -ne 1 ]; then
+          echo "  Postgres not ready  skipping migrations"
+          exit 0
+        fi
+
+        # Grant postgres read access to auth schema so any platform migration
+        # that JOINs auth.users succeeds.
+        docker compose exec -T db psql -U postgres -c "
+          GRANT USAGE ON SCHEMA auth TO postgres;
+          GRANT SELECT ON ALL TABLES IN SCHEMA auth TO postgres;
+        " > /dev/null 2>&1 || true
+
+        docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+        CREATE TABLE IF NOT EXISTS public._schema_migrations (
+          name text PRIMARY KEY,
+          applied_at timestamptz DEFAULT now()
+        );
+        ALTER TABLE public._schema_migrations ENABLE ROW LEVEL SECURITY;
+        REVOKE ALL ON TABLE public._schema_migrations FROM PUBLIC, anon, authenticated;
+        SQL
+
+        APPLIED=0
+        for f in migrations/*.sql; do
+          [ -e "$f" ] || continue
+          NAME=$(basename "$f")
+          if docker compose exec -T db psql -U postgres -t -A -c \
+            "SELECT 1 FROM public._schema_migrations WHERE name = '$NAME'" 2>/dev/null | grep -q 1; then
+            echo "   $NAME already applied  skipping"
+            continue
+          fi
+          echo "   Applying $NAME..."
+          if docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 < "$f" >/dev/null 2>&1; then
+            docker compose exec -T db psql -U postgres -c \
+              "INSERT INTO public._schema_migrations(name) VALUES ('$NAME')" >/dev/null 2>&1 || true
+            echo "   $NAME applied"
+            APPLIED=$((APPLIED + 1))
+          else
+            echo "    $NAME FAILED  not marked applied (will retry next session); fix and re-commit"
+          fi
+        done
+        if [ "$APPLIED" -eq 0 ]; then
+          echo "  No new migrations (supabase/migrations empty or up to date)"
+        fi
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+      if: matrix.role == 'supabase'
+    - name: Confirm all unconfirmed users
+      run: |
+        cd "$GITHUB_WORKSPACE/supabase"
+        cd "$SUPABASE_DIR"
+        docker compose exec -T db psql -U postgres -c \
+          "UPDATE auth.users SET email_confirmed_at = NOW(), email_change_confirm_status = 0 WHERE email_confirmed_at IS NULL;"
+        echo " All unconfirmed users confirmed"
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+      if: matrix.role == 'supabase'
+    - name: Verify restored state (read-only)
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\n\n# Wait until Postgres is accepting connections\nPG_READY=0\nfor i in $(seq 1 60); do\n  if docker compose exec -T db pg_isready -U postgres >/dev/null 2>&1; then\n    PG_READY=1\n    break\n  fi\n  sleep 2\ndone\nif [ \"$PG_READY\" -ne 1 ]; then\n  echo \"  Timed out waiting for Postgres to become ready  continuing anyway\"\nfi\n\necho \"==============================================================\"\necho \"   cache hit:      ${{ steps.cache-db.outputs.cache-hit }}\"\nif [ -f ./supabase-state.tar.zst ]; then\n  echo \"    restored archive: $(du -h ./supabase-state.tar.zst | cut -f1)\"\nelse\n  echo \"    restored archive: none (fresh start)\"\nfi\necho \"\"\necho \"   user tables (public schema):\"\ndocker compose exec -T db psql -U postgres -t -A -c \\\n  \"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE';\" 2>/dev/null | tr -d '[:space:]' | sed 's/^/    /'\necho\
+        \ \"    public tables:\"\ndocker compose exec -T db psql -U postgres -t -A -c \\\n  \"SELECT string_agg(table_name, ', ') FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE';\" 2>/dev/null | sed 's/^/    /' || echo \"    (none)\"\necho \"   edge functions:\"\nls volumes/functions 2>/dev/null | sed 's/^/    /' || echo \"    (none)\"\necho \"   studio snippets:\"\nls volumes/snippets 2>/dev/null | sed 's/^/    /' || echo \"    (none)\"\necho \"   seed_log (from earlier sessions, if any):\"\ndocker compose exec -T db psql -U postgres -c \"SELECT id, seed_id, seeded_at, note FROM public.seed_log ORDER BY id;\" 2>/dev/null || echo \"    (no seed_log table  auto-seed removed)\"\necho \"   vault (decryptable only if the pgsodium root key persisted):\"\nif docker compose exec -T db psql -U postgres -t -A -c \"SELECT to_regclass('vault.decrypted_secrets')\" 2>/dev/null | grep -q \"decrypted_secrets\"; then\n  docker compose exec -T db psql -U postgres -c\
+        \ \"SELECT name, decrypted_secret FROM vault.decrypted_secrets LIMIT 5;\" 2>/dev/null || echo \"      vault decryption FAILED (pgsodium key changed?)\"\nelse\n  echo \"    (vault schema not present)\"\nfi\necho \"   migration tracker (platform + app, restored from the archive):\"\ndocker compose exec -T db psql -U postgres -t -A -c \\\n  \"SELECT COALESCE(string_agg(name, ', ' ORDER BY name), '(none)') FROM public._schema_migrations;\" 2>/dev/null \\\n  | sed 's/^/    /' || echo \"    (tracker missing \u2014 migrations will re-run)\"\necho \"   databases restored from the archive:\"\ndocker compose exec -T db psql -U postgres -t -A -c \\\n  \"SELECT COALESCE(string_agg(datname, ', ' ORDER BY datname), '(none)') FROM pg_database WHERE datallowconn AND NOT datistemplate;\" 2>/dev/null \\\n  | sed 's/^/    /'\necho \"   redis (cache & rate-limiting):\"\n# The container has REDIS_PASSWORD in its environment; pass it so this\n# is a real PING instead of a NOAUTH error that the `||` hides.\n\
+        docker compose exec -T redis sh -c \\\n  'redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping' 2>/dev/null \\\n  | sed 's/^/    /' || echo \"    (redis running, PING failed \u2014 check REDIS_PASSWORD)\"\necho \"   redis keyspaces (db0=Kong rate limits, db1=app cache):\"\ndocker compose exec -T redis sh -c \\\n  'redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" info keyspace' 2>/dev/null \\\n  | tr -d '\\r' | sed 's/^/    /' || echo \"    (unavailable)\"\necho \"==============================================================\"\n"
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+      if: matrix.role == 'supabase'
+    - name: Apply MewPocket metadata schema
+      run: |
+        cd "$GITHUB_WORKSPACE/supabase"
+        cd "$SUPABASE_DIR"
+        curl -fsSL --retry 3 --retry-delay 2 \
+          https://raw.githubusercontent.com/apunlegendhai010-cell/catbox-bot/master/infra/supabase/schema.sql \
+          -o /tmp/mewpocket-schema.sql
+        docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 < /tmp/mewpocket-schema.sql
+        echo "MewPocket metadata schema applied."
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+      if: matrix.role == 'supabase'
+    - name: One-time purge of sessions exposed by the public backup leak (incident 2026-12-02)
+      if: matrix.role == 'supabase'
+      run: |
+        cd "$GITHUB_WORKSPACE/supabase"
+        cd "$SUPABASE_DIR"
+        set -euo pipefail
+        # Purge directly in Postgres. PostgREST rejects the REST filter with
+        # HTTP 400 (public.sessions is keyed by token, not id), and this step
+        # runs before the public tunnel is up anyway.
+        echo "  purging leaked sessions directly in Postgres..."
+        docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -q <<'SQL'
+        DO $$
+        BEGIN
+          IF to_regclass('public.sessions') IS NOT NULL THEN
+            EXECUTE 'DELETE FROM public.sessions';
+          END IF;
+          IF to_regclass('auth.refresh_tokens') IS NOT NULL THEN
+            EXECUTE 'DELETE FROM auth.refresh_tokens';
+          END IF;
+          IF to_regclass('auth.sessions') IS NOT NULL THEN
+            EXECUTE 'DELETE FROM auth.sessions';
+          END IF;
+        END
+        $$;
+        SQL
+        date +%s > .purge-2026-12-02-done
+        echo "  purge complete; all leaked sessions revoked"
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+    - name: Supabase is LIVE (auto-snapshot every 5 min)
+      id: keepalive
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        TUNNEL_DOMAIN: '${{ vars.SUPA_CF_TUNNEL_DOMAIN || secrets.SUPA_CF_TUNNEL_DOMAIN }}'
+        CF_TUNNEL_TOKEN: '${{ secrets.SUPA_CF_TUNNEL_TOKEN }}'
+        GH_TOKEN: '${{ github.token }}'
+        GITHUB_TOKEN: '${{ github.token }}'
+        HF_TOKEN: '${{ secrets.SUPA_HF_TOKEN }}'
+        HF_REPO: '${{ vars.SUPA_HF_REPO || secrets.SUPA_HF_REPO }}'
+        DISCORD_BACKUP_WEBHOOK: '${{ secrets.SUPA_DISCORD_BACKUP_WEBHOOK }}'
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\nrm -f ./.snapshot-success\n\nDURATION=20700  # 5h45m live \u2014 the maximum that fits GitHub's 360-min\n# hard job cap with room for restore (~4 min) + shutdown backup and\n# cache save (~3 min with compress=0 dumps). A session cannot run a\n# full 6h LIVE because GitHub kills the whole job (including the\n# always(): cache save) at 360 min \u2014 that would lose ALL state.\n# (was 5h05m; total wall time is now ~5h52m per session.)\nEND_TIME=$(( $(date +%s) + DURATION ))\nDOMAIN=\"$TUNNEL_DOMAIN\"\nREDIS_DOMAIN=\"redis.${DOMAIN#supabase.}\"\nREDIS_HTTP_URL=\"https://$REDIS_DOMAIN/functions/v1/redis-http\"\nif [ -z \"$CF_TUNNEL_TOKEN\" ]; then\n  echo \"::error::CF_TUNNEL_TOKEN is required to start the public Cloudflare tunnel\"\n  exit 1\nfi\n\nKONG_READY=0\nfor i in $(seq 1 60); do\n  if curl -s -o /dev/null http://localhost:8000 >/dev/null 2>&1; then\n    KONG_READY=1\n    break\n  fi\n  sleep 2\ndone\nif [ \"$KONG_READY\"\
+        \ -ne 1 ]; then\n  echo \"::error::Kong did not become ready for the Cloudflare Tunnel\"\n  exit 1\nfi\n\ncloudflared tunnel --no-autoupdate run \\\n  --token \"$CF_TUNNEL_TOKEN\" \\\n  > /tmp/cloudflared.log 2>&1 &\nTUNNEL_PID=$!\ntrap 'kill \"$TUNNEL_PID\" 2>/dev/null || true; wait \"$TUNNEL_PID\" 2>/dev/null || true' EXIT\nTUNNEL_CONNECTED=0\nfor i in $(seq 1 12); do\n  sleep 5\n  if ! kill -0 \"$TUNNEL_PID\" 2>/dev/null; then\n    echo \"cloudflared process exited before registering\"\n    tail -30 /tmp/cloudflared.log\n    break\n  fi\n  if grep -q \"Registered tunnel connection\" /tmp/cloudflared.log 2>/dev/null; then\n    TUNNEL_CONNECTED=1\n    echo \"Cloudflare Tunnel connected and will stay attached to the live session.\"\n    break\n  fi\ndone\nif [ \"$TUNNEL_CONNECTED\" -ne 1 ]; then\n  echo \"::error::Cloudflare Tunnel did not register a connection\"\n  tail -30 /tmp/cloudflared.log\n  exit 1\nfi\n# Read Redis password safely from .env without shell-evaluating JSON values\n\
+        # The Redis password is resolved INSIDE the redis container by\n# snapshot-state.sh (compose injects the same value as --requirepass),\n# so a host-side copy can never drift. Still export it for display and\n# any tooling that expects it in the environment.\nREDIS_PASSWORD=$(grep -E '^REDIS_PASSWORD=' .env 2>/dev/null | cut -d= -f2- | tr -d '\\r')\nexport REDIS_PASSWORD\n\necho \"\"\necho \"+=============================================================+\"\necho \"|         SUPABASE IS LIVE ON GITHUB ACTIONS                  |\"\necho \"+=============================================================+\"\necho \"|                                                             |\"\necho \"|  Studio:        http://localhost:8000                       |\"\necho \"|  Tunnel:        Connected via Cloudflare                    |\"\necho \"|  Studio Domain: https://$DOMAIN                               |\"\necho \"|  Public Redis:  $REDIS_HTTP_URL       |\"\necho \"|  Snapshots:     every 5 min\
+        \  saved at shutdown             |\"\necho \"|                                                             |\"\necho \"|  Monitor:       https://github.com/$GITHUB_REPOSITORY/actions|\"\necho \"|  Badge:         https://github.com/$GITHUB_REPOSITORY/actions/workflows/supabase-host.yml/badge.svg |\"\necho \"|                                                             |\"\necho \"|  Runs until:    $(date -d @$END_TIME '+%H:%M UTC')             |\"\necho \"|  Auto-restart:  Cloudflare Worker (node-watchman)           |\"\necho \"|  Remaining:     $(( DURATION / 60 )) min                                 |\"\necho \"|                                                             |\"\necho \"+=============================================================+\"\necho \"\"\n\n# Write clickable links directly to GitHub Actions Run Summary\nif [ -n \"$GITHUB_STEP_SUMMARY\" ]; then\n  {\n    echo \"###  Supabase & Redis are LIVE!\"\n    echo \"\"\n    echo \"| Service | Link / Endpoint |\"\n   \
+        \ echo \"|---|---|\"\n    echo \"|  **Studio Dashboard** | [https://$DOMAIN](https://$DOMAIN) |\"\n    echo \"|  **Redis Commander Dashboard** | [https://$REDIS_DOMAIN](https://$REDIS_DOMAIN) |\"\n    echo \"|  **Permanent public Redis API** | [$REDIS_HTTP_URL]($REDIS_HTTP_URL) *(HTTPS; authenticate with the Supabase service-role key in the \\`apikey\\` header)* |\"\n    echo \"|  **Redis Cache API** | [https://$DOMAIN/functions/v1/cache](https://$DOMAIN/functions/v1/cache) |\"\n    echo \"|  **REST API** | [https://$DOMAIN/rest/v1/](https://$DOMAIN/rest/v1/) |\"\n    echo \"|  **Auth API** | [https://$DOMAIN/auth/v1/](https://$DOMAIN/auth/v1/) |\"\n    echo \"\"\n    echo \"Use the Redis HTTPS API with \\`POST $REDIS_HTTP_URL\\` and an \\`apikey: <SUPABASE_SERVICE_ROLE_KEY>\\` header.\"\n    echo \"- **Redis Internal**: \\`redis:6379\\` (Docker network)\"\n    echo \"- **Scheduled run ends**: $(date -d @$END_TIME '+%H:%M UTC')\"\n  } >> \"$GITHUB_STEP_SUMMARY\"\nfi\necho \"::notice\
+        \ title= Supabase & Redis Live::Studio: https://$DOMAIN | Redis dashboard: https://$REDIS_DOMAIN | Redis API: $REDIS_HTTP_URL\"\n\n#  Keepalive loop + health checks + 5-min on-disk snapshots \n# (run_id/run_attempt are used by the final cache-save step's key)\nSLOT=0\nSNAPSHOTS=0\nTICK=0\nFAILS=0\nNEXT_SNAP=$(date +%s)\nwhile [ $(date +%s) -lt $END_TIME ]; do\n  NOW=$(date +%s)\n\n  # Realtime full-state snapshot every 30 seconds:\n  # Dumps DB + keys + functions + Redis, and immediately syncs to\n  # Cloudflare KV and GitHub Release (live-backup). With the\n  # analytics log purge the archive is ~20MB, so a 30s cadence is\n  # cheap \u2014 the data-loss window on an abnormal death drops to ~30s\n  # (the mid-run slot cache saves are restorable by the restore\n  # action now that the version-hash path matches).\n  if [ \"$NOW\" -ge \"$NEXT_SNAP\" ]; then\n    echo \"\"\n    echo \" [$(date '+%H:%M:%S')] Realtime Snapshot #$SLOT (every 30s)...\"\n    export SLOT\n    if bash utils/snapshot-state.sh;\
+        \ then\n      touch ./.snapshot-success\n      SNAPSHOTS=$((SNAPSHOTS + 1))\n    else\n      echo \"    snapshot failed; previous archive preserved and this tick will not count as success\"\n    fi\n    NEXT_SNAP=$((NOW + 30))\n    SLOT=$((SLOT + 1))\n    # Prune old cache entries & expired KV backups every 15 snapshots (~15 min)\n    if [ $(( SLOT % 15 )) -eq 0 ]; then\n      bash utils/prune-caches.sh >/dev/null 2>&1 || true\n      bash utils/cloudflare-backup.sh prune >/dev/null 2>&1 || true\n    fi\n  fi\n\n  # Health check + heartbeat every 60s (tick = 10s)\n  # Probes BOTH local Kong (localhost:8000) AND the public tunnel\n  # domain (if configured)  so a dead cloudflared or dead Kong both\n  # count. curl exits 0 on any HTTP response (incl. Kong's 401), so\n  # these are liveness checks: they fail only when the endpoint is\n  # unreachable.\n  # NOTE: after 3 CONSECUTIVE failed health checks (~3 min) the step\n  # exits non-zero. The run then concludes 'failure' and the external\n\
+        \  # Cloudflare Worker (node-watchman) dispatches a replacement, so a\n  # mid-session crash (Kong/Postgres/tunnel death) does not idle for\n  # the remaining ~5h. The if: always() steps still run\n  # (final backup + cache save), so the freshest state is preserved.\n  if [ $(( TICK % 6 )) -eq 0 ]; then\n    HEALTH_OK=1\n    if ! curl -s -o /dev/null --max-time 15 http://localhost:8000; then\n      HEALTH_OK=0\n      echo \"   localhost:8000 (Kong) unreachable\"\n    fi\n    for PUBLIC_HOST in \"$DOMAIN\" \"$REDIS_DOMAIN\"; do\n      if [ -n \"$PUBLIC_HOST\" ]; then\n        PUBLIC_STATUS=$(curl -sS -o /dev/null --max-time 15 \\\n          -w '%{http_code}' \"https://$PUBLIC_HOST\" || true)\n        case \"$PUBLIC_STATUS\" in\n          000|5??)\n            HEALTH_OK=0\n            echo \"   tunnel https://$PUBLIC_HOST returned HTTP ${PUBLIC_STATUS:-000}\"\n            ;;\n        esac\n      fi\n    done\n    if [ \"$HEALTH_OK\" -eq 1 ]; then\n      FAILS=0\n      REMAINING=$((\
+        \ (END_TIME - NOW) / 60 ))\n      echo \"$(date '+%H:%M:%S') -- Healthy | ${REMAINING}m remaining | snapshots: $SNAPSHOTS\"\n    else\n      FAILS=$((FAILS + 1))\n      echo \"$(date '+%H:%M:%S') -- Health check failed ($FAILS/3 consecutive)\"\n      docker compose ps --no-color 2>/dev/null | head -10 || true\n      if [ \"$FAILS\" -ge 3 ]; then\n        echo \"\"\n        echo \" HEALTH CHECK FAILED 3x IN A ROW  Supabase/tunnel is DOWN. Exiting so node-watchman can restart (cache save still runs).\"\n        exit 1\n      fi\n    fi\n  fi\n  sleep 10\n  TICK=$((TICK + 1))\n\n  # ------------------------------------------------------------------\n  # Graceful operator-triggered shutdown: if the file `.session-stop`\n  # exists in the repo root, exit the keepalive loop (~30s latency).\n  # The run then completes NORMALLY (not cancelled), so the if-always\n  # final-backup and end-of-run cache-save steps still run and the\n  # freshest state archive is persisted to the GitHub Actions\
+        \ cache\n  # for the next session.\n  # Remove the marker (git rm) once the desired session has saved.\n  # ------------------------------------------------------------------\n  if [ $(( TICK % 3 )) -eq 0 ] && curl -sf --max-time 10 -o /dev/null \\\n       -H \"Authorization: Bearer $GH_TOKEN\" \\\n       -H \"Accept: application/vnd.github.raw\" \\\n       \"https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.session-stop?ref=master\"; then\n    echo \"  End-session marker (.session-stop) detected  ending session gracefully; state will be saved to cache\"\n    break\n  fi\n\n  if [ $(( TICK % 6 )) -eq 0 ]; then printf \".\"; fi\ndone\necho \"\"\necho \"Session complete  $SNAPSHOTS snapshots written to disk (saved to cache at shutdown). Starting graceful shutdown...\"\n"
+      if: matrix.role == 'supabase'
+    - name: Final state backup before shutdown
+      id: final-snapshot
+      if: matrix.role == 'supabase'
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        REDIS_PASSWORD: '${{ secrets.SUPA_REDIS_PASSWORD }}'
+        GH_TOKEN: '${{ github.token }}'
+        GITHUB_TOKEN: '${{ github.token }}'
+        HF_TOKEN: '${{ secrets.SUPA_HF_TOKEN }}'
+        HF_REPO: '${{ vars.SUPA_HF_REPO || secrets.SUPA_HF_REPO }}'
+        DISCORD_BACKUP_WEBHOOK: '${{ secrets.SUPA_DISCORD_BACKUP_WEBHOOK }}'
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\nexport FORCE_PUSH=1\n# CRITICAL: snapshot-state.sh authenticates to Redis before it writes\n# anything, and the stack's password is NOT necessarily the optional\n# REDIS_PASSWORD secret \u2014 'Super-fast startup' derives one from\n# JWT_SECRET when that secret is unset. Passing an empty password made\n# redis-cli answer NOAUTH, so this shutdown snapshot ALWAYS failed for\n# such deployments and the cache save fell back to a stale marker.\n# Resolve it exactly like the keepalive loop does: the secret if set,\n# otherwise the value the containers actually booted with from .env.\nREDIS_PASSWORD=\"${REDIS_PASSWORD:-$(grep -E '^REDIS_PASSWORD=' .env 2>/dev/null | cut -d= -f2- | tr -d '\\r')}\"\nexport REDIS_PASSWORD\n# Belt-and-braces: make sure restore-mode tuning is reverted even if\n# the restore step failed midway, before this snapshot captures\n# postgresql.auto.conf. wal_level edits land in auto.conf even though\n# the\
+        \ running server needs a restart to pick them up \u2014 the archive\n# must be clean, and the session is ending anyway.\ndocker compose exec -T db psql -U supabase_admin -d postgres -q \\\n  -c \"ALTER SYSTEM RESET fsync;\" \\\n  -c \"ALTER SYSTEM RESET synchronous_commit;\" \\\n  -c \"ALTER SYSTEM RESET full_page_writes;\" \\\n  -c \"ALTER SYSTEM RESET max_wal_size;\" \\\n  -c \"ALTER SYSTEM RESET maintenance_work_mem;\" \\\n  -c \"ALTER SYSTEM RESET wal_level;\" \\\n  -c \"ALTER SYSTEM RESET max_wal_senders;\" \\\n  -c \"ALTER SYSTEM RESET max_replication_slots;\" \\\n  -c \"SELECT pg_reload_conf();\" >/dev/null 2>&1 || true\nif bash utils/snapshot-state.sh; then\n  touch ./.snapshot-success\nelse\n  echo \"::warning::the shutdown snapshot did not complete; the last complete on-disk archive will be verified instead\"\nfi\n\n# \u2500\u2500 PGDATA snapshot (fast-path boot for the NEXT session) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n# A clean-shutdown tarball of the\
+        \ Postgres data directory. The next\n# session restores it by untarring + starting postgres \u2014 no\n# pg_restore rebuild (~185s \u2192 ~40s). Only captured when the dump\n# snapshot succeeded (same freshness guarantee); the dump archive\n# stays authoritative for KV/Release and as the fallback path.\nif [ -f ./.snapshot-success ]; then\n  echo \"Capturing PGDATA snapshot for next-session fast-path restore...\"\n  # Grab the db-config volume content (postgres custom config +\n  # pgsodium key) while the container is still running \u2014 the fast\n  # path skips init scripts, so it must be replayed manually.\n  rm -rf ./db-config-snapshot\n  docker compose cp db:/etc/postgresql-custom/. ./db-config-snapshot/ >/dev/null 2>&1 || true\n  # SIGTERM = fast shutdown: sessions are terminated, WAL is fully\n  # flushed, the datadir is consistent. If it will not stop cleanly\n  # we SKIP the pgdata capture rather than tar a dirty datadir \u2014\n  # the dump path remains authoritative.\n\
+        \  docker compose stop db -t 120 >/dev/null 2>&1 || true\n  if docker compose ps db --format json 2>/dev/null | grep -q '\"State\":\"running\"'; then\n    echo \"::warning::Postgres did not stop cleanly; skipping PGDATA snapshot\"\n  else\n    rm -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst\n    # sudo tar: the datadir files are owned by the container's\n    # postgres user (uid 999, mode 0600/0700) \u2014 a plain runner-side\n    # tar gets \"Permission denied\" on every file and the capture\n    # would silently never succeed (same bug class as the dump-dir\n    # chmod fix). sudo tar reads everything and preserves the\n    # recorded ownership, so the extracted datadir is directly\n    # usable by the db container on the next session.\n    if sudo tar --warning=no-file-changed --use-compress-program='zstd -T0 -3' \\\n         -cf ./supabase-pgdata.tar.zst.new -C . volumes/db/data db-config-snapshot \\\n        && sudo chown \"$(id -u):$(id -g)\" ./supabase-pgdata.tar.zst.new\
+        \ \\\n        && mv -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst \\\n        && [ -f ./volumes/db/data/PG_VERSION ]; then\n      echo \"  \u2705 PGDATA snapshot captured ($(du -h ./supabase-pgdata.tar.zst | cut -f1))\"\n    else\n      rm -f ./supabase-pgdata.tar.zst.new\n      echo \"::warning::PGDATA snapshot failed; next session uses the dump-based restore\"\n    fi\n  fi\nfi\n\n# \u2500\u2500 Persistence verification \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n# The cache key is unique per run and a cache entry can never be\n# replaced, so whatever is saved here is what the NEXT session\n# restores. Prove the archive is complete, newer than the last\n# snapshot this session took, and no smaller than the archive this\n# session started from \u2014 otherwise fail loudly and leave the\
+        \ previous\n# cache entry as the next session's restore target.\nARCHIVE=./supabase-state.tar.zst\nfail() {\n  echo \"::error::$1\"\n  echo \"cache_ready=false\" >> \"$GITHUB_OUTPUT\"\n  exit 1\n}\n\n# 1. Integrity: readable archive that still carries the database set.\n[ -s \"$ARCHIVE\" ] || fail \"no state archive on disk at shutdown - nothing to persist\"\ntar -tf \"$ARCHIVE\" >/dev/null 2>&1 || fail \"state archive is not a readable state archive\"\ntar -tf \"$ARCHIVE\" 2>/dev/null | grep -qx 'db-backups/manifest.tsv' \\\n  || fail \"state archive contains no database manifest (db-backups/manifest.tsv)\"\n\nARCHIVE_BYTES=$(wc -c < \"$ARCHIVE\" | tr -d ' \\n')\nARCHIVE_TS=$(tar -xf \"$ARCHIVE\" -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)\n\n# 2. Freshness: snapshot-state.sh writes ./state-ts BEFORE it packs and\n#    publishes the archive atomically, so on success the two agree. A\n#    newer ./state-ts means the pack or the mv failed and the archive on\n#    disk is stale\
+        \ - exactly the case that used to be saved silently.\nLAST_SNAP_TS=$(cat ./state-ts 2>/dev/null | tr -dc '0-9' | head -1)\nif [ -n \"${ARCHIVE_TS:-}\" ] && [ -n \"${LAST_SNAP_TS:-}\" ] \\\n   && [ \"$ARCHIVE_TS\" -lt \"$LAST_SNAP_TS\" ]; then\n  fail \"archive is OLDER than the last snapshot (archive state-ts $ARCHIVE_TS < last snapshot $LAST_SNAP_TS) - a snapshot failed and left a stale file\"\nfi\n\n# 3. Growth: compare against what this session restored (.state-baseline,\n#    written by 'Restore full state'). A shrink means a truncated dump.\nBASELINE_BYTES=0\nBASELINE_TS=\"\"\nif [ -f ./.state-baseline ]; then\n  BASELINE_BYTES=$(sed -n 's/^size=\\([0-9][0-9]*\\)$/\\1/p' ./.state-baseline | head -1)\n  BASELINE_TS=$(sed -n 's/^ts=\\([0-9][0-9]*\\)$/\\1/p' ./.state-baseline | head -1)\nfi\nBASELINE_BYTES=${BASELINE_BYTES:-0}\n\n# The analytics log purge (snapshot-state.sh truncates log_events\n# before dumping) legitimately shrinks the archive by hundreds of\n# MB, so the byte-growth\
+        \ guard only applies when this session did\n# NOT purge. Freshness (state-ts) checks still always apply.\nif [ ! -f ./.log-purge-active ] && [ \"$BASELINE_BYTES\" -gt 0 ] && [ \"$ARCHIVE_BYTES\" -lt \"$BASELINE_BYTES\" ]; then\n  fail \"archive SHRANK from $BASELINE_BYTES to $ARCHIVE_BYTES bytes - a database dump is probably truncated; refusing to overwrite good state\"\nfi\nif [ -n \"${BASELINE_TS:-}\" ] && [ -n \"${ARCHIVE_TS:-}\" ] \\\n   && [ \"$ARCHIVE_TS\" -lt \"$BASELINE_TS\" ]; then\n  fail \"archive is OLDER than the one it replaces (archive state-ts $ARCHIVE_TS < restored state-ts $BASELINE_TS)\"\nfi\n\necho \"  persisted state verified:\"\necho \"    archive bytes:    $ARCHIVE_BYTES (restored baseline: ${BASELINE_BYTES:-0})\"\necho \"    archive state-ts: ${ARCHIVE_TS:-unknown}\"\necho \"    last snapshot ts: ${LAST_SNAP_TS:-unknown}\"\necho \"    restored ts:      ${BASELINE_TS:-fresh start}\"\necho \"cache_ready=true\" >> \"$GITHUB_OUTPUT\"\n"
+    - name: Stop Supabase services
+      if: matrix.role == 'supabase'
+      run: |
+        cd "$GITHUB_WORKSPACE/supabase"
+        cd "$SUPABASE_DIR"
+        docker compose down 2>/dev/null || true
+        echo "All services stopped"
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+    - name: Save final state to GitHub Actions cache
+      id: cache-save
+      if: matrix.role == 'supabase'
+      uses: 'actions/cache/save@v6'
+      with:
+        path: '${{ env.BACKUP_FILE }}'
+        key: 'supabase-db-live-${{ github.run_id }}-${{ github.run_attempt }}-final'
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+    - name: Save PGDATA snapshot to GitHub Actions cache
+      id: pgdata-cache-save
+      if: matrix.role == 'supabase'
+      uses: 'actions/cache/save@v6'
+      with:
+        path: supabase/supabase-pgdata.tar.zst
+        key: 'supabase-pgdata-${{ github.run_id }}-${{ github.run_attempt }}-final'
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+    - name: Verify the archive reached the Actions cache
+      id: cache-verify
+      if: matrix.role == 'supabase'
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        GH_TOKEN: '${{ github.token }}'
+      run: |
+        cd "$GITHUB_WORKSPACE/supabase"
+        set -uo pipefail
+        KEY="supabase-db-live-${{ github.run_id }}-${{ github.run_attempt }}-final"
+        # size_in_bytes is the compressed size of the stored entry, not the raw
+        # file size, so only existence and non-emptiness are asserted here.
+        for attempt in $(seq 1 12); do
+          SIZE=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/caches?key=${KEY}" \
+            | python3 -c 'import json,sys;k=sys.argv[1];d=json.load(sys.stdin);print(next((int(c.get("size_in_bytes") or 0) for c in d.get("actions_caches",[]) if c.get("key")==k),0))' "$KEY" 2>/dev/null || true)
+          if [ -n "${SIZE:-}" ] && [ "${SIZE:-0}" -gt 0 ] 2>/dev/null; then
+            echo "cache entry verified: ${KEY} (${SIZE} bytes stored)"
+            exit 0
+          fi
+          echo "  cache entry not visible yet (attempt ${attempt}/12) - retrying in 5s"
+          sleep 5
+        done
+        echo "::error::state archive was NOT found in the Actions cache as '${KEY}' - this session's data would be lost on the next run"
+        exit 1
+    - name: Log session summary
+      if: matrix.role == 'supabase'
+      env:
+        SUPABASE_DIR: ./supabase
+        BACKUP_FILE: ./supabase/supabase-state.tar.zst
+        COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
+        DOCKER_SOCKET_LOCATION: /var/run/docker.sock
+        TUNNEL_DOMAIN: '${{ vars.SUPA_CF_TUNNEL_DOMAIN || secrets.SUPA_CF_TUNNEL_DOMAIN }}'
+        GH_TOKEN: '${{ github.token }}'
+      run: |
+        cd "$GITHUB_WORKSPACE/supabase"
+        DOMAIN="${TUNNEL_DOMAIN:-}"
+        echo ""
+        echo "+=============================================================+"
+        echo "|  SESSION COMPLETE                                           |"
+        echo "+=============================================================+"
+        if [ -f ${{ env.BACKUP_FILE }} ]; then
+          SIZE=$(du -h ${{ env.BACKUP_FILE }} | cut -f1)
+          echo "|  Database backed up ($SIZE)                                |"
+        fi
+        echo "|  Next run: managed by Cloudflare Worker (node-watchman)      |"
+        if [ -n "$TUNNEL_DOMAIN" ]; then
+          echo "|  https://$DOMAIN                                              |"
+          echo "|  Redis API: https://$DOMAIN/functions/v1/redis-http          |"
+          echo "|  Badge: https://github.com/${{ github.repository }}/actions/workflows/supabase-host.yml/badge.svg |"
+        else
+          echo "::warning::Permanent public Redis URL unavailable because CF_TUNNEL_DOMAIN is not configured"
+        fi
+        echo "|  Monitor: https://github.com/${{ github.repository }}/actions    |"
+        echo "+=============================================================+"
+        echo ""
+        # Cache usage vs GitHub's 10GB per-repo limit (best-effort report)
+        USAGE=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/${{ github.repository }}/actions/caches" 2>/dev/null | \
+          python3 -c 'import sys,json; d=json.load(sys.stdin); print(f"{d.get(\"total_size_bytes\",0)/1024/1024/1024:.2f} GB across {d.get(\"total_count\",0)} cache entries (limit 10 GB)")' 2>/dev/null || echo "unknown")
+        echo "    GitHub cache usage: $USAGE"
+    - name: Checkout
+      uses: 'actions/checkout@v4'
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+      if: matrix.role == 'hub'
+    - name: Setup Node
+      uses: 'actions/setup-node@v4'
+      with:
+        node-version: 24
+        cache: npm
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+      if: matrix.role == 'hub'
+    - name: Install dependencies
+      run: npm ci
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+      if: matrix.role == 'hub'
+    - name: 'Prepare local D: staging'
+      shell: pwsh
+      run: |
+        # Transient bytes only. The app deletes each staged file from here as
+        # soon as Discord confirms the attachment and Supabase records it.
+        New-Item -ItemType Directory -Force -Path 'D:\catbox_staging' | Out-Null
+        Write-Host "Staging directory ready: D:\catbox_staging"
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+      if: matrix.role == 'hub'
+    - name: Enable Tailscale RDP access
+      if: matrix.role == 'hub'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Continue'
+        # GitHub-hosted runners inject proxy variables that hijack
+        # tailscaled's control-plane TLS handshake ("Tailscale is starting").
+        foreach ($v in 'ALL_PROXY','all_proxy','HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy') {
+          Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+        }
+
+        try {
+          $msi = "$env:RUNNER_TEMP\tailscale-setup.msi"
+          if (-not (Test-Path $msi)) {
+            Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' `
+              -OutFile $msi -UseBasicParsing -TimeoutSec 120
+          }
+          $rc = (Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/quiet', '/norestart') -Wait -PassThru).ExitCode
+          if ($rc -ne 0) { throw "Tailscale MSI install exited $rc" }
+
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          if (-not (Test-Path $ts)) { throw "tailscale.exe not found after install" }
+
+          Set-Service -Name TermService -StartupType Automatic -ErrorAction SilentlyContinue
+          Start-Service -Name TermService -ErrorAction SilentlyContinue
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0 -ErrorAction SilentlyContinue
+          New-NetFirewallRule -DisplayName 'Catbox operator RDP' -Direction Inbound -Protocol TCP -LocalPort 3389 -Action Allow -ErrorAction SilentlyContinue | Out-Null
+
+          $rdpUser = 'catbox-rdp'
+          $password = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 20 | ForEach-Object { [char]$_ })
+          & net user $rdpUser $password /add /y 2>&1 | Out-Null
+          & net localgroup administrators $rdpUser /add /y 2>&1 | Out-Null
+
+          $hostname = "catbox-rdp-$env:GITHUB_RUN_ID"
+          $upArgs = @('up', "--authkey=$env:TAILSCALE_AUTH_KEY", "--hostname=$hostname", '--accept-dns=false', '--timeout=120s', '--reset')
+          & $ts @upArgs 2>&1 | ForEach-Object { Write-Host "tailscale: $_" }
+
+          $ip = ''
+          for ($i = 0; $i -lt 18; $i++) {
+            $ip = (& $ts ip -4 2>$null | Out-String).Trim()
+            if ($ip -match '^\d+\.\d+\.\d+\.\d+$') { break }
+            Start-Sleep -Seconds 5
+          }
+
+          if ($ip -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+            # Some runners cannot bring up the WinTun adapter. Retry with the
+            # userspace daemon, as the reference fleet does.
+            Write-Warning 'Tailscale WinTun did not come up; retrying with userspace networking.'
+            Stop-Service -Name Tailscale -Force -ErrorAction SilentlyContinue
+            Get-Process tailscaled -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 3
+            $stateDir = "$env:TEMP\CatboxTailscaleUserspace"
+            New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+            $stateFile = Join-Path $stateDir 'server-state.conf'
+            $tsd = "$env:ProgramFiles\Tailscale\tailscaled.exe"
+            Start-Process -FilePath $tsd -ArgumentList @("--state=`"$stateFile`"", '--tun=userspace-networking') -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+            Start-Sleep -Seconds 20
+            & $ts @upArgs 2>&1 | ForEach-Object { Write-Host "tailscale(userspace): $_" }
+            for ($i = 0; $i -lt 24; $i++) {
+              $ip = (& $ts ip -4 2>$null | Out-String).Trim()
+              if ($ip -match '^\d+\.\d+\.\d+\.\d+$') { break }
+              Start-Sleep -Seconds 5
+            }
+          }
+
+          if ($ip -match '^\d+\.\d+\.\d+\.\d+$') {
+            "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append
+            Write-Host "======================================="
+            Write-Host "  CATBOX RDP (this session only)"
+            Write-Host "  mstsc /v:$ip"
+            Write-Host "  user: $rdpUser"
+            Write-Host "  pass: $password"
+            Write-Host "======================================="
+          } else {
+            # RDP is an operator convenience, not a dependency of the bot.
+            Write-Warning 'Tailscale did not obtain an IPv4 address - RDP disabled, control plane will still start.'
+          }
+        } catch {
+          Write-Warning "Tailscale/RDP setup failed: $($_.Exception.Message) - control plane will still start."
+        }
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+    - name: Tailscale RDP not configured
+      if: matrix.role == 'hub'
+      shell: pwsh
+      run: Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+    - name: 'Allow this runner through the zone (optional, free-tier path)'
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+        CF_FW_TOKEN: '${{ secrets.HUB_CLOUDFLARE_FIREWALL_TOKEN }}'
+        CF_ZONE_ID: '${{ vars.HUB_CLOUDFLARE_ZONE_ID }}'
+      run: |
+        set -u
+        if [ -z "${CF_FW_TOKEN:-}" ] || [ -z "${CF_ZONE_ID:-}" ]; then
+          echo "::notice::CLOUDFLARE_FIREWALL_TOKEN / CLOUDFLARE_ZONE_ID not configured - skipping the IP Access rule, the metadata relay stays in use."
+          exit 0
+        fi
+        IP=$(curl -fsS --max-time 10 https://api.ipify.org || true)
+        if [ -z "${IP:-}" ]; then
+          echo "::warning::Could not determine this runner's egress IP; leaving the firewall rules untouched."
+          exit 0
+        fi
+        NOTE='catbox-runner'
+        API="https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/firewall/access_rules/rules"
+        RULE_ID=$(curl -fsS --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" "${API}?notes=${NOTE}&per_page=50" \
+          | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);const r=(j.result||[]).find(x=>x.notes==='catbox-runner');if(r)process.stdout.write(r.id)}catch(e){}})")
+        BODY="{\"mode\":\"whitelist\",\"configuration\":{\"target\":\"ip\",\"value\":\"${IP}\"},\"notes\":\"${NOTE}\"}"
+        OK=0
+        if [ -n "${RULE_ID:-}" ]; then
+          if curl -fsS -X PATCH --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}/${RULE_ID}" >/dev/null; then
+            OK=1; echo "::notice::IP Access rule ${RULE_ID} updated to ${IP} (Bot Fight Mode exempt for this runner)."
+          fi
+        elif curl -fsS -X POST --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}" >/dev/null; then
+          OK=1; echo "::notice::IP Access rule created for ${IP} (Bot Fight Mode exempt for this runner)."
+        fi
+        if [ "${OK}" -ne 1 ]; then
+          echo '::warning::Could not write the IP Access rule (the token needs Zone -> Firewall Services: Edit). The metadata relay stays in use.'
+        fi
+        exit 0
+      if: matrix.role == 'hub'
+    - name: Write runtime configuration
+      shell: pwsh
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+        PUBLIC_BASE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
+        DISCORD_BOT_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
+        DISCORD_BOT_2_TOKEN: '${{ secrets.HUB_DISCORD_BOT_2_TOKEN }}'
+        DISCORD_BOT_3_TOKEN: '${{ secrets.HUB_DISCORD_BOT_3_TOKEN }}'
+        DISCORD_BOT_4_TOKEN: '${{ secrets.HUB_DISCORD_BOT_4_TOKEN }}'
+        DISCORD_BOT_5_TOKEN: '${{ secrets.HUB_DISCORD_BOT_5_TOKEN }}'
+        DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
+        SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
+        HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
+        CATBOX_CHANNEL_2: '${{ vars.HUB_CATBOX_CHANNEL_2 }}'
+        CATBOX_CHANNEL_3: '${{ vars.HUB_CATBOX_CHANNEL_3 }}'
+        CATBOX_CHANNEL_4: '${{ vars.HUB_CATBOX_CHANNEL_4 }}'
+        CATBOX_CHANNEL_5: '${{ vars.HUB_CATBOX_CHANNEL_5 }}'
+        TURNSTILE_SECRET_KEY: '${{ secrets.HUB_TURNSTILE_SECRET_KEY }}'
+      run: "# config.parseBots() consumes DISCORD_BOTS as a JSON array. primary\n# stays on the original channel because the metadata mirror reads\n# bots[0]; bots 2-5 use dedicated private channels so a per-channel\n# Discord bucket cannot become a single point of contention.\n$channel = $env:DISCORD_CHANNEL_ID\n# Fall back to the shared channel if a per-bot variable is ever unset.\nif (-not $env:CATBOX_CHANNEL_2) { $env:CATBOX_CHANNEL_2 = $channel }\nif (-not $env:CATBOX_CHANNEL_3) { $env:CATBOX_CHANNEL_3 = $channel }\nif (-not $env:CATBOX_CHANNEL_4) { $env:CATBOX_CHANNEL_4 = $channel }\nif (-not $env:CATBOX_CHANNEL_5) { $env:CATBOX_CHANNEL_5 = $channel }\n$fleet = @(\n  @{ id = 'primary'; token = $env:DISCORD_BOT_TOKEN; channelId = $channel },\n  @{ id = 'bot2'; token = $env:DISCORD_BOT_2_TOKEN; channelId = $env:CATBOX_CHANNEL_2 },\n  @{ id = 'bot3'; token = $env:DISCORD_BOT_3_TOKEN; channelId = $env:CATBOX_CHANNEL_3 },\n  @{ id = 'bot4'; token = $env:DISCORD_BOT_4_TOKEN; channelId =\
+        \ $env:CATBOX_CHANNEL_4 },\n  @{ id = 'bot5'; token = $env:DISCORD_BOT_5_TOKEN; channelId = $env:CATBOX_CHANNEL_5 }\n)\n$botsJson = $fleet | ConvertTo-Json -Compress -Depth 5\n\n# Prefer the direct metadata origin when this runner can reach it.\n# The relay Worker (`mewpocket-watchman\u2026/supabase/<token>`) shares the\n# Cloudflare free-plan request pool with the public site, so keeping\n# DB traffic on it can starve the edge (429 for every /api/* call).\n# The direct origin is only reachable when the zone does not challenge\n# datacenter IPs; otherwise keep the configured URL (the relay).\n$relayUrl = $env:SUPABASE_URL\n$directUrl = 'https://supabase.mew-pocket.de5.net'\nif ($env:SUPABASE_SERVICE_ROLE_KEY -and $relayUrl -and ($relayUrl.TrimEnd('/') -ne $directUrl)) {\n  # The IP Access rule above may need a few seconds to propagate at the\n  # edge, so retry for up to ~45 s before falling back to the relay.\n  $code = 0\n  for ($attempt = 1; $attempt -le 9; $attempt++) {\n   \
+        \ try {\n      $probe = Invoke-WebRequest -Uri \"$directUrl/rest/v1/discord_bots?select=bot_id&limit=1\" `\n        -Headers @{ apikey = $env:SUPABASE_SERVICE_ROLE_KEY } `\n        -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck\n      $code = [int]$probe.StatusCode\n      if ($code -eq 200) { break }\n    } catch {\n      $code = 0\n    }\n    if ($attempt -lt 9) { Start-Sleep -Seconds 5 }\n  }\n  if ($code -eq 200) {\n    $env:SUPABASE_URL = $directUrl\n    Write-Host \"Metadata DB: direct origin selected (no Worker in the path, attempt $attempt).\"\n  } elseif ($code -eq 403) {\n    Write-Host 'Metadata DB: keeping the relay (direct origin is challenged - add the firewall token/rule).'\n  } else {\n    Write-Host \"Metadata DB: keeping the relay (direct origin answered HTTP $code).\"\n  }\n}\n\n@\"\nPORT=3000\nPUBLIC_BASE_URL=$env:PUBLIC_BASE_URL\nTRUST_PROXY=1\nDATA_DIR=./data\nSTAGING_DIR=D:\\catbox_staging\nMAX_FILE_SIZE=20mb\nFILE_DELIVERY=proxy\nDISCORD_BOT_ID=primary\n\
+        DISCORD_BOTS=$botsJson\nDISCORD_CHANNEL_ID=$env:DISCORD_CHANNEL_ID\nSUPABASE_URL=$env:SUPABASE_URL\nSUPABASE_SERVICE_ROLE_KEY=$env:SUPABASE_SERVICE_ROLE_KEY\nSUPABASE_TRANSPORT=curl\nNODE_UPLOAD_SECRET=$env:NODE_UPLOAD_SECRET\nHF_ACCOUNTS=$env:HF_ACCOUNTS\nTURNSTILE_SECRET_KEY=$env:TURNSTILE_SECRET_KEY\n\"@ | Set-Content -Path .env -Encoding utf8\n\n# The app reads process.env directly, so export the fleet to later\n# steps (including the long-running control plane) via GITHUB_ENV.\n\"DISCORD_BOTS=$botsJson\" | Out-File -FilePath $env:GITHUB_ENV -Append\n# Export the metadata URL chosen above: the control-plane step takes\n# SUPABASE_URL from here, not from the raw secret.\n\"SUPABASE_URL=$env:SUPABASE_URL\" | Out-File -FilePath $env:GITHUB_ENV -Append\n# Node fetch from a runner is challenged by the Supabase zone even\n# through the relay (verified); curl passes. The adapter falls back\n# to fetch if no curl binary exists on the host.\n\"SUPABASE_TRANSPORT=curl\" | Out-File -FilePath\
+        \ $env:GITHUB_ENV -Append\nWrite-Host \"Runtime configuration written for $($fleet.Count) Discord bots (tokens are masked in logs).\"\n"
+      if: matrix.role == 'hub'
+    - name: Require durable metadata config
+      shell: pwsh
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        DISCORD_BOT_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
+        DISCORD_BOT_2_TOKEN: '${{ secrets.HUB_DISCORD_BOT_2_TOKEN }}'
+        DISCORD_BOT_3_TOKEN: '${{ secrets.HUB_DISCORD_BOT_3_TOKEN }}'
+        DISCORD_BOT_4_TOKEN: '${{ secrets.HUB_DISCORD_BOT_4_TOKEN }}'
+        DISCORD_BOT_5_TOKEN: '${{ secrets.HUB_DISCORD_BOT_5_TOKEN }}'
+        DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
+        NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
+      run: |
+        # A fresh runner has an empty ./data directory. If any of these are
+        # blank the app silently falls back to local SQLite and every
+        # metadata write disappears at the next session, which looks exactly
+        # like a database flush. Fail loudly instead.
+        $missing = @()
+        foreach ($name in 'SUPABASE_URL','SUPABASE_SERVICE_ROLE_KEY','DISCORD_BOT_TOKEN','DISCORD_BOT_2_TOKEN','DISCORD_BOT_3_TOKEN','DISCORD_BOT_4_TOKEN','DISCORD_BOT_5_TOKEN','DISCORD_CHANNEL_ID','NODE_UPLOAD_SECRET') {
+          if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+            Write-Error "::error::$name is empty - refusing to start on an ephemeral runner"
+            $missing += $name
+          }
+        }
+        if ($missing.Count -gt 0) { exit 1 }
+        Write-Host 'Durable metadata configuration present.'
+      if: matrix.role == 'hub'
+    - name: Apply metadata schema
+      shell: pwsh
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+      run: |
+        $sql = Get-Content -Raw -Path 'infra/supabase/schema.sql'
+        $payload = @{ sql = $sql } | ConvertTo-Json -Compress -Depth 5
+        $headers = @{
+          apikey = $env:SUPABASE_SERVICE_ROLE_KEY
+          Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"
+        }
+
+        # Supabase is hosted by a separate workflow. Wait for its metadata
+        # endpoint rather than racing it (a 502 here used to fail the job).
+        # SUPABASE_URL points at the watchman's /supabase relay: GitHub
+        # runner IPs are challenged by the public zone's bot protection, but
+        # Worker egress is not.
+        Write-Host 'Waiting for Supabase metadata endpoint...'
+        $ready = $false
+        $last = 'no response'
+        foreach ($i in 1..90) {
+          try {
+            $response = Invoke-WebRequest -Uri "$env:SUPABASE_URL/rest/v1/" -Headers @{ apikey = $env:SUPABASE_SERVICE_ROLE_KEY } -UseBasicParsing -TimeoutSec 15 -SkipHttpErrorCheck
+            $code = [int]$response.StatusCode
+            $last = "HTTP $code"
+            # 401/403/404 are real edge answers, not a dead tunnel (530) or
+            # a timeout. The Supabase runner starts its tunnel only after the
+            # database is restored, so any answer proves the stack is up.
+            if ($code -ge 200 -and $code -lt 500) {
+              $ready = $true
+              Write-Host "Supabase ready after $i checks ($last)."
+              break
+            }
+          } catch { $last = $_.Exception.Message }
+          if (($i % 6) -eq 0) { Write-Host "still waiting for Supabase ($last)" }
+          Start-Sleep -Seconds 10
+        }
+        if (-not $ready) { Write-Error "::error::Supabase never became ready (last: $last)"; exit 1 }
+
+        # The Supabase workflow applies infra/supabase/schema.sql directly on
+        # its runner before starting the tunnel. Keep this remote call as a
+        # best-effort fallback: Cloudflare managed challenges datacenter IPs,
+        # so a 403 here must not take the whole hub down.
+        $applied = $false
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+          try {
+            Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/functions/v1/migrate" -Headers $headers -ContentType 'application/json' -Body $payload -TimeoutSec 30 | Out-Null
+            Write-Host 'Metadata schema applied (idempotent).'
+            $applied = $true
+            break
+          } catch {
+            Write-Warning "Schema apply attempt $attempt failed: $($_.Exception.Message)"
+            Start-Sleep -Seconds 15
+          }
+        }
+        if (-not $applied) {
+          Write-Warning 'Remote schema apply unavailable; relying on the Supabase workflow boot-time schema step.'
+        }
+      if: matrix.role == 'hub'
+    - name: Seed Discord bot registry
+      shell: pwsh
+      continue-on-error: true
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+        SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
+      run: |
+        # Keep the Supabase registry in sync with the configured fleet so the
+        # admin console shows every bot actually used for uploads.
+        $fleet = @($env:DISCORD_BOTS | ConvertFrom-Json)
+        $rows = @($fleet | ForEach-Object {
+          @{
+            bot_id = $_.id
+            channel_id = $_.channelId
+            enabled = $true
+            health = 'unknown'
+          }
+        })
+        $body = $rows | ConvertTo-Json -Compress -Depth 5 -AsArray
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+          try {
+            Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/rest/v1/discord_bots" `
+              -Headers @{
+                apikey = $env:SUPABASE_SERVICE_ROLE_KEY
+                Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"
+                Prefer = 'return=minimal,resolution=merge-duplicates'
+              } -ContentType 'application/json' -Body $body | Out-Null
+            Write-Host "Discord bot registry seeded with $($rows.Count) bots."
+            break
+          } catch {
+            Write-Warning "Registry seed attempt $attempt failed: $($_.Exception.Message)"
+            if ($attempt -eq 3) {
+              Write-Warning 'Continuing without seeding the registry; uploads do not depend on it.'
+              break
+            }
+            Start-Sleep -Seconds (10 * $attempt)
+          }
+        }
+      if: matrix.role == 'hub'
+    - name: Install cloudflared
+      shell: pwsh
+      run: |
+        $dest = "$env:RUNNER_TEMP\cloudflared.exe"
+        Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' `
+          -OutFile $dest -UseBasicParsing -TimeoutSec 180
+        & $dest --version
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+      if: matrix.role == 'hub'
+    - name: Install ffmpeg (derivative transcoding)
+      shell: pwsh
+      run: |
+        # Derivative MP4/JPG transcoding for .mov/HEIC uploads. Best-effort:
+        # a failed install only disables derivatives, never the session.
+        try {
+          if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+            ffmpeg -version | Select-Object -First 1
+          } else {
+            # The GPL build carries libsvtav1 (the essentials build does not):
+            # that encoder is what lets a short clip get an AV1 sidecar.
+            $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+            $source = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+            $bin = $null
+            try {
+              Invoke-WebRequest -Uri $source -OutFile $zip -UseBasicParsing -TimeoutSec 600
+              Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-build" -Force
+              $bin = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-build" -Directory | Select-Object -First 1).FullName + '\bin'
+            } catch {
+              Write-Host "::notice::GPL ffmpeg build unavailable ($($_.Exception.Message)); falling back to essentials (no AV1)."
+              Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip -UseBasicParsing -TimeoutSec 600
+              Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-build-essentials" -Force
+              $bin = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-build-essentials" -Directory | Select-Object -First 1).FullName + '\bin'
+            }
+            $bin >> $env:GITHUB_PATH
+            & "$bin\ffmpeg.exe" -version | Select-Object -First 1
+            $hasAv1 = (& "$bin\ffmpeg.exe" -hide_banner -encoders 2>$null | Select-String "libsvtav1") -ne $null
+            Write-Host "ffmpeg AV1 encoder available: $hasAv1"
+          }
+        } catch {
+          Write-Host "::notice::ffmpeg install failed; derivative transcoding disabled this session."
+        }
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+      if: matrix.role == 'hub'
+    - name: Start control plane and keep alive
+      shell: pwsh
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+        CF_TUNNEL_TOKEN: '${{ secrets.HUB_CF_TUNNEL_TOKEN }}'
+        CLOUDFLARE_API_TOKEN: '${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}'
+        PUBLIC_BASE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
+        DISCORD_BOT_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
+        DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
+        HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
+        HF_MAX_OBJECT_SIZE: '${{ vars.HUB_HF_MAX_OBJECT_SIZE || ''2gb'' }}'
+        HF_PART_SIZE: '${{ vars.HUB_HF_PART_SIZE || ''32mb'' }}'
+        HF_ACCOUNT_QUOTA: '${{ vars.HUB_HF_ACCOUNT_QUOTA || ''250gb'' }}'
+        HF_BUCKET_VISIBILITY: '${{ vars.HUB_HF_BUCKET_VISIBILITY || ''public'' }}'
+        HF_PRIVATE_DELIVERY: '${{ vars.HUB_HF_PRIVATE_DELIVERY || ''proxy'' }}'
+        ADMIN_TOKEN: '${{ secrets.HUB_ADMIN_TOKEN }}'
+        ALERT_WEBHOOK_URL: '${{ secrets.HUB_ALERT_WEBHOOK_URL }}'
+        TURNSTILE_SECRET_KEY: '${{ secrets.HUB_TURNSTILE_SECRET_KEY }}'
+        MAX_FILE_SIZE: 20mb
+        CLOUDFLARE_ZONE_ID: '${{ vars.HUB_CLOUDFLARE_ZONE_ID }}'
+        CLOUDFLARE_CACHE_PURGE_TOKEN: '${{ secrets.HUB_CLOUDFLARE_FIREWALL_TOKEN }}'
+        DERIVATIVE_SESSION_BUDGET_MINUTES: '${{ vars.HUB_DERIVATIVE_SESSION_BUDGET_MINUTES || ''330'' }}'
+        DERIVATIVE_SEGMENT_SECONDS: '${{ vars.HUB_DERIVATIVE_SEGMENT_SECONDS || ''120'' }}'
+        DERIVATIVE_CONCURRENCY: '${{ vars.HUB_DERIVATIVE_CONCURRENCY || ''2'' }}'
+        UPLOAD_MAX_PER_MIN: '${{ vars.HUB_UPLOAD_MAX_PER_MIN || ''40'' }}'
+        DISCORD_REQUEST_CONCURRENCY: '${{ vars.HUB_DISCORD_REQUEST_CONCURRENCY || ''8'' }}'
+        DISCORD_MAX_CONCURRENCY: '${{ vars.HUB_DISCORD_MAX_CONCURRENCY || ''16'' }}'
+        TRUST_PROXY: '1'
+      run: |
+        $serverLog = "$env:RUNNER_TEMP\server.log"
+        $serverErr = "$env:RUNNER_TEMP\server.err"
+        Set-Content -Path $serverLog -Value ''
+        Set-Content -Path $serverErr -Value ''
+        # Three connectors on the same tunnel multiply concurrent-stream
+        # capacity. One connector saturated at ~80 simultaneous 20 MiB uploads.
+        # This tunnel serves only api.mew-pocket.de5.net, so all connectors
+        # have identical ingress and Cloudflare load-balances across them.
+        $tunnelCount = 3
+        $tunnelProcs = @()
+        $tunnelLogs = @()
+        $tunnelErrs = @()
+        $tunnelLines = @()
+        for ($i = 1; $i -le $tunnelCount; $i++) {
+          $tLog = "$env:RUNNER_TEMP\tunnel$i.log"
+          $tErr = "$env:RUNNER_TEMP\tunnel$i.err"
+          Set-Content -Path $tLog -Value ''
+          Set-Content -Path $tErr -Value ''
+          $tunnelLogs += $tLog
+          $tunnelErrs += $tErr
+          $tunnelLines += 0
+        }
+
+        # The app reads process.env directly (no dotenv loader). Set the
+        # non-secret values here; secrets arrive via the step env block.
+        $env:PORT = '3000'
+        $env:STAGING_DIR = 'D:\catbox_staging'
+        $env:DATA_DIR = '.\data'
+        $env:FILE_DELIVERY = 'proxy'
+        $env:DISCORD_BOT_ID = 'primary'
+
+        $nodeExe = (Get-Command node).Source
+        $cloudflared = "$env:RUNNER_TEMP\cloudflared.exe"
+        $serverProc = Start-Process -FilePath $nodeExe -ArgumentList 'server.js' `
+          -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
+          -RedirectStandardOutput $serverLog -RedirectStandardError $serverErr
+        for ($i = 0; $i -lt $tunnelCount; $i++) {
+          $tunnelProcs += Start-Process -FilePath $cloudflared `
+            -ArgumentList @('tunnel', '--no-autoupdate', 'run', '--token', $env:CF_TUNNEL_TOKEN) `
+            -PassThru -RedirectStandardOutput $tunnelLogs[$i] -RedirectStandardError $tunnelErrs[$i]
+        }
+        Write-Host "Started $($tunnelProcs.Count) cloudflared connectors for $env:PUBLIC_BASE_URL"
+
+        try {
+          # Readiness: the local control plane must answer 200. The public
+          # probe only proves the tunnel is wired; this zone's bot
+          # protection challenges datacenter IPs (403 + cf-mitigated), and a
+          # GitHub runner will never see the 200 a browser gets. Treat a
+          # challenge as "edge reachable" instead of failing the whole run.
+          $ready = $false
+          $deadline = (Get-Date).AddSeconds(180)
+          $lastPublic = 'no response'
+          while ((Get-Date) -lt $deadline) {
+            if ($serverProc.HasExited) {
+              Write-Error "::error::Control plane exited before becoming ready"
+              Get-Content $serverLog, $serverErr -Tail 100 -ErrorAction SilentlyContinue
+              exit 1
+            }
+            for ($i = 0; $i -lt $tunnelCount; $i++) {
+              if ($tunnelProcs[$i].HasExited) {
+                Write-Error "::error::cloudflared connector $($i + 1) exited before becoming ready"
+                Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 100 -ErrorAction SilentlyContinue
+                exit 1
+              }
+            }
+            try {
+              $local = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 5 -SkipHttpErrorCheck
+              $localCode = [int]$local.StatusCode
+              if ($localCode -eq 200) {
+                try {
+                  $public = Invoke-WebRequest -Uri "$env:PUBLIC_BASE_URL/api/config" -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
+                  $publicCode = [int]$public.StatusCode
+                  $lastPublic = "HTTP $publicCode"
+                  # 2xx/3xx = live; 403 = Cloudflare challenge on the runner.
+                  if (($publicCode -ge 200 -and $publicCode -lt 400) -or $publicCode -eq 403) {
+                    $ready = $true
+                    break
+                  }
+                } catch { $lastPublic = $_.Exception.Message }
+              }
+            } catch { } # Not ready yet.
+            Start-Sleep -Seconds 5
+          }
+          if (-not $ready) {
+            Write-Error "::error::Control plane did not become publicly ready in 180s (local=$localCode, public=$lastPublic)"
+            Get-Content $serverLog, $serverErr -Tail 100 -ErrorAction SilentlyContinue
+            for ($i = 0; $i -lt $tunnelCount; $i++) {
+              Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 100 -ErrorAction SilentlyContinue
+            }
+            exit 1
+          }
+
+          Write-Host '======================================='
+          Write-Host '        CATBOX CONTROL PLANE READY'
+          Write-Host '======================================='
+          Write-Host "  Session   : #$env:GITHUB_RUN_NUMBER"
+          if ($env:TS_IP) { Write-Host "  RDP       : $env:TS_IP (mstsc)" }
+          Write-Host "  Staging   : D:\catbox_staging"
+          Write-Host "  Upload API: $env:PUBLIC_BASE_URL/user/api.php"
+          Write-Host "  Metrics   : $env:PUBLIC_BASE_URL/api/metrics"
+          Write-Host "  Ops       : $env:PUBLIC_BASE_URL/ops"
+          Write-Host '======================================='
+
+          # Keep alive: stream logs, watch both processes, hold the session
+          # open. 330 min, not the 360 min job cap: a run killed by the cap
+          # never reaches SESSION_COMPLETE and would count as a failed link.
+          $end = (Get-Date).AddMinutes(330)
+          $serverLines = 0
+          $probeFailures = 0
+          while ((Get-Date) -lt $end) {
+            if ($serverProc.HasExited) {
+              Write-Error "::error::Control plane exited unexpectedly (exit code $($serverProc.ExitCode))"
+              Get-Content $serverLog, $serverErr -Tail 200 -ErrorAction SilentlyContinue
+              exit 1
+            }
+            for ($i = 0; $i -lt $tunnelCount; $i++) {
+              if ($tunnelProcs[$i].HasExited) {
+                Write-Error "::error::cloudflared connector $($i + 1) exited unexpectedly (exit code $($tunnelProcs[$i].ExitCode))"
+                Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 200 -ErrorAction SilentlyContinue
+                exit 1
+              }
+            }
+
+            $all = @(Get-Content $serverLog -ErrorAction SilentlyContinue)
+            # The file can be truncated/rotated; a stale counter would then
+            # silently stop streaming until it grew past the old length.
+            if ($all.Count -lt $serverLines) { $serverLines = 0 }
+            if ($all.Count -gt $serverLines) {
+              $all[$serverLines..($all.Count - 1)] | ForEach-Object { Write-Host $_ }
+              $serverLines = $all.Count
+            }
+            for ($i = 0; $i -lt $tunnelCount; $i++) {
+              $all = @(Get-Content $tunnelLogs[$i] -ErrorAction SilentlyContinue)
+              if ($all.Count -lt $tunnelLines[$i]) { $tunnelLines[$i] = 0 }
+              if ($all.Count -gt $tunnelLines[$i]) {
+                $all[$tunnelLines[$i]..($all.Count - 1)] | ForEach-Object { Write-Host "[tunnel $($i + 1)] $_" }
+                $tunnelLines[$i] = $all.Count
+              }
+            }
+
+            $code = 0
+            try {
+              $probe = Invoke-WebRequest -Uri "$env:PUBLIC_BASE_URL/api/config" -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
+              $code = [int]$probe.StatusCode
+            } catch { } # Record HTTP 0 for this heartbeat.
+            # 403 is the zone's bot challenge for this datacenter IP, not an
+            # outage. Only 0 (no answer) and 5xx/530 mean the tunnel is gone.
+            if ($code -eq 0 -or $code -ge 500) { $probeFailures++ } else { $probeFailures = 0 }
+            if ($probeFailures -ge 8) {
+              Write-Warning "Public probe failed $probeFailures consecutive times (HTTP $code); checking the local control plane"
+              $localOk = $false
+              try {
+                $localProbe = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 5 -SkipHttpErrorCheck
+                $localOk = [int]$localProbe.StatusCode -eq 200
+              } catch { }
+              if ($localOk) {
+                Write-Host 'Local control plane is healthy but the tunnel is not; restarting cloudflared connectors.'
+                foreach ($proc in $tunnelProcs) {
+                  Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                  [void]$proc.WaitForExit(5000)
+                }
+                Start-Sleep -Seconds 3
+                $tunnelProcs = @()
+                for ($i = 0; $i -lt $tunnelCount; $i++) {
+                  # Redirecting the new process truncates these files.
+                  $tunnelLines[$i] = 0
+                  $tunnelProcs += Start-Process -FilePath $cloudflared `
+                    -ArgumentList @('tunnel', '--no-autoupdate', 'run', '--token', $env:CF_TUNNEL_TOKEN) `
+                    -PassThru -RedirectStandardOutput $tunnelLogs[$i] -RedirectStandardError $tunnelErrs[$i]
+                }
+                Write-Host "Restarted $($tunnelProcs.Count) cloudflared connectors."
+              } else {
+                Write-Warning 'Local control plane is not answering; not restarting connectors.'
+              }
+              $probeFailures = 0
+              Start-Sleep -Seconds 10
+            }
+            Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Catbox alive (PID $($serverProc.Id)) - HTTP $code"
+            Start-Sleep -Seconds 30
+          }
+
+          'SESSION_COMPLETE=true' | Out-File -FilePath $env:GITHUB_ENV -Append
+        } finally {
+          foreach ($proc in $tunnelProcs) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+          Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
+        }
+      if: matrix.role == 'hub'
+    - name: Upload logs on failure
+      if: matrix.role == 'hub'
+      uses: 'actions/upload-artifact@v4'
+      with:
+        name: 'catbox-logs-${{ github.run_id }}'
+        path: |
+          ${{ runner.temp }}/server.log
+          ${{ runner.temp }}/server.err
+          ${{ runner.temp }}/tunnel*.log
+          ${{ runner.temp }}/tunnel*.err
+        retention-days: 3
+        if-no-files-found: ignore
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+    - name: Checkout
+      uses: 'actions/checkout@v4'
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+      if: matrix.role == 'spoke'
+    - name: Setup Node
+      uses: 'actions/setup-node@v4'
+      with:
+        node-version: 24
+        cache: npm
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+      if: matrix.role == 'spoke'
+    - name: Install dependencies
+      run: npm ci
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+      if: matrix.role == 'spoke'
+    - name: 'Prepare local D: staging'
+      shell: pwsh
+      run: |
+        # Transient bytes only, deleted once Discord confirms the attachment.
+        New-Item -ItemType Directory -Force -Path 'D:\catbox_staging' | Out-Null
+        Write-Host "Spoke staging ready: D:\catbox_staging"
+        Write-Host ("(DISK) C: free=" + [math]::Round((Get-PSDrive C).Free/1GB,1) + "GB  D: free=" + [math]::Round((Get-PSDrive D).Free/1GB,1) + "GB")
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+      if: matrix.role == 'spoke'
+    - name: Enable Tailscale RDP access
+      if: matrix.role == 'spoke'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Continue'
+        # GitHub-hosted runners inject proxy variables that hijack
+        # tailscaled's control-plane TLS handshake ("Tailscale is starting").
+        foreach ($v in 'ALL_PROXY','all_proxy','HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy') {
+          Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+        }
+
+        try {
+          $msi = "$env:RUNNER_TEMP\tailscale-setup.msi"
+          if (-not (Test-Path $msi)) {
+            Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' `
+              -OutFile $msi -UseBasicParsing -TimeoutSec 120
+          }
+          $rc = (Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/quiet', '/norestart') -Wait -PassThru).ExitCode
+          if ($rc -ne 0) { throw "Tailscale MSI install exited $rc" }
+
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          if (-not (Test-Path $ts)) { throw "tailscale.exe not found after install" }
+
+          Set-Service -Name TermService -StartupType Automatic -ErrorAction SilentlyContinue
+          Start-Service -Name TermService -ErrorAction SilentlyContinue
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0 -ErrorAction SilentlyContinue
+          New-NetFirewallRule -DisplayName 'Catbox operator RDP' -Direction Inbound -Protocol TCP -LocalPort 3389 -Action Allow -ErrorAction SilentlyContinue | Out-Null
+
+          $rdpUser = 'catbox-rdp'
+          $password = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 20 | ForEach-Object { [char]$_ })
+          & net user $rdpUser $password /add /y 2>&1 | Out-Null
+          & net localgroup administrators $rdpUser /add /y 2>&1 | Out-Null
+
+          $hostname = "catbox-spoke-bot-1-$env:GITHUB_RUN_ID"
+          $upArgs = @('up', "--authkey=$env:TAILSCALE_AUTH_KEY", "--hostname=$hostname", '--accept-dns=false', '--timeout=120s', '--reset')
+          & $ts @upArgs 2>&1 | ForEach-Object { Write-Host "tailscale: $_" }
+
+          $ip = ''
+          for ($i = 0; $i -lt 18; $i++) {
+            $ip = (& $ts ip -4 2>$null | Out-String).Trim()
+            if ($ip -match '^\d+\.\d+\.\d+\.\d+$') { break }
+            Start-Sleep -Seconds 5
+          }
+
+          if ($ip -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+            # Some runners cannot bring up the WinTun adapter. Retry with the
+            # userspace daemon, as the reference fleet does.
+            Write-Warning 'Tailscale WinTun did not come up; retrying with userspace networking.'
+            Stop-Service -Name Tailscale -Force -ErrorAction SilentlyContinue
+            Get-Process tailscaled -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 3
+            $stateDir = "$env:TEMP\CatboxTailscaleUserspace"
+            New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+            $stateFile = Join-Path $stateDir 'server-state.conf'
+            $tsd = "$env:ProgramFiles\Tailscale\tailscaled.exe"
+            Start-Process -FilePath $tsd -ArgumentList @("--state=`"$stateFile`"", '--tun=userspace-networking') -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+            Start-Sleep -Seconds 20
+            & $ts @upArgs 2>&1 | ForEach-Object { Write-Host "tailscale(userspace): $_" }
+            for ($i = 0; $i -lt 24; $i++) {
+              $ip = (& $ts ip -4 2>$null | Out-String).Trim()
+              if ($ip -match '^\d+\.\d+\.\d+\.\d+$') { break }
+              Start-Sleep -Seconds 5
+            }
+          }
+
+          if ($ip -match '^\d+\.\d+\.\d+\.\d+$') {
+            "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append
+            Write-Host "======================================="
+            Write-Host "  CATBOX SPOKE bot-1 RDP (this session only)"
+            Write-Host "  mstsc /v:$ip"
+            Write-Host "  user: $rdpUser"
+            Write-Host "  pass: $password"
+            Write-Host "======================================="
+          } else {
+            # RDP is an operator convenience, not a dependency of the bot.
+            Write-Warning 'Tailscale did not obtain an IPv4 address - RDP disabled, spoke will still start.'
+          }
+        } catch {
+          Write-Warning "Tailscale/RDP setup failed: $($_.Exception.Message) - spoke will still start."
+        }
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+    - name: Tailscale RDP not configured
+      if: matrix.role == 'spoke'
+      shell: pwsh
+      run: Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+    - name: Write runtime configuration
+      shell: pwsh
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        CONTROL_PLANE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        DISCORD_BOT_TOKEN: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        DISCORD_CHANNEL_ID: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        SUPABASE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        NODE_UPLOAD_SECRET: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+      run: |
+        # This spoke owns exactly one bot. PUBLIC_BASE_URL is the HUB origin so
+        # generated file links point at the public API, not this tunnel.
+        # Node ids are bot-N (hub registry), but the Discord id must match the
+        # hub's bot ids so the hub can resolve files uploaded by this spoke.
+        $bots = @(@{ id = 'primary'; token = $env:DISCORD_BOT_TOKEN; channelId = $env:DISCORD_CHANNEL_ID })
+        $botsJson = ConvertTo-Json -InputObject $bots -Compress -Depth 5
+
+        @"
+        PORT=3000
+        PUBLIC_BASE_URL=$env:PUBLIC_BASE_URL
+        CONTROL_PLANE_URL=$env:CONTROL_PLANE_URL
+        NODE_MODE=node
+        NODE_ID=bot-1
+        TRUST_PROXY=1
+        DATA_DIR=./data
+        STAGING_DIR=D:\catbox_staging
+        MAX_FILE_SIZE=20mb
+        FILE_DELIVERY=proxy
+        DISCORD_BOT_ID=primary
+        DISCORD_BOTS=$botsJson
+        DISCORD_CHANNEL_ID=$env:DISCORD_CHANNEL_ID
+        SUPABASE_URL=$env:SUPABASE_URL
+        SUPABASE_SERVICE_ROLE_KEY=$env:SUPABASE_SERVICE_ROLE_KEY
+        NODE_UPLOAD_SECRET=$env:NODE_UPLOAD_SECRET
+        "@ | Set-Content -Path .env -Encoding utf8
+
+        "DISCORD_BOTS=$botsJson" | Out-File -FilePath $env:GITHUB_ENV -Append
+        Write-Host 'Runtime configuration written for one Discord bot (token masked in logs).'
+      if: matrix.role == 'spoke'
+    - name: Require durable metadata config
+      shell: pwsh
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        CONTROL_PLANE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        DISCORD_BOT_TOKEN: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        DISCORD_CHANNEL_ID: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        SUPABASE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        NODE_UPLOAD_SECRET: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+      run: |
+        $missing = @()
+        foreach ($name in 'PUBLIC_BASE_URL','CONTROL_PLANE_URL','DISCORD_BOT_TOKEN','DISCORD_CHANNEL_ID','SUPABASE_URL','SUPABASE_SERVICE_ROLE_KEY','NODE_UPLOAD_SECRET') {
+          if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+            Write-Error "::error::$name is empty - refusing to start on an ephemeral runner"
+            $missing += $name
+          }
+        }
+        if ($missing.Count -gt 0) { exit 1 }
+        Write-Host 'Durable metadata configuration present.'
+      if: matrix.role == 'spoke'
+    - name: Install cloudflared
+      shell: pwsh
+      run: |
+        $dest = "$env:RUNNER_TEMP\cloudflared.exe"
+        Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' `
+          -OutFile $dest -UseBasicParsing -TimeoutSec 180
+        & $dest --version
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+      if: matrix.role == 'spoke'
+    - name: Start spoke and keep alive
+      shell: pwsh
+      env:
+        GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        CONTROL_PLANE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        DISCORD_BOT_TOKEN: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        DISCORD_CHANNEL_ID: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        SUPABASE_URL: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        NODE_UPLOAD_SECRET: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
+        UPLOAD_MAX_PER_MIN: '${{ vars[format(''SNone_1'', matrix.idx)] || ''40'' }}'
+        DISCORD_REQUEST_CONCURRENCY: '${{ vars[format(''SNone_1'', matrix.idx)] || ''8'' }}'
+        DISCORD_MAX_CONCURRENCY: '${{ vars[format(''SNone_1'', matrix.idx)] || ''16'' }}'
+      run: |
+        # The app reads process.env directly (no dotenv loader). Set the
+        # non-secret values here; secrets arrive via this step's env block.
+        $env:PORT = '3000'
+        $env:NODE_MODE = 'node'
+        $env:NODE_ID = 'bot-1'
+        $env:STAGING_DIR = 'D:\catbox_staging'
+        $env:DATA_DIR = '.\data'
+        $env:FILE_DELIVERY = 'proxy'
+        $env:DISCORD_BOT_ID = 'primary'
+        $env:MAX_FILE_SIZE = '20mb'
+        $env:TRUST_PROXY = '1'
+
+        $tunnelLog = "$env:RUNNER_TEMP\tunnel.log"
+        $tunnelErr = "$env:RUNNER_TEMP\tunnel.err"
+        $serverLog = "$env:RUNNER_TEMP\server.log"
+        $serverErr = "$env:RUNNER_TEMP\server.err"
+        Set-Content -Path $tunnelLog -Value ''
+        Set-Content -Path $tunnelErr -Value ''
+        Set-Content -Path $serverLog -Value ''
+        Set-Content -Path $serverErr -Value ''
+
+        # Child processes hold these files open for writing. Get-Content uses
+        # a read-only share and silently returns nothing on a locked file,
+        # which is why earlier failed runs printed no diagnostics at all.
+        # Open with FileShare.ReadWrite instead.
+        function Get-LogTail([string]$path, [int]$tail = 100) {
+          if (-not (Test-Path -LiteralPath $path)) { return @() }
+          try {
+            $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try {
+              $sr = New-Object System.IO.StreamReader($fs)
+              $text = $sr.ReadToEnd()
+              $sr.Dispose()
+            } finally { $fs.Dispose() }
+            if (-not $text) { return @() }
+            $lines = @($text -split "`r?`n")
+            if ($lines.Count -gt 0 -and $lines[-1] -eq '') { $lines = @($lines | Select-Object -SkipLast 1) }
+            if ($lines.Count -gt $tail) { $lines = @($lines | Select-Object -Last $tail) }
+            return $lines
+          } catch { return @() }
+        }
+        function Show-Logs([string[]]$paths, [int]$tail = 100) {
+          foreach ($p in $paths) {
+            foreach ($line in (Get-LogTail -path $p -tail $tail)) { Write-Host $line }
+          }
+        }
+        # New bytes written to a log since $offset, so the 330-minute keep-alive
+        # loop streams output incrementally instead of re-reading the file.
+        function Read-LogChunk([string]$path, [long]$offset) {
+          if (-not (Test-Path -LiteralPath $path)) { return @{ Text = ''; Offset = $offset } }
+          try {
+            $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try {
+              $len = $fs.Length
+              if ($len -le $offset) { return @{ Text = ''; Offset = $offset } }
+              [void]$fs.Seek($offset, [System.IO.SeekOrigin]::Begin)
+              $buf = New-Object byte[] ($len - $offset)
+              $read = 0
+              while ($read -lt $buf.Length) {
+                $n = $fs.Read($buf, $read, $buf.Length - $read)
+                if ($n -le 0) { break }
+                $read += $n
+              }
+              $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
+              return @{ Text = $text; Offset = ($offset + $read) }
+            } finally { $fs.Dispose() }
+          } catch { return @{ Text = ''; Offset = $offset } }
+        }
+
+        $cloudflared = "$env:RUNNER_TEMP\cloudflared.exe"
+
+        # A quick tunnel needs no named-tunnel token; its URL is random and
+        # valid only for this session, so the hub learns it via heartbeat.
+        # trycloudflare provisioning fails transiently and is rate-limited
+        # (HTTP 429 after a burst of starts): firing three attempts into the
+        # same 429 window killed the session, so back off exponentially with
+        # jitter over several minutes instead.
+        $url = ''
+        $tunnelProc = $null
+        $tunnelAttempts = 8
+        $tunnelDeadline = (Get-Date).AddMinutes(12)
+        $retryDelay = 15
+        for ($attempt = 1; $attempt -le $tunnelAttempts -and -not $url; $attempt++) {
+          if ((Get-Date) -ge $tunnelDeadline) { break }
+          if ($attempt -gt 1) {
+            $wait = $retryDelay + (Get-Random -Minimum 0 -Maximum 8)
+            Write-Host "Quick tunnel attempt $attempt of $tunnelAttempts in ${wait}s..."
+            Start-Sleep -Seconds $wait
+            $retryDelay = [Math]::Min($retryDelay * 2, 120)
+          }
+          $tunnelProc = Start-Process -FilePath $cloudflared `
+            -ArgumentList @('tunnel', '--no-autoupdate', '--url', 'http://localhost:3000') `
+            -PassThru -RedirectStandardOutput $tunnelLog -RedirectStandardError $tunnelErr
+
+          foreach ($i in 1..60) {
+            if ($tunnelProc.HasExited) {
+              Write-Warning "cloudflared exited before publishing a URL (attempt $attempt of $tunnelAttempts)"
+              Show-Logs @($tunnelLog, $tunnelErr) 40
+              break
+            }
+            $text = ((Get-LogTail -path $tunnelLog -tail 200) + (Get-LogTail -path $tunnelErr -tail 200)) -join "`n"
+            $match = [regex]::Match($text, 'https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com')
+            if ($match.Success) { $url = $match.Value; break }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $url) {
+            if ($attempt -lt $tunnelAttempts) {
+              Stop-Process -Id $tunnelProc.Id -Force -ErrorAction SilentlyContinue
+              [void]$tunnelProc.WaitForExit(5000)
+            }
+            Set-Content -Path $tunnelLog -Value ''
+            Set-Content -Path $tunnelErr -Value ''
+          }
+        }
+        if (-not $url) {
+          Write-Host "::error::No quick tunnel URL appeared after $tunnelAttempts attempts over 12 minutes"
+          Show-Logs @($tunnelLog, $tunnelErr) 100
+          exit 1
+        }
+        $env:NODE_PUBLIC_URL = $url
+
+        $nodeExe = (Get-Command node).Source
+        $serverProc = Start-Process -FilePath $nodeExe -ArgumentList 'server.js' `
+          -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
+          -RedirectStandardOutput $serverLog -RedirectStandardError $serverErr
+
+        try {
+          # Readiness: local app AND registration in the hub's node registry.
+          # The hub keeps that registry in Supabase, whose host session rolls
+          # over roughly every 6 hours and takes a few minutes to boot. The
+          # old 180s gate killed healthy spokes during that window (their
+          # heartbeats simply had nowhere to land), so wait up to 15 minutes,
+          # report progress, and dump logs on failure.
+          $ready = $false
+          $deadline = (Get-Date).AddMinutes(15)
+          $lastReport = [DateTime]::MinValue
+          while ((Get-Date) -lt $deadline) {
+            if ($serverProc.HasExited) {
+              Write-Host "::error::Spoke exited before becoming ready (exit code $($serverProc.ExitCode))"
+              Show-Logs @($serverLog, $serverErr) 150
+              exit 1
+            }
+            if ($tunnelProc.HasExited) {
+              Write-Host "::error::cloudflared exited before becoming ready (exit code $($tunnelProc.ExitCode))"
+              Show-Logs @($tunnelLog, $tunnelErr) 150
+              exit 1
+            }
+            $localCode = 0
+            $hubNote = 'local app not answering yet'
+            try {
+              $local = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 5 -SkipHttpErrorCheck
+              $localCode = [int]$local.StatusCode
+            } catch { $localCode = 0 }
+            if ($localCode -eq 200) {
+              try {
+                $nodes = Invoke-RestMethod -Uri "$env:CONTROL_PLANE_URL/api/nodes" -TimeoutSec 10
+                $list = if ($nodes -and $nodes.nodes) { $nodes.nodes } else { @($nodes) }
+                $registry = 'ok'
+                if ($nodes -and ($nodes.PSObject.Properties.Name -contains 'registry')) { $registry = [string]$nodes.registry }
+                $found = @($list | Where-Object { $_.id -eq 'bot-1' -and $_.status -eq 'up' })
+                if ($found.Count -gt 0) { $ready = $true; break }
+                $mine = @($list | Where-Object { $_.id -eq 'bot-1' })[0]
+                $mineStatus = if ($mine) { [string]$mine.status } else { 'absent' }
+                $hubNote = "registry=$registry node=$mineStatus"
+              } catch {
+                $hubNote = "hub query failed: $($_.Exception.Message)"
+              }
+            }
+            if (((Get-Date) - $lastReport).TotalSeconds -ge 30) {
+              Write-Host "[$(Get-Date -Format 'HH:mm:ss')] waiting for hub registration: local=HTTP $localCode, $hubNote"
+              $lastReport = Get-Date
+            }
+            Start-Sleep -Seconds 5
+          }
+          if (-not $ready) {
+            Write-Host '::error::Spoke did not register with the hub within 15 minutes'
+            Show-Logs @($serverLog, $serverErr) 150
+            Show-Logs @($tunnelLog, $tunnelErr) 150
+            exit 1
+          }
+
+          Write-Host '======================================='
+          Write-Host "       CATBOX SPOKE bot-1 READY"
+          Write-Host '======================================='
+          Write-Host "  Session : #$env:GITHUB_RUN_NUMBER"
+          Write-Host "  Tunnel  : $url"
+          Write-Host '======================================='
+
+          # Hold the session open. 330 min, below the 360 min job cap so a
+          # healthy run always reaches SESSION_COMPLETE.
+          $end = (Get-Date).AddMinutes(330)
+          $serverPos = 0
+          $tunnelPos = 0
+          while ((Get-Date) -lt $end) {
+            if ($serverProc.HasExited) {
+              Write-Host "::error::Spoke exited unexpectedly (exit code $($serverProc.ExitCode))"
+              Show-Logs @($serverLog, $serverErr) 200
+              exit 1
+            }
+            if ($tunnelProc.HasExited) {
+              Write-Host "::error::cloudflared exited unexpectedly (exit code $($tunnelProc.ExitCode))"
+              Show-Logs @($tunnelLog, $tunnelErr) 200
+              exit 1
+            }
+            $chunk = Read-LogChunk $serverLog $serverPos
+            $serverPos = $chunk.Offset
+            if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host $_ } }
+            $chunk = Read-LogChunk $tunnelLog $tunnelPos
+            $tunnelPos = $chunk.Offset
+            if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host $_ } }
+            $code = 0
+            try {
+              $probe = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
+              $code = [int]$probe.StatusCode
+            } catch { }
+            Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Spoke bot-1 alive (PID $($serverProc.Id)) - HTTP $code"
+            Start-Sleep -Seconds 30
+          }
+          'SESSION_COMPLETE=true' | Out-File -FilePath $env:GITHUB_ENV -Append
+        } finally {
+          Stop-Process -Id $tunnelProc.Id -Force -ErrorAction SilentlyContinue
+          Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
+        }
+      if: matrix.role == 'spoke'

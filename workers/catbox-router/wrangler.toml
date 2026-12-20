@@ -1,0 +1,13 @@
+name = "catbox-router"
+main = "index.js"
+compatibility_date = "2026-11-18"
+
+[vars]
+# Control plane that serves GET /api/nodes (the Express hub).
+CONTROL_PLANE_URL = "https://api.mew-pocket.de5.net"
+FRONTEND_ORIGIN = "https://mew-pocket.pages.dev"
+
+# Durable per-user/per-IP quota counters (free-plan KV).
+[[kv_namespaces]]
+binding = "QUOTA_KV"
+id = "677d074c5de440b0b75e893abcb34d84"

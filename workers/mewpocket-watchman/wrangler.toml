@@ -1,0 +1,47 @@
+# MewPocket Watchman — keep the stack alive without a human.
+
+name = "mewpocket-watchman"
+main = "index.js"
+compatibility_date = "2026-12-01"
+
+# Probe + recover every minute. Free plan allows 5 cron triggers per account;
+# this uses one. A tick costs ~8 subrequests and near-zero CPU (all waits are
+# network I/O).
+[triggers]
+crons = ["* * * * *"]
+
+# State (down-since, last dispatch, backoffs, locks). Free KV allows only
+# 1,000 writes/day, so the worker writes ONLY on transitions and dispatches.
+[[kv_namespaces]]
+binding = "STATE"
+id = "811ec97ab5df4e4fa65323cc5dc925d1"
+
+[vars]
+API_URL = "https://api.mew-pocket.de5.net/api/config"
+SUPABASE_HEALTH_URL = "https://supabase.mew-pocket.de5.net/auth/v1/health"
+REPO_HUB = "apunlegendhai010-cell/catbox-bot"
+WORKFLOW_HUB = "catbox-bot.yml"
+REPO_SUPABASE = "apunlegendhai010-cell/Supabase-Actions"
+WORKFLOW_SUPABASE = "supabase-host.yml"
+REPO_ARCHIVE = "apunlegendhai010-cell/catbox-bot"
+WORKFLOW_ARCHIVE = "catbox-archive.yml"
+REF = "master"
+# Per-service minimum delay between dispatch attempts (flap protection).
+MIN_DISPATCH_INTERVAL_MS = "600000"
+# Back off after GitHub 401/403 (bad PAT / rate limit) for one hour.
+GH_BACKOFF_MS = "3600000"
+# Revive spokes when fewer than this many nodes heartbeat as up.
+SPOKE_MIN_HEALTHY = "4"
+# The spoke fleet is a single matrix workflow (one job per node) in the hub repo.
+SPOKE_NODES = "bot-1,bot-2,bot-3,bot-4"
+REPO_SPOKES = "apunlegendhai010-cell/catbox-bot"
+WORKFLOW_SPOKES = "catbox-spokes.yml"
+# Origin for the /supabase/<token>/... relay. GitHub runner IPs are challenged
+# by the public zone's bot protection; Worker egress is not.
+SUPABASE_ORIGIN = "https://supabase.mew-pocket.de5.net"
+
+# Secrets (set with `wrangler secret put`, never commit values):
+#   GH_TOKEN         - GitHub PAT with repo actions:write (workflow dispatch)
+#   WATCHMAN_TOKEN   - random token guarding /__watchman/trigger and /status
+#   SUPABASE_PROXY_TOKEN - random token embedded in the hub's SUPABASE_URL
+#   ALERT_WEBHOOK_URL - optional Discord-style webhook for up/down alerts

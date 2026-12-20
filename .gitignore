@@ -1,0 +1,33 @@
+# Credentials and runtime state — never commit
+.env
+remote.env
+*.log
+
+# Dependencies are installed by npm ci in CI
+node_modules/
+
+# Transient staging / local metadata DB
+data/
+
+# Local agent state
+.opencode/
+
+# Local Cloudflare (wrangler) cache
+.wrangler/
+
+# Telegram archive: never commit the session, login state or the scratch browser profile
+.tg-session
+.tg-login.json
+.tg-code
+.tg-password
+.chrome-tg/
+.tg-qr.png
+.tg-qr-url.txt
+.tg-login.log
+.tg-canary-channel.json
+client.session
+.tg-qr.png
+.tg-qr-url.txt
+
+# local runtime state (credentials, telegram session) - never commit
+local-state/

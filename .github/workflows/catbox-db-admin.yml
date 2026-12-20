@@ -1,0 +1,56 @@
+name: Catbox DB admin (one-off account tasks)
+
+# Dispatch-only utilities for account tasks that need the metadata credentials,
+# so they run on the runner like everything else instead of a developer machine.
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: 'Which task to run'
+        required: true
+        default: 'set-password'
+        type: choice
+        options:
+          - set-password
+      username:
+        description: 'Account name'
+        required: true
+        default: ''
+      password:
+        description: 'New password (set-password only)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catbox-db-admin
+  cancel-in-progress: false
+
+jobs:
+  task:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        shell: pwsh
+        run: npm install --omit=dev --no-audit --no-fund
+
+      - name: Set the account password
+        shell: pwsh
+        if: inputs.task == 'set-password'
+        env:
+          SUPABASE_URL: ${{ secrets.HUB_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_TRANSPORT: curl
+        run: node scripts/admin-set-password.js --username "${{ inputs.username }}" --password "${{ inputs.password }}"

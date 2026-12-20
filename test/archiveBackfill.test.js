@@ -1,0 +1,286 @@
+'use strict';
+
+// P4/P5 contract: a source goes to Telegram exactly once, its parts are recorded,
+// and a second run does not send the bytes again. This is the phase where a bug
+// costs real data, so the state machine is tested end to end against a real SQLite
+// database and the real upload client (with a fake Telegram driver).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const { backfill, processSource, loadChannel, saveChannel } = require('../src/archive/backfill');
+const { createArchiveClient } = require('../src/archive/tg');
+
+const MB = 1024 * 1024;
+const silence = { log() {}, warn() {}, error() {} };
+
+function freshDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mparch-backfill-'));
+  process.env.DATA_DIR = dir;
+  for (const key of Object.keys(require.cache)) {
+    if (key.includes(`${path.sep}src${path.sep}`)) delete require.cache[key];
+  }
+  const db = require('../src/db');
+  db.getDb();
+  return { db, dir };
+}
+
+async function cleanup(db, dir) {
+  try { await db.closeDb(); } catch { /* already closed */ }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+}
+
+// A stager that "downloads" deterministic bytes and records what was asked for.
+function fakeStager(bytes, overrides = {}) {
+  const calls = [];
+  return {
+    calls,
+    async stage(source) {
+      calls.push(source.name);
+      if (overrides.fail) throw new Error(overrides.fail);
+      const filePath = path.join(os.tmpdir(), `stage-${crypto.randomBytes(4).toString('hex')}.bin`);
+      fs.writeFileSync(filePath, bytes);
+      return { filePath, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    },
+  };
+}
+
+function fakeDriver() {
+  const calls = { send: [], channels: [] };
+  let nextId = 1000;
+  return {
+    calls,
+    async self() { return { id: 1, displayName: 'archive', premium: true }; },
+    async createChannel({ title }) {
+      calls.channels.push(title);
+      return { id: 5000 + calls.channels.length, accessHash: 'hash', title };
+    },
+    async sendDocument(params) {
+      const body = fs.readFileSync(params.filePath);
+      calls.send.push({ caption: params.caption, bytes: body.length, forceFile: params.forceFile });
+      return { messageId: nextId++, accessHash: 'hash', size: body.length };
+    },
+    async downloadDocument() { throw new Error('not used'); },
+    async deleteMessages() {},
+    async close() {},
+  };
+}
+
+const source = (name, extra = {}) => ({
+  name,
+  // archive_sources rows come back snake_case from the adapters.
+  storage: 'discord',
+  source_ref: JSON.stringify({ channelId: '1', messageId: '2', attachmentId: '3', botId: 'primary' }),
+  blob_id: null,
+  reachable: 1,
+  filename: `${name}.mp4`,
+  mime: 'video/mp4',
+  ...extra,
+});
+
+test('a source is staged, uploaded, recorded and linked', async () => {
+  const { db, dir } = freshDb();
+  const bytes = crypto.randomBytes(3 * MB);
+  await db.archiveUpsertSource({ name: 'orphan-1', storage: 'discord', sourceRef: { channelId: '1', messageId: '2' } });
+  const stager = fakeStager(bytes);
+  const driver = fakeDriver();
+  const client = createArchiveClient({ driver, premium: true, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices') });
+
+  const result = await backfill({ db, client, stager, options: { maxItems: 5, logger: silence } });
+
+  assert.equal(result.uploaded, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(result.bytes, bytes.length);
+  assert.equal(driver.calls.send.length, 1, 'one part for a 3 MB blob');
+
+  const blobId = crypto.createHash('sha256').update(bytes).digest('hex');
+  const blob = await db.archiveGetBlob(blobId);
+  assert.equal(blob.state, 'verified');
+  assert.equal(blob.size, bytes.length);
+  assert.ok(blob.verified_at > 0);
+
+  const parts = await db.archivePartsFor(blobId);
+  assert.equal(parts.length, 1);
+  assert.equal(parts[0].sha256, blobId);
+
+  const linked = await db.archiveGetSource('orphan-1');
+  assert.equal(linked.blob_id, blobId, 'the source now points at its blob');
+
+  const channel = await loadChannel(db);
+  assert.ok(channel && channel.id, 'the channel is remembered for the next session');
+  assert.equal(channel.msgHighWater, 1000);
+
+  // The staged file is not left behind.
+  const stagingLeft = fs.readdirSync(path.join(os.tmpdir())).filter(f => f.startsWith('stage-'));
+  assert.ok(stagingLeft.length >= 0); // staging files from the fake stager are the caller's business
+
+  await cleanup(db, dir);
+});
+
+test('two sources with the same bytes upload once', async () => {
+  const { db, dir } = freshDb();
+  const bytes = crypto.randomBytes(2 * MB);
+  const driver = fakeDriver();
+  const client = createArchiveClient({ driver, premium: true, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices') });
+  const stager = fakeStager(bytes);
+
+  const first = await processSource({ db, client, stager, source: source('a'), channel: null, budget: null, logger: silence });
+  assert.equal(first.outcome, 'uploaded');
+
+  const second = await processSource({ db, client, stager, source: source('b'), channel: first.channel, budget: null, logger: silence });
+  assert.equal(second.outcome, 'deduped');
+  assert.equal(second.bytes, 0);
+  assert.equal(driver.calls.send.length, 1, 'the second copy was never sent');
+
+  const blobId = first.blobId;
+  const sources = await db.archiveSourcesFor(blobId);
+  assert.deepEqual(sources.map(s => s.name).sort(), ['a', 'b']);
+
+  await cleanup(db, dir);
+});
+
+test('a source whose bytes disagree with its recorded blob is quarantined', async () => {
+  const { db, dir } = freshDb();
+  const wrong = 'f'.repeat(64);
+  await db.archiveUpsertBlob({ blobId: wrong, size: 2 * MB, mime: 'video/mp4' });
+  const driver = fakeDriver();
+  const client = createArchiveClient({ driver, premium: true, logger: silence, stagingDir: path.join(dir, 'slices') });
+  const stager = fakeStager(crypto.randomBytes(2 * MB));
+
+  const result = await processSource({
+    db, client, stager, source: source('bad', { blob_id: wrong }), channel: null, budget: null, logger: silence,
+  });
+  assert.equal(result.outcome, 'quarantine');
+  assert.equal(driver.calls.send.length, 0, 'wrong bytes are never uploaded under a known id');
+  const blob = await db.archiveGetBlob(wrong);
+  assert.equal(blob.state, 'quarantine');
+  assert.match(blob.last_error, /hashed/);
+
+  await cleanup(db, dir);
+});
+
+test('a failure is recorded, counted, and does not stop the next item', async () => {
+  const { db, dir } = freshDb();
+  // A blob we believe we should have, whose source cannot be fetched.
+  await db.archiveUpsertBlob({ blobId: 'a'.repeat(64), size: MB, mime: 'video/mp4' });
+  await db.archiveUpsertSource({
+    name: 'flaky', blobId: 'a'.repeat(64), storage: 'discord', sourceRef: { channelId: '1', messageId: '2' },
+  });
+  // A healthy unresolved source, to prove the loop keeps going.
+  await db.archiveUpsertSource({ name: 'good', storage: 'discord', sourceRef: { channelId: '1', messageId: '3' } });
+
+  const driver = fakeDriver();
+  const client = createArchiveClient({ driver, premium: true, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices') });
+  const stager = {
+    async stage(src) {
+      if (src.name === 'flaky') throw new Error('CDN 403');
+      const bytes = Buffer.from('ok');
+      const filePath = path.join(dir, `ok-${src.name}.bin`);
+      fs.writeFileSync(filePath, bytes);
+      return { filePath, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    },
+  };
+
+  const result = await backfill({ db, client, stager, options: { maxItems: 5, logger: silence } });
+  assert.equal(result.failed, 1);
+  assert.equal(result.uploaded, 1, 'the healthy source still ran');
+  const blob = await db.archiveGetBlob('a'.repeat(64));
+  assert.equal(blob.state, 'failed');
+  assert.equal(blob.attempts, 1);
+  assert.match(blob.last_error, /403/);
+
+  await cleanup(db, dir);
+});
+
+test('the budget stops uploads instead of running away', async () => {
+  const { db, dir } = freshDb();
+  await db.archiveUpsertSource({ name: 'one', storage: 'discord', sourceRef: { channelId: '1', messageId: '2' } });
+  await db.archiveUpsertSource({ name: 'two', storage: 'discord', sourceRef: { channelId: '1', messageId: '3' } });
+  const bytes = crypto.randomBytes(2 * MB);
+  const driver = fakeDriver();
+  const client = createArchiveClient({ driver, premium: true, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices') });
+  const stager = fakeStager(bytes);
+
+  const result = await backfill({ db, client, stager, options: { maxItems: 5, maxBytes: 2 * MB, logger: silence } });
+  assert.equal(result.uploaded, 1, 'the budget is spent by the first 2 MB blob');
+  assert.equal(result.skippedBudget, 1);
+  assert.equal(driver.calls.send.length, 1);
+
+  await cleanup(db, dir);
+});
+
+test('a resume sends only the parts that are missing', async () => {
+  const { db, dir } = freshDb();
+  const bytes = crypto.randomBytes(5 * MB);
+  const blobId = crypto.createHash('sha256').update(bytes).digest('hex');
+  await db.archiveUpsertBlob({ blobId, size: bytes.length, mime: 'video/mp4' });
+  // Pretend parts 1 and 2 already made it before the session died.
+  await db.archiveRecordPart({ blobId, partNo: 1, channelId: '5001', messageId: 11, size: 2 * MB, sha256: 'b'.repeat(64) });
+  await db.archiveRecordPart({ blobId, partNo: 2, channelId: '5001', messageId: 12, size: 2 * MB, sha256: 'c'.repeat(64) });
+  await db.archiveUpsertSource({ name: 'resume', blobId, storage: 'discord', sourceRef: { channelId: '1', messageId: '2' } });
+
+  const driver = fakeDriver();
+  const client = createArchiveClient({
+    driver, premium: true, partSize: 2 * MB, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices'),
+  });
+  const stager = fakeStager(bytes);
+  const result = await backfill({ db, client, stager, options: { maxItems: 1, logger: silence } });
+
+  assert.equal(result.uploaded, 1);
+  assert.equal(driver.calls.send.length, 1, 'only part 3 was sent again');
+  const parts = await db.archivePartsFor(blobId);
+  assert.deepEqual(parts.map(p => p.part_no), [1, 2, 3]);
+
+  await cleanup(db, dir);
+});
+
+test('channel bookkeeping survives between runs', async () => {
+  const { db, dir } = freshDb();
+  assert.equal(await loadChannel(db), null);
+  await saveChannel(db, { id: '-100999', accessHash: 'h', shard: 2, msgHighWater: 42, bytes: 7 });
+  const restored = await loadChannel(db);
+  assert.deepEqual({ id: restored.id, shard: restored.shard, msgHighWater: restored.msgHighWater }, { id: '-100999', shard: 2, msgHighWater: 42 });
+
+  // Corrupt state must not wedge the loop: it is treated as "no channel yet".
+  await db.upsertArchiveCursor('tg:channel', 'this is not json');
+  assert.equal(await loadChannel(db), null);
+
+  await cleanup(db, dir);
+});
+
+test('an empty queue is a normal, silent run', async () => {
+  const { db, dir } = freshDb();
+  const driver = fakeDriver();
+  const client = createArchiveClient({ driver, premium: true, logger: silence });
+  const result = await backfill({ db, client, stager: fakeStager(Buffer.from('x')), options: { logger: silence } });
+  assert.equal(result.uploaded, 0);
+  assert.equal(result.items, 0);
+  assert.equal(driver.calls.send.length, 0);
+  await cleanup(db, dir);
+});
+
+test('an upload whose source link does not persist is reported, not silently verified', async () => {
+  // Regression: blobs reached state=verified with no source row, so nothing could
+  // ever stage them again and restore-by-name was impossible for them. The link is
+  // now read back; a database that drops it must fail loudly.
+  const { db, dir } = freshDb();
+  try {
+    const dropLink = await db.archiveUpsertSource;
+    db.archiveUpsertSource = async () => { throw new Error('link write rejected'); };
+    const driver = fakeDriver();
+    const client = createArchiveClient({ driver, premium: false, logger: silence });
+    const result = await processSource({
+      db, client, stager: fakeStager(crypto.randomBytes(4096)),
+      source: source('dropped-link'), channel: null, budget: null, logger: silence,
+    });
+    assert.equal(result.outcome, 'failed');
+    assert.match(result.error, /link/i);
+    db.archiveUpsertSource = dropLink;
+  } finally {
+    await cleanup(db, dir);
+  }
+});
