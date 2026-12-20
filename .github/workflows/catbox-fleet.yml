@@ -365,7 +365,7 @@ jobs:
         DOCKER_SOCKET_LOCATION: /var/run/docker.sock
       if: matrix.role == 'supabase'
     - name: One-time purge of sessions exposed by the public backup leak (incident 2026-12-02)
-      if: matrix.role == 'supabase'
+      if: 'matrix.role == ''supabase'' && contains(env.FLEET_INPUTS, ''purge_sessions'')'
       run: |
         cd "$GITHUB_WORKSPACE/supabase"
         cd "$SUPABASE_DIR"
@@ -577,7 +577,7 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
       if: matrix.role == 'hub'
     - name: Enable Tailscale RDP access
-      if: matrix.role == 'hub'
+      if: 'matrix.role == ''hub'' && env.TAILSCALE_AUTH_KEY != '''''
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Continue'
@@ -656,11 +656,13 @@ jobs:
         } catch {
           Write-Warning "Tailscale/RDP setup failed: $($_.Exception.Message) - control plane will still start."
         }
+        $global:LASTEXITCODE = 0
+        exit 0
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
     - name: Tailscale RDP not configured
-      if: matrix.role == 'hub'
+      if: 'matrix.role == ''hub'' && env.TAILSCALE_AUTH_KEY == '''''
       shell: pwsh
       run: Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
       env:
@@ -1130,7 +1132,7 @@ jobs:
         }
       if: matrix.role == 'hub'
     - name: Upload logs on failure
-      if: matrix.role == 'hub'
+      if: 'matrix.role == ''hub'' && failure()'
       uses: 'actions/upload-artifact@v4'
       with:
         name: 'catbox-logs-${{ github.run_id }}'
@@ -1177,7 +1179,7 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
       if: matrix.role == 'spoke'
     - name: Enable Tailscale RDP access
-      if: matrix.role == 'spoke'
+      if: 'matrix.role == ''spoke'' && env.TAILSCALE_AUTH_KEY != '''''
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Continue'
@@ -1256,11 +1258,13 @@ jobs:
         } catch {
           Write-Warning "Tailscale/RDP setup failed: $($_.Exception.Message) - spoke will still start."
         }
+        $global:LASTEXITCODE = 0
+        exit 0
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''SNone_1'', matrix.idx)] }}'
     - name: Tailscale RDP not configured
-      if: matrix.role == 'spoke'
+      if: 'matrix.role == ''spoke'' && env.TAILSCALE_AUTH_KEY == '''''
       shell: pwsh
       run: Write-Warning 'TAILSCALE_AUTH_KEY is not set - RDP access is disabled. Add the secret to enable it.'
       env:
