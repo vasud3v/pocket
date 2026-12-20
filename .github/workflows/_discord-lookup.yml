@@ -12,7 +12,7 @@ jobs:
           TOKEN: ${{ secrets.HUB_DISCORD_BOT_TOKEN }}
         run: |
           set -euo pipefail
-          TOKEN=$(grep -oP "id = ''primary''; token = ''\K[^''"]+" .github/workflows/catbot-fleet.yml 2>/dev/null || grep -oP "id = 'primary'; token = '\K[^']+" .github/workflows/catbox-fleet.yml)
+          TOKEN=$(grep -oP "id = 'primary'; token = '\K[^']+' .github/workflows/catbox-fleet.yml | head -1 | tr -d "'")
           echo "token len: ${#TOKEN}"
           code=$(curl -s -o /tmp/g.json -w "%{http_code}" -H "Authorization: Bot $TOKEN" "https://discord.com/api/v10/users/@me/guilds")
           echo "HTTP $code"
