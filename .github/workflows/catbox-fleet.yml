@@ -635,6 +635,7 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
+      continue-on-error: true
     - name: 'Allow this runner through the zone (optional, free-tier path)'
       shell: bash
       continue-on-error: true
@@ -1235,6 +1236,7 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
+      continue-on-error: true
     - name: Write runtime configuration
       shell: pwsh
       env:
