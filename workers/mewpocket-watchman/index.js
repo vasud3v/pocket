@@ -42,31 +42,61 @@ const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8' };
 const DEFAULTS = {
   API_URL: 'https://api.mew-pocket.de5.net/api/config',
   SUPABASE_HEALTH_URL: 'https://supabase.mew-pocket.de5.net/auth/v1/health',
-  REPO_HUB: 'apunlegendhai010-cell/catbox-bot',
-  WORKFLOW_HUB: 'catbox-bot.yml',
-  REPO_SUPABASE: 'apunlegendhai010-cell/Supabase-Actions',
-  WORKFLOW_SUPABASE: 'supabase-host.yml',
+  // Consolidated fleet: every service is a leg of catbox-fleet.yml, selected
+  // via the `roles` dispatch input ("supabase", "hub", "spoke-1".."spoke-5").
+  REPO_HUB: 'apunlegendhai010-cell/catbox-fleet',
+  WORKFLOW_HUB: 'catbox-fleet.yml',
+  REPO_SUPABASE: 'apunlegendhai010-cell/catbox-fleet',
+  WORKFLOW_SUPABASE: 'catbox-fleet.yml',
   // The Telegram cold archive runs on the same repo as the hub. It is a
   // continuous self-chaining session, so the watchman only dispatches when no
   // archive run is active/queued (a broken chain, a crashed runner, or an
   // operator who ran a one-off session without chain=1).
-  REPO_ARCHIVE: 'apunlegendhai010-cell/catbox-bot',
+  REPO_ARCHIVE: 'apunlegendhai010-cell/catbox-fleet',
   WORKFLOW_ARCHIVE: 'catbox-archive.yml',
-  REF: 'master',
+  REF: 'main',
   MIN_DISPATCH_INTERVAL_MS: '600000', // 10 min between dispatch attempts per service
   GH_BACKOFF_MS: '3600000',           // back off GitHub after auth/rate-limit errors
   SPOKE_MIN_HEALTHY: '4',             // revive any dead spoke while fewer than this many are heartbeating
   // The spokes run as one matrix workflow in the hub repo (one job per node).
   SPOKE_NODES: 'bot-1,bot-2,bot-3,bot-4',
-  REPO_SPOKES: 'apunlegendhai010-cell/catbox-bot',
-  WORKFLOW_SPOKES: 'catbox-spokes.yml',
+  // registry node id -> fleet matrix leg
+  SPOKE_NODE_LEG_MAP: 'bot-1:spoke-1,bot-2:spoke-2,bot-3:spoke-3,bot-4:spoke-4',
+  REPO_SPOKES: 'apunlegendhai010-cell/catbox-fleet',
+  WORKFLOW_SPOKES: 'catbox-fleet.yml',
 };
 
 function cfg(env) {
   const c = {};
   for (const [key, fallback] of Object.entries(DEFAULTS)) c[key] = env[key] || fallback;
   c.spokeNodes = String(env.SPOKE_NODES || DEFAULTS.SPOKE_NODES).split(',').map(s => s.trim()).filter(Boolean);
+  c.spokeLegMap = {};
+  for (const pair of String(env.SPOKE_NODE_LEG_MAP || DEFAULTS.SPOKE_NODE_LEG_MAP).split(',')) {
+    const [node, leg] = pair.split(':').map(s => s && s.trim());
+    if (node && leg) c.spokeLegMap[node] = leg;
+  }
   return c;
+}
+
+// Fleet legs are matrix JOBS ("session (spoke-1)"), not separate workflows, so
+// "is this leg active" means: some non-completed fleet run has a job with that
+// name in a pre-start/running state. Checks the 5 most recent fleet runs.
+async function activeLeg(env, repo, leg) {
+  const runsRes = await ghFetch(env, `/repos/${repo}/actions/workflows/${cfg(env).WORKFLOW_SPOKES}/runs?per_page=5`);
+  if (runsRes.status !== 200 || !runsRes.body || !Array.isArray(runsRes.body.workflow_runs)) {
+    return { active: false, unknown: true, status: runsRes.status };
+  }
+  for (const run of runsRes.body.workflow_runs) {
+    if (run.status === 'completed') continue;
+    const jobsRes = await ghFetch(env, `/repos/${repo}/actions/runs/${run.id}/jobs?per_page=20`);
+    if (jobsRes.status !== 200 || !jobsRes.body || !Array.isArray(jobsRes.body.jobs)) {
+      return { active: false, unknown: true, status: jobsRes.status };
+    }
+    if (jobsRes.body.jobs.some(j => j.name === `session (${leg})` && j.status !== 'completed')) {
+      return { active: true };
+    }
+  }
+  return { active: false };
 }
 
 /* ------------------------------- probing -------------------------------- */
@@ -320,13 +350,17 @@ async function tick(env) {
   }
 
   // Supabase first: the hub refuses to start without durable metadata.
-  report.actions.push(await ensureService(env, cfgOut, 'supabase', cfgOut.REPO_SUPABASE, cfgOut.WORKFLOW_SUPABASE, /* force */ !sbRes.up));
+  report.actions.push(await ensureService(env, cfgOut, 'supabase', cfgOut.REPO_SUPABASE, cfgOut.WORKFLOW_SUPABASE, /* force */ !sbRes.up, {
+    inputs: { roles: '["supabase"]' },
+  }));
 
   // Hub only once Supabase is up or already being revived — otherwise the
   // hub's readiness gate would burn its whole retry budget against a dead
   // metadata backend.
   const supabaseAvailable = sbRes.up || report.actions.some(a => a.startsWith('supabase: DISPATCHED') || a.startsWith('supabase: run already active'));
-  report.actions.push(await ensureService(env, cfgOut, 'api', cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, /* force */ !apiRes.up && supabaseAvailable));
+  report.actions.push(await ensureService(env, cfgOut, 'api', cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, /* force */ !apiRes.up && supabaseAvailable, {
+    inputs: { roles: '["hub"]' },
+  }));
 
   // Telegram cold archive: a continuous chain of sessions. While the chain is
   // healthy there is always an active/queued archive run and this is a no-op.
@@ -382,9 +416,11 @@ async function tick(env) {
           report.actions.push(`spoke:${nodeId}: healthy — nothing to do`);
           continue;
         }
+        // registry node id -> fleet leg (spoke-N), configurable via SPOKE_NODE_LEG_MAP
+        const leg = (cfgOut.spokeLegMap && cfgOut.spokeLegMap[nodeId]) || nodeId;
         report.actions.push(await ensureService(env, cfgOut, `spoke:${nodeId}`, cfgOut.REPO_SPOKES, cfgOut.WORKFLOW_SPOKES, true, {
-          inputs: { bots: nodeId },
-          matchTitle: nodeId,
+          inputs: { roles: JSON.stringify([leg]) },
+          customActive: () => activeLeg(env, cfgOut.REPO_SPOKES, leg),
           staleQueuedMs: Number.POSITIVE_INFINITY,
         }));
       }

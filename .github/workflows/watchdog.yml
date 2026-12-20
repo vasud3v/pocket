@@ -39,8 +39,9 @@ jobs:
         run: |
           set -euo pipefail
           repo="$GITHUB_REPOSITORY"
+          branch="$(gh api "repos/$repo" --jq .default_branch)"
 
-          latest="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$GITHUB_DEFAULT_BRANCH&per_page=1" --jq '.workflow_runs[0].id // 0')"
+          latest="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$branch&per_page=1" --jq '.workflow_runs[0].id // 0')"
           if [ "$latest" = "0" ]; then
             echo "Fleet workflow has never run; booting all legs."
             gh workflow run "$WF" -f roles="$ALL_ROLES"
@@ -72,7 +73,7 @@ jobs:
           fi
 
           # Crash-loop circuit breaker: N most recent completed runs all fast.
-          fast="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$GITHUB_DEFAULT_BRANCH&per_page=$CRASH_LOOP_LIMIT&status=completed" --jq '
+          fast="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$branch&per_page=$CRASH_LOOP_LIMIT&status=completed" --jq '
             [.workflow_runs[]
               | select(((.updated_at | fromdate) - (.run_started_at | fromdate)) < 600)]
             | length' 2>/dev/null || echo 0)"
