@@ -1,0 +1,20 @@
+name: discord-lookup
+on: workflow_dispatch
+permissions: {}
+jobs:
+  lookup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: list guilds and text channels
+        env:
+          TOKEN: ${{ secrets.HUB_DISCORD_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          guilds=$(curl -s -H "Authorization: Bot $TOKEN" "https://discord.com/api/v10/users/@me/guilds")
+          echo "$guilds" | jq -r '.[] | "GUILD \(.id) \(.name)"' | while read -r line; do
+            echo "$line"
+            gid=$(echo "$line" | awk '{print $2}')
+            curl -s -H "Authorization: Bot $TOKEN" "https://discord.com/api/v10/guilds/$gid/channels" \
+              | jq -r '.[] | select(.type==0 or .type==5) | "  CHANNEL \(.id) #\(.name)"'
+          done
