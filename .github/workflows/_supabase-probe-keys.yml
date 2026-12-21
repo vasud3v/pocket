@@ -49,6 +49,17 @@
             } catch (e) {
               results.push('telegram session -> FAIL ' + String(e.message).slice(0, 80));
             }
+            // The mew-pocket chain, checked the way users experience it:
+            // zone -> Worker (mew-pocket.de5.net) -> hub origin. Proves the
+            // whole serving path without ever touching cloud creds directly.
+            for (const p2 of ['/api/config', '/']) {
+              let out = '';
+              try {
+                const res = await fetch('https://mew-pocket.de5.net' + p2, { signal: AbortSignal.timeout(15000) });
+                out = 'HTTP ' + res.status;
+              } catch (e) { out = 'FAIL ' + String(e.message).slice(0, 40); }
+              results.push('mew-pocket.de5.net' + p2 + ' -> ' + out);
+            }
             console.log(results.join('\n'));
           })().catch(e => { console.error(e); process.exit(1); });
           "
