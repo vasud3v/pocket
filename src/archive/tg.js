@@ -532,10 +532,12 @@ async function createMtcuteDriver(options = {}) {
 
   // A stored channel without an access hash cannot be addressed at all. Resolving
   // it once per process is far better than creating yet another channel.
+  // In MTProto, accessHash is per-account: a bot cannot reuse another account's
+  // stored accessHash (CHANNEL_INVALID), so bots always resolve their own peer.
   async function durablePeer(channel) {
     const existing = peerCache.get(String(channel.id));
     if (existing) return existing;
-    if (channel.accessHash) return peer(channel);
+    if (!botToken && channel.accessHash) return peer(channel);
     // `driver` by name: durablePeer is a closure, so `this` is undefined here.
     const recovered = await driver.resolveChannel(channel).catch(() => null);
     return recovered || peer(channel);
@@ -714,7 +716,24 @@ async function createMtcuteDriver(options = {}) {
             const chat = await tg.getChat(id.startsWith('-100') ? Number(id) : Number(`-100${bareChannelId(id)}`));
             const inputPeer = chat && chat.inputPeer;
             if (inputPeer) { peerCache.set(id, inputPeer); return inputPeer; }
-          } catch { /* fall through */ }
+          } catch (err) {
+            options.logger?.warn?.(`[tg] bot getChat(${id}) failed: ${err.message}`);
+          }
+        }
+        // Fallback: channels.getChannels works for admin bots even on a fresh MemoryStorage.
+        try {
+          const res = await tg.call({
+            _: 'channels.getChannels',
+            id: [{ _: 'inputChannel', channelId: Number(bareChannelId(id)), accessHash: Long.ZERO }],
+          });
+          const ch = res && res.chats && res.chats[0];
+          if (ch && ch.accessHash) {
+            const inputPeer = { _: 'inputPeerChannel', channelId: Number(bareChannelId(id)), accessHash: ch.accessHash };
+            peerCache.set(id, inputPeer);
+            return inputPeer;
+          }
+        } catch (err) {
+          options.logger?.warn?.(`[tg] bot getChannels(${id}) failed: ${err.message}`);
         }
         return null;
       }
