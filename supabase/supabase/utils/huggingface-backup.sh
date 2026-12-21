@@ -32,6 +32,87 @@ HF_TOKEN="${HF_TOKEN:-}"
 HF_REPO="${HF_REPO:-}"
 HF_RETENTION_DAYS="${HF_RETENTION_DAYS:-7}"
 
+# Resolve the vault dataset when only HF_TOKEN is configured. The fleet
+# injects SUPA_HF_TOKEN but no SUPA_HF_REPO variable, so HF_REPO used to be
+# empty and every backup was silently skipped. Prefer an existing dataset
+# that already holds a state archive; otherwise create a private
+# "<user>/supabase-backup" dataset.
+resolve_hf_repo() {
+  [ -n "$HF_TOKEN" ] || return 1
+  ensure_hf_hub || return 1
+  local resolved
+  resolved="$(python3 -c '
+import os, sys
+from huggingface_hub import HfApi
+
+token = os.environ["HF_TOKEN"]
+api = HfApi(token=token)
+
+try:
+    info = api.whoami(token=token)
+except Exception as e:
+    print(f"  [hf] Hugging Face repo auto-detect failed (whoami): {e}", file=sys.stderr)
+    sys.exit(1)
+
+user = (info or {}).get("name") or ""
+if not user:
+    print("  [hf] Hugging Face repo auto-detect failed: token has no username", file=sys.stderr)
+    sys.exit(1)
+
+LATEST = ("latest/supabase-state.tar.zst", "latest/supabase-state.tar.gz")
+
+try:
+    datasets = list(api.list_datasets(author=user, limit=100))
+except Exception as e:
+    print(f"  [hf] Hugging Face dataset listing failed: {e}", file=sys.stderr)
+    datasets = []
+
+best = None
+for ds in datasets:
+    rid = getattr(ds, "id", None) or ""
+    if not rid:
+        continue
+    try:
+        files = api.list_repo_files(repo_id=rid, repo_type="dataset")
+    except Exception:
+        continue
+    has_latest = any(f in files for f in LATEST)
+    has_state = any(
+        f in LATEST
+        or (f.startswith("latest/") and ("supabase-state.tar" in f or f.endswith("manifest.json")))
+        or ("supabase-state" in f and (f.endswith(".tar.zst") or f.endswith(".tar.gz")))
+        for f in files
+    )
+    if not has_state:
+        continue
+    hist = sorted(f for f in files if f.startswith("history/supabase-state-"))
+    newest = hist[-1] if hist else ""
+    score = (1 if has_latest else 0, 1 if rid.lower().endswith("-backup") else 0, len(hist), newest)
+    if best is None or score > best[0]:
+        best = (score, rid)
+
+if best:
+    repo_id = best[1]
+    print(f"  [hf] auto-detected Hugging Face backup dataset: {repo_id}", file=sys.stderr)
+    print(repo_id)
+    sys.exit(0)
+
+repo_id = f"{user}/supabase-backup"
+try:
+    api.create_repo(repo_id=repo_id, repo_type="dataset", private=True, exist_ok=True)
+except Exception as e:
+    print(f"  [hf] Hugging Face repo auto-create failed: {e}", file=sys.stderr)
+    sys.exit(1)
+print(f"  [hf] created Hugging Face backup dataset: {repo_id}", file=sys.stderr)
+print(repo_id)
+')" || return 1
+  resolved="$(printf '%s' "$resolved" | tail -n 1 | tr -d '\r')"
+  [ -n "$resolved" ] || return 1
+  HF_REPO="$resolved"
+  export HF_REPO
+  return 0
+}
+
 load_cfg() {
   local env_file
   for env_file in "$CF_ENV" "$ROOT_ENV"; do
@@ -41,6 +122,9 @@ load_cfg() {
     [ -n "${HF_RETENTION_DAYS:-}" ] || HF_RETENTION_DAYS="$(grep -E '^HF_RETENTION_DAYS=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
   done
   HF_RETENTION_DAYS="${HF_RETENTION_DAYS:-7}"
+  if [ -n "$HF_TOKEN" ] && [ -z "$HF_REPO" ]; then
+    resolve_hf_repo || true
+  fi
   export HF_TOKEN HF_REPO HF_RETENTION_DAYS
 }
 
@@ -64,9 +148,13 @@ ensure_hf_hub() {
 cmd_push() {
   local file="${1:-}"
   load_cfg
-  if ! cfg_ok; then
-    echo "  ℹ️  Hugging Face backup SKIPPED — HF_TOKEN / HF_REPO not configured"
+  if [ -z "$HF_TOKEN" ]; then
+    echo "  ℹ️  Hugging Face backup SKIPPED — HF_TOKEN not configured"
     return 0
+  fi
+  if [ -z "$HF_REPO" ]; then
+    echo "  ERROR: HF_REPO is not configured and could not be auto-detected from HF_TOKEN" >&2
+    return 1
   fi
   # Free-tier private LFS storage is tiny (~a few GB at best). Once the quota
   # is exhausted every push fails with HTTP 400 "Private storage limit
@@ -230,8 +318,12 @@ print(f"  ✅ Hugging Face backup successful: {hist_path} (SHA: {sha[:16]}...)")
 cmd_restore() {
   local outfile="${1:-./supabase-state.tar.zst}"
   load_cfg
-  if ! cfg_ok; then
-    echo "  ERROR: HF_TOKEN / HF_REPO not configured" >&2
+  if [ -z "$HF_TOKEN" ]; then
+    echo "  ERROR: HF_TOKEN not configured" >&2
+    return 1
+  fi
+  if [ -z "$HF_REPO" ]; then
+    echo "  ERROR: HF_REPO is not configured and could not be auto-detected from HF_TOKEN" >&2
     return 1
   fi
   ensure_hf_hub || return 1
@@ -286,7 +378,11 @@ print(f"  Downloaded {out_file} ({os.path.getsize(out_file)} bytes)")
 # ---------------------------------------------------------------------------
 cmd_prune() {
   load_cfg
-  if ! cfg_ok; then return 0; fi
+  if [ -z "$HF_TOKEN" ]; then return 0; fi
+  if [ -z "$HF_REPO" ]; then
+    echo "  ⚠️  Hugging Face prune skipped — HF_REPO could not be resolved"
+    return 0
+  fi
   ensure_hf_hub || return 0
 
   python3 -c '
@@ -365,9 +461,13 @@ else:
 # ---------------------------------------------------------------------------
 cmd_list() {
   load_cfg
-  if ! cfg_ok; then
-    echo "  🤗 Hugging Face not configured (set HF_TOKEN & HF_REPO)"
+  if [ -z "$HF_TOKEN" ]; then
+    echo "  🤗 Hugging Face not configured (set HF_TOKEN)"
     return 0
+  fi
+  if [ -z "$HF_REPO" ]; then
+    echo "  ERROR: HF_REPO is not configured and could not be auto-detected from HF_TOKEN" >&2
+    return 1
   fi
   ensure_hf_hub || return 1
   python3 -c '

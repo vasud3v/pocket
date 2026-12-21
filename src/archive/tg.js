@@ -503,7 +503,17 @@ async function createMtcuteDriver(options = {}) {
       }),
     },
   });
-  await tg.start(botToken ? { botToken } : { session: session || undefined });
+  try {
+    await tg.start(botToken ? { botToken } : { session: session || undefined });
+  } catch (error) {
+    // A failed start can leave sockets/timers behind; release them before a
+    // pool-level retry creates a fresh client.
+    try {
+      if (typeof tg.destroy === 'function') await tg.destroy();
+      else if (typeof tg.close === 'function') await tg.close();
+    } catch { /* best effort */ }
+    throw error;
+  }
 
   // Raw MTProto wants the *bare* channel id (5710977721), not the -100… form a
   // client-facing chat id uses. Getting this wrong is CHANNEL_INVALID, and the
@@ -774,7 +784,7 @@ function parseFloodSeconds(error) {
   if (!error) return 0;
   const direct = Number(error.seconds || error.retryAfter || 0);
   if (Number.isFinite(direct) && direct > 0) return direct;
-  const match = /FLOOD_(?:PREMIUM_)?WAIT_(\d+)/i.exec(String(error.message || error));
+  const match = /FLOOD_(?:PREMIUM_)?WAIT_(\d+)/i.exec(String(error.text || error.message || error));
   return match ? Number(match[1]) : 0;
 }
 
@@ -797,18 +807,32 @@ async function createBotPoolDriver({
   session = '',
   driverFactory = null,
   logger = console,
+  startAttempts = 3,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
 } = {}) {
   const tokens = parseBotTokens(botTokens);
   if (!tokens.length) throw new Error('createBotPoolDriver: at least one bot token is required');
 
   const makeDriver = driverFactory || (opts => createMtcuteDriver(opts));
+  const maxStartAttempts = Math.max(1, Number(startAttempts) || 3);
   const entries = [];
   for (let i = 0; i < tokens.length; i += 1) {
-    try {
-      const driver = await makeDriver({ apiId, apiHash, botToken: tokens[i], logger });
-      entries.push({ index: i, driver, floodUntilMs: 0, dead: false });
-    } catch (error) {
-      logger.warn?.(`[tg-pool] bot #${i + 1} failed to start: ${error.message}`);
+    for (let attempt = 1; attempt <= maxStartAttempts; attempt += 1) {
+      try {
+        const driver = await makeDriver({ apiId, apiHash, botToken: tokens[i], logger });
+        entries.push({ index: i, driver, floodUntilMs: 0, dead: false });
+        break;
+      } catch (error) {
+        const waitSec = parseFloodSeconds(error);
+        if (waitSec > 0 && attempt < maxStartAttempts) {
+          const waitSecs = waitSec + 2;
+          logger.warn?.(`[tg-pool] bot #${i + 1} start hit FLOOD_WAIT_${waitSec}, retrying in ${waitSecs}s (attempt ${attempt}/${maxStartAttempts})`);
+          await sleep(waitSecs * 1000);
+          continue;
+        }
+        logger.warn?.(`[tg-pool] bot #${i + 1} failed to start: ${error.message}`);
+        break;
+      }
     }
   }
   if (!entries.length) throw new Error('createBotPoolDriver: no bot clients could start');
@@ -832,7 +856,7 @@ async function createBotPoolDriver({
     for (let i = 0; i < entries.length; i += 1) {
       const idx = (cursor + i) % entries.length;
       const entry = entries[idx];
-      if (exclude.has(idx) || entry.dead || entry.floodUntilMs > now) continue;
+      if (exclude.has(entry.index) || entry.dead || entry.floodUntilMs > now) continue;
       cursor = (idx + 1) % entries.length;
       return entry;
     }

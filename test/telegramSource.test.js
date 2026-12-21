@@ -329,6 +329,78 @@ test('createBotPoolDriver round-robins and rotates past FLOOD_WAIT and dead toke
   await pool.close();
 });
 
+test('createBotPoolDriver waits out a FLOOD_WAIT during bot start instead of aborting the pool', async () => {
+  const tok1 = '111111:AAAAAAAAAAAAAAAAAAAAAA';
+  const tok2 = '222222:BBBBBBBBBBBBBBBBBBBBBB';
+  const attempts = {};
+  const sleeps = [];
+  const warnings = [];
+  const pool = await createBotPoolDriver({
+    apiId: 1,
+    apiHash: 'hash',
+    botTokens: [tok1, tok2],
+    startAttempts: 2,
+    sleep: async ms => { sleeps.push(ms); },
+    logger: { warn: msg => warnings.push(msg) },
+    driverFactory: async ({ botToken }) => {
+      const id = botToken.split(':')[0];
+      attempts[id] = (attempts[id] || 0) + 1;
+      if (id === '111111' && attempts[id] === 1) {
+        const err = new Error('Telegram API error 420: FLOOD_WAIT_85');
+        err.text = 'FLOOD_WAIT_85';
+        throw err;
+      }
+      if (id === '222222') throw new Error('401 TOKEN_INVALID');
+      return {
+        self: async () => ({ id, displayName: `bot-${id}` }),
+        close: async () => {},
+      };
+    },
+  });
+  assert.deepEqual(sleeps, [87000], 'waited FLOOD_WAIT_85 + 2s buffer before retrying bot #1');
+  assert.equal(attempts['111111'], 2, 'flooded bot retried');
+  assert.equal(attempts['222222'], 1, 'non-flood start failure is not retried');
+  assert.equal(pool.poolSize, 1, 'started bot kept even though a sibling token failed');
+  assert.ok(warnings.some(w => w.includes('FLOOD_WAIT_85')));
+  const me = await pool.self();
+  assert.equal(me.id, '111111');
+  await pool.close();
+});
+
+test('createBotPoolDriver rotates through a sparse pool after a skipped start', async () => {
+  const tok1 = '111111:AAAAAAAAAAAAAAAAAAAAAA';
+  const tok2 = '222222:BBBBBBBBBBBBBBBBBBBBBB';
+  const tok3 = '333333:CCCCCCCCCCCCCCCCCCCCCC';
+  const starts = [];
+  const pool = await createBotPoolDriver({
+    apiId: 1,
+    apiHash: 'hash',
+    botTokens: [tok1, tok2, tok3],
+    startAttempts: 3,
+    sleep: async () => { throw new Error('unexpected sleep'); },
+    logger: { warn: () => {} },
+    driverFactory: async ({ botToken }) => {
+      const id = botToken.split(':')[0];
+      if (id === '111111') throw new Error('401 TOKEN_INVALID');
+      starts.push(id);
+      return {
+        self: async () => ({ id }),
+        close: async () => {},
+      };
+    },
+  });
+  assert.equal(pool.poolSize, 2);
+  assert.deepEqual(starts, ['222222', '333333']);
+  // Token indexes are 1 and 2 (token 0 never started). Rotation must visit
+  // each live entry once, not repeat the first entry because its array
+  // position differs from its original token index.
+  const seen = [];
+  seen.push((await pool.self()).id);
+  seen.push((await pool.self()).id);
+  assert.deepEqual(seen, ['222222', '333333']);
+  await pool.close();
+});
+
 test('getArchivePoolSnapshot reports bot-pool, user-session, and unconfigured states', () => {
   clearFloodWait();
   const tok1 = '111111:AAAAAAAAAAAAAAAAAAAAAA';

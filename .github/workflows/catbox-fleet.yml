@@ -11,7 +11,7 @@ name: MewPocket fleet session
         required: false
         default: '[{"grp": "supabase", "role": "supabase", "idx": 0, "os": "ubuntu-latest"}, {"grp": "hub", "role": "hub", "idx": 0, "os": "windows-latest"}, {"grp": "spoke-1", "role": "spoke", "idx": 1, "os": "windows-latest"}, {"grp": "spoke-2", "role": "spoke", "idx": 2, "os": "windows-latest"}, {"grp": "spoke-3", "role": "spoke", "idx": 3, "os": "windows-latest"}, {"grp": "spoke-4", "role": "spoke", "idx": 4, "os": "windows-latest"}]'
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   session:
@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 360
     concurrency:
       group: 'session-${{ matrix.leg.grp }}'
-      cancel-in-progress: false
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       max-parallel: 7
@@ -148,7 +148,7 @@ jobs:
         HF_TOKEN: '${{ secrets.SUPA_HF_TOKEN }}'
         HF_REPO: '${{ vars.SUPA_HF_REPO || secrets.SUPA_HF_REPO }}'
         DISCORD_BACKUP_WEBHOOK: '${{ secrets.SUPA_DISCORD_BACKUP_WEBHOOK }}'
-      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\n[ -n \"$HF_TOKEN\" ] && echo \"HF_TOKEN=$HF_TOKEN\" >> .env\n[ -n \"$HF_REPO\" ] && echo \"HF_REPO=$HF_REPO\" >> .env\n[ -n \"$DISCORD_BACKUP_WEBHOOK\" ] && echo \"DISCORD_BACKUP_WEBHOOK=$DISCORD_BACKUP_WEBHOOK\" >> .env\n[ -n \"$HF_TOKEN\" ] && echo \"  \U0001F917 Hugging Face backup enabled ($HF_REPO)\"\n[ -n \"$DISCORD_BACKUP_WEBHOOK\" ] && echo \"  \U0001F4AC Discord backup enabled\"\ntrue\n"
+      run: "cd \"$GITHUB_WORKSPACE/supabase\"\ncd \"$SUPABASE_DIR\"\n[ -n \"$HF_TOKEN\" ] && echo \"HF_TOKEN=$HF_TOKEN\" >> .env\n[ -n \"$HF_REPO\" ] && echo \"HF_REPO=$HF_REPO\" >> .env\n[ -n \"$DISCORD_BACKUP_WEBHOOK\" ] && echo \"DISCORD_BACKUP_WEBHOOK=$DISCORD_BACKUP_WEBHOOK\" >> .env\n[ -n \"$HF_TOKEN\" ] && echo \"  \U0001F917 Hugging Face backup enabled (HF_REPO auto-detect when unset)\"\n[ -n \"$DISCORD_BACKUP_WEBHOOK\" ] && echo \"  \U0001F4AC Discord backup enabled\"\ntrue\n"
       if: matrix.leg.role == 'supabase'
     - name: 'Restore full state (databases, Redis, mail, functions, settings)'
       env:
@@ -744,75 +744,81 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
       run: |
-        $sql = Get-Content -Raw -Path 'infra/supabase/schema.sql'
-        $payload = @{ sql = $sql } | ConvertTo-Json -Compress -Depth 5
-        $headers = @{
-          apikey = $env:SUPABASE_SERVICE_ROLE_KEY
-          Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"
-        }
+        $key = $env:SUPABASE_SERVICE_ROLE_KEY
+        $base = "$env:SUPABASE_URL".TrimEnd('/')
+        $readyOut = Join-Path $env:RUNNER_TEMP 'supabase-ready.out'
 
-        # Supabase is hosted by a separate workflow. Wait for its metadata
-        # endpoint rather than racing it (a 502 here used to fail the job).
-        # SUPABASE_URL points at the watchman's /supabase relay: GitHub
-        # runner IPs are challenged by the public zone's bot protection, but
-        # Worker egress is not.
+        # Wait for a real origin answer, not a Cloudflare challenge or tunnel
+        # error. 200/401 from PostgREST/Kong (through the Worker relay or the
+        # direct origin) proves the tunnel and metadata service are serving.
+        # 403 (managed challenge), 404 (bad relay path), and 5xx/530 (tunnel
+        # down) are NOT ready. Use curl.exe: .NET's HTTP stack gets the zone's
+        # challenge from runner IPs, while curl sees the real origin status.
         Write-Host 'Waiting for Supabase metadata endpoint...'
         $ready = $false
         $last = 'no response'
         foreach ($i in 1..90) {
-          try {
-            $response = Invoke-WebRequest -Uri "$env:SUPABASE_URL/rest/v1/" -Headers @{ apikey = $env:SUPABASE_SERVICE_ROLE_KEY } -UseBasicParsing -TimeoutSec 15 -SkipHttpErrorCheck
-            $code = [int]$response.StatusCode
-            $last = "HTTP $code"
-            # 401/403/404 are real edge answers, not a dead tunnel (530) or
-            # a timeout. The Supabase runner starts its tunnel only after the
-            # database is restored, so any answer proves the stack is up.
-            if ($code -ge 200 -and $code -lt 500) {
-              $ready = $true
-              Write-Host "Supabase ready after $i checks ($last)."
-              break
+          $code = & curl.exe -sS -o $readyOut -w '%{http_code}' --max-time 15 `
+            "$base/rest/v1/" -H "apikey: $key"
+          $code = "$code".Trim()
+          $last = "HTTP $code"
+          $detail = ''
+          if ($code -eq '200' -or $code -eq '401') {
+            $ready = $true
+            Write-Host "Supabase ready after $i checks ($last)."
+            break
+          }
+          if (($i % 6) -eq 0) {
+            $detail = Get-Content $readyOut -Raw -ErrorAction SilentlyContinue
+            if ($detail) {
+              $detail = ($detail -replace '\s+', ' ')
+              $detail = $detail.Substring(0, [Math]::Min(140, $detail.Length))
             }
-          } catch { $last = $_.Exception.Message }
-          if (($i % 6) -eq 0) { Write-Host "still waiting for Supabase ($last)" }
+            Write-Host "still waiting for Supabase ($last $detail)"
+          }
           Start-Sleep -Seconds 10
         }
         if (-not $ready) { Write-Error "::error::Supabase never became ready (last: $last)"; exit 1 }
 
-        # The Supabase workflow applies infra/supabase/schema.sql directly on
-        # its runner before starting the tunnel. Keep this remote call as a
-        # best-effort fallback: Cloudflare managed challenges datacenter IPs,
-        # so a 403 here must not take the whole hub down.
-        $applied = $false
-        # curl.exe, not Invoke-RestMethod: .NET's HTTP stack gets the zone's
-        # Cloudflare challenge (403) from a runner IP, curl passes.
+        # Apply the idempotent schema through the authenticated migrate edge
+        # function. Retry long enough to ride out edge-function warm-up and
+        # transient relay errors; never continue silently with an unknown
+        # schema state.
+        $sql = Get-Content -Raw -Path 'infra/supabase/schema.sql'
+        $payload = @{ sql = $sql } | ConvertTo-Json -Compress -Depth 5
         $schemaFile = Join-Path $env:RUNNER_TEMP 'schema-payload.json'
         $schemaOut = Join-Path $env:RUNNER_TEMP 'schema-apply.out'
         Set-Content -Path $schemaFile -Value $payload -Encoding utf8
-        $key = $env:SUPABASE_SERVICE_ROLE_KEY
-        for ($attempt = 1; $attempt -le 3; $attempt++) {
-          $code = & curl.exe -sS -o $schemaOut -w '%{http_code}' -X POST `
-            "$env:SUPABASE_URL/functions/v1/migrate" `
+        $applied = $false
+        foreach ($attempt in 1..30) {
+          $code = & curl.exe -sS -o $schemaOut -w '%{http_code}' --max-time 60 -X POST `
+            "$base/functions/v1/migrate" `
             -H "apikey: $key" -H "Authorization: Bearer $key" `
             -H 'Content-Type: application/json' `
             --data-binary "@$schemaFile"
           if ("$code".Trim() -match '^[0-9]+$' -and [int]"$code" -ge 200 -and [int]"$code" -lt 300) {
-            Write-Host 'Metadata schema applied (idempotent).'
+            Write-Host "Metadata schema applied (idempotent) on attempt $attempt."
             $applied = $true
             break
           }
           $detail = Get-Content $schemaOut -Raw -ErrorAction SilentlyContinue
-          if ($detail) { $detail = $detail.Substring(0, [Math]::Min(160, $detail.Length)) }
+          if ($detail) {
+            $detail = ($detail -replace '\s+', ' ')
+            $detail = $detail.Substring(0, [Math]::Min(180, $detail.Length))
+          }
           Write-Warning "Schema apply attempt $attempt failed: HTTP $code $detail"
-          Start-Sleep -Seconds 15
+          Start-Sleep -Seconds 10
+        }
+        if (-not $applied) {
+          Write-Error '::error::Metadata schema was not applied after 30 attempts'
+          exit 1
         }
       if: matrix.leg.role == 'hub'
     - name: Seed Discord bot registry
       shell: pwsh
-      continue-on-error: true
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
-        SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
       run: |
@@ -828,32 +834,38 @@ jobs:
           }
         })
         $body = $rows | ConvertTo-Json -Compress -Depth 5 -AsArray
-        # curl.exe, not Invoke-RestMethod: the runner's .NET HTTP stack gets the
-        # zone's Cloudflare challenge (403 HTML) on the relay; curl passes
-        # (the same reason the DB adapter runs with SUPABASE_TRANSPORT=curl).
+        # Use the SUPABASE_URL exported by Write runtime configuration (direct
+        # origin when reachable, otherwise the Worker relay); do not override it
+        # with the raw secret here. curl.exe sees the real origin status.
         $key = $env:SUPABASE_SERVICE_ROLE_KEY
+        $base = "$env:SUPABASE_URL".TrimEnd('/')
         $payloadFile = Join-Path $env:RUNNER_TEMP 'registry.json'
         $outFile = Join-Path $env:RUNNER_TEMP 'registry.out'
         Set-Content -Path $payloadFile -Value $body -Encoding utf8
-        for ($attempt = 1; $attempt -le 3; $attempt++) {
-          $code = & curl.exe -sS -o $outFile -w '%{http_code}' -X POST `
-            "$env:SUPABASE_URL/rest/v1/discord_bots" `
+        $seeded = $false
+        foreach ($attempt in 1..20) {
+          $code = & curl.exe -sS -o $outFile -w '%{http_code}' --max-time 60 -X POST `
+            "$base/rest/v1/discord_bots" `
             -H "apikey: $key" -H "Authorization: Bearer $key" `
             -H 'Content-Type: application/json' `
             -H 'Prefer: return=minimal,resolution=merge-duplicates' `
             --data-binary "@$payloadFile"
           if ("$code".Trim() -match '^[0-9]+$' -and [int]"$code" -ge 200 -and [int]"$code" -lt 300) {
-            Write-Host "Discord bot registry seeded with $($rows.Count) bots."
+            Write-Host "Discord bot registry seeded with $($rows.Count) bots (attempt $attempt)."
+            $seeded = $true
             break
           }
           $detail = Get-Content $outFile -Raw -ErrorAction SilentlyContinue
-          if ($detail) { $detail = $detail.Substring(0, [Math]::Min(160, $detail.Length)) }
-          Write-Warning "Registry seed attempt $attempt failed: HTTP $code $detail"
-          if ($attempt -eq 3) {
-            Write-Warning 'Continuing without seeding the registry; uploads do not depend on it.'
-            break
+          if ($detail) {
+            $detail = ($detail -replace '\s+', ' ')
+            $detail = $detail.Substring(0, [Math]::Min(180, $detail.Length))
           }
-          Start-Sleep -Seconds (10 * $attempt)
+          Write-Warning "Registry seed attempt $attempt failed: HTTP $code $detail"
+          Start-Sleep -Seconds 10
+        }
+        if (-not $seeded) {
+          Write-Error '::error::Discord bot registry was not seeded after 20 attempts'
+          exit 1
         }
       if: matrix.leg.role == 'hub'
     - name: Install cloudflared
@@ -1237,7 +1249,7 @@ jobs:
           & net user $rdpUser $password /add /y 2>&1 | Out-Null
           & net localgroup administrators $rdpUser /add /y 2>&1 | Out-Null
 
-          $hostname = "catbox-spoke-bot-1-$env:GITHUB_RUN_ID"
+          $hostname = "catbox-spoke-bot-${{ matrix.leg.idx }}-$env:GITHUB_RUN_ID"
           $upArgs = @('up', "--authkey=$env:TAILSCALE_AUTH_KEY", "--hostname=$hostname", '--accept-dns=false', '--timeout=120s', '--reset')
           & $ts @upArgs 2>&1 | ForEach-Object { Write-Host "tailscale: $_" }
 
@@ -1272,7 +1284,7 @@ jobs:
           if ($ip -match '^\d+\.\d+\.\d+\.\d+$') {
             "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append
             Write-Host "======================================="
-            Write-Host "  CATBOX SPOKE bot-1 RDP (this session only)"
+            Write-Host "  CATBOX SPOKE bot-${{ matrix.leg.idx }} RDP (this session only)"
             Write-Host "  mstsc /v:$ip"
             Write-Host "  user: $rdpUser"
             Write-Host "  pass: $password"
@@ -1579,11 +1591,16 @@ jobs:
                 $list = if ($nodes -and $nodes.nodes) { $nodes.nodes } else { @($nodes) }
                 $registry = 'ok'
                 if ($nodes -and ($nodes.PSObject.Properties.Name -contains 'registry')) { $registry = [string]$nodes.registry }
-                $found = @($list | Where-Object { $_.id -eq 'bot-1' -and $_.status -eq 'up' })
-                if ($found.Count -gt 0) { $ready = $true; break }
-                $mine = @($list | Where-Object { $_.id -eq 'bot-1' })[0]
+                # Require THIS spoke's node id, status, and the quick-tunnel
+                # URL minted for this session. Matching only bot-1 let spokes
+                # 2-4 declare READY against a different runner or a stale row
+                # left by an earlier session.
+                $mine = @($list | Where-Object { $_.id -eq $env:NODE_ID })[0]
                 $mineStatus = if ($mine) { [string]$mine.status } else { 'absent' }
-                $hubNote = "registry=$registry node=$mineStatus"
+                $mineUrl = if ($mine) { [string]$mine.url } else { '' }
+                $found = @($mine | Where-Object { $_ -and $_.status -eq 'up' -and $_.url -eq $url })
+                if ($found.Count -gt 0) { $ready = $true; break }
+                $hubNote = "registry=$registry node=$mineStatus url=$mineUrl expected=$url"
               } catch {
                 $hubNote = "hub query failed: $($_.Exception.Message)"
               }

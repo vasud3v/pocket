@@ -33,6 +33,8 @@
 //   ARCHIVE_RECLAIM_MIN_SIZE_MB min object size in MiB to reclaim  (default 0)
 //   ARCHIVE_DEEP             1 to run the deep multi-part check   (default off)
 //   ARCHIVE_PAUSE_SECONDS    idle wait between cycles             (default 120)
+//   ARCHIVE_RETRY_SECONDS    first wait after a failed cycle      (default 15;
+//                            doubles per consecutive failure, capped at pause)
 //   ARCHIVE_ONCE             1 to run exactly one cycle and exit
 
 const { spawnSync } = require('child_process');
@@ -114,7 +116,7 @@ function preflight() {
     ['TG_BOT_TOKENS or TG_SESSION', process.env.TG_BOT_TOKENS || process.env.TG_SESSION],
   ].filter(([, value]) => !value);
   if (missing.length) {
-    log(`not configured yet (missing ${missing.map(([name]) => name).join(', ')}) — retrying in 5 min`);
+    log(`not configured yet (missing ${missing.map(([name]) => name).join(', ')}) — retrying shortly`);
     return false;
   }
   return true;
@@ -182,7 +184,7 @@ async function cycle(options, cycleNo = 1) {
   }
 
   writeCycleSummary(cycleNo, results, options);
-  return true;
+  return results.every(r => r.code === 0);
 }
 
 function writeCycleSummary(cycleNo, results, options) {
@@ -225,6 +227,7 @@ async function main() {
       : 0,
     deep: process.env.ARCHIVE_DEEP === '1',
     pause: num('ARCHIVE_PAUSE_SECONDS', 120),
+    retry: num('ARCHIVE_RETRY_SECONDS', 15),
     once: process.env.ARCHIVE_ONCE === '1',
   };
 
@@ -241,13 +244,15 @@ async function main() {
   process.on('SIGINT', () => { stopping = true; });
 
   let cycleNo = 0;
+  let failureStreak = 0;
   while (!stopping) {
     cycleNo += 1;
     log(`${C.cyan}${C.bold}━━━ Cycle #${cycleNo} ━━━${C.reset}`);
+    let cycleOk = false;
     const ready = preflight();
     if (ready) {
       try {
-        await cycle(options, cycleNo);
+        cycleOk = await cycle(options, cycleNo);
       } catch (error) {
         log(`${C.red}✗ cycle crashed:${C.reset} ${error && error.message}`);
       }
@@ -255,8 +260,22 @@ async function main() {
     if (options.once) break;
     const remaining = options.until - Date.now() / 1000;
     if (remaining < 180) break;
-    const wait = Math.min(options.pause, remaining - 60);
-    log(`idle ${Math.round(wait)}s — ${Math.round(remaining / 60)} min of session left`);
+    let wait;
+    if (cycleOk) {
+      failureStreak = 0;
+      wait = Math.min(options.pause, remaining - 60);
+      log(`idle ${Math.round(wait)}s — ${Math.round(remaining / 60)} min of session left`);
+    } else {
+      // A failed cycle (e.g. a pool bot hit FLOOD_WAIT or the preflight gate
+      // was not ready yet) should not sit out the full idle pause. Retry
+      // quickly with capped exponential backoff so the shard resumes as soon
+      // as the transient condition clears.
+      failureStreak += 1;
+      const retryBase = Math.max(5, options.retry);
+      const backoff = retryBase * (2 ** Math.min(failureStreak - 1, 6));
+      wait = Math.min(backoff, options.pause, remaining - 60);
+      log(`${C.yellow}cycle failed${C.reset} (streak ${failureStreak}) — retrying in ${Math.round(wait)}s`);
+    }
     // Sleep in slices so a SIGTERM does not wait out the whole pause.
     const wakeAt = Date.now() + wait * 1000;
     while (!stopping && Date.now() < wakeAt) await sleep(Math.min(5, wait));

@@ -554,8 +554,10 @@ if [ -s ./supabase-state.tar.zst ]; then
       fi
     fi
     if [ "$DO_HF" = 1 ]; then
-      date +%s > "$HF_MARKER"
       if bash utils/huggingface-backup.sh push ./supabase-state.tar.zst; then
+        # Only stamp the throttle marker on success so a transient failure is
+        # retried on the next snapshot instead of sitting out 30 minutes.
+        date +%s > "$HF_MARKER"
         [ -n "$CURRENT_HF_SHA" ] && printf '%s' "$CURRENT_HF_SHA" > "$HF_SHA_MARKER"
       else
         echo "  ⚠️  Hugging Face backup failed; other backups preserved"
