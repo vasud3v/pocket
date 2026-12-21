@@ -49,12 +49,8 @@ async function main() {
     limit: args.limit,
     max: args.max,
     page: args.page,
-    onProgress: args.quiet || args.json ? undefined : ({ phase, size, blobId, sources }) => {
-      if (phase === 'write' || phase === 'plan') process.stdout.write('.');
-      else if (phase === 'skip-needs-hash') process.stdout.write('h');
-    },
+    logger: args.quiet || args.json ? undefined : console,
   });
-  if (!args.quiet && !args.json) process.stdout.write('\n');
 
   if (args.json) {
     console.log(JSON.stringify({

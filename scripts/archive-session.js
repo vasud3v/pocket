@@ -79,8 +79,9 @@ function sleep(seconds) {
 // and ANSI status badges so each cycle stays easy to scan.
 function run(label, script, args) {
   const cmd = `node scripts/${script} ${args.join(' ')}`.trimEnd();
-  if (IS_GHA) console.log(`::group::${label} — ${cmd}`);
-  else log(`> ${label}: ${cmd}`);
+  // Keep every [tg-backup] line visible live (avoid leaving a ::group:: open
+  // while interleaved [discord:bot-N] lines stream concurrently).
+  log(`${C.cyan}${C.bold}▶ ${label}${C.reset} ${C.dim}(${cmd})${C.reset}`);
   const started = Date.now();
   // stderr goes to our stdout on purpose: fd 1 keeps both streams in archive.log.
   const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts', script), ...args], {
@@ -89,7 +90,6 @@ function run(label, script, args) {
     stdio: ['inherit', 'inherit', 1],
   });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
-  if (IS_GHA) console.log('::endgroup::');
   if (result.error) {
     if (IS_GHA) console.log(`::warning title=archive ${label}::Could not start: ${result.error.message}`);
     log(`${C.red}✗ ${label}${C.reset} could not start (${seconds}s): ${result.error.message}`);

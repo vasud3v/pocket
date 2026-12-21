@@ -42,44 +42,69 @@ async function applyManifest(db, manifest, options = {}) {
 
   const summary = { blobsCreated: 0, blobsExisting: 0, sourcesWritten: 0, skipped: 0, verified: 0 };
 
-  for (const blob of backfillOrder(manifest.blobs)) {
-    // A provisional blob has no identity yet: it becomes a real archive_blobs row
-    // in P4, after the stager has streamed the bytes and learned the hash. Writing
-    // a placeholder row here would create a second, different identity for the
-    // same bytes later.
-    if (blob.needsHash) {
-      summary.skipped += 1;
-      onProgress({ phase: 'skip-needs-hash', size: blob.size });
-      continue;
-    }
+  const allBlobs = backfillOrder(manifest.blobs);
+  let processed = 0;
+  const total = allBlobs.length;
+  const logger = options.logger || null;
+  let nextIdx = 0;
+  const writeWorkers = dryRun ? 1 : Math.min(8, Math.max(1, allBlobs.length));
 
-    const known = existing.get(blob.blobId);
-    if (known && known.state === 'verified') {
-      summary.verified += 1;
-      summary.blobsExisting += 1;
-    } else if (known) {
-      summary.blobsExisting += 1;
-    } else {
-      summary.blobsCreated += 1;
-    }
+  const worker = async () => {
+    for (;;) {
+      const idx = nextIdx++;
+      if (idx >= allBlobs.length) break;
+      const blob = allBlobs[idx];
+      // A provisional blob has no identity yet: it becomes a real archive_blobs row
+      // in P4, after the stager has streamed the bytes and learned the hash. Writing
+      // a placeholder row here would create a second, different identity for the
+      // same bytes later.
+      if (blob.needsHash) {
+        summary.skipped += 1;
+        processed += 1;
+        onProgress({ phase: 'skip-needs-hash', size: blob.size });
+        continue;
+      }
 
-    if (!dryRun) {
-      await db.archiveUpsertBlob({ blobId: blob.blobId, size: blob.size, mime: blob.mime });
-    }
+      const known = existing.get(blob.blobId);
+      if (known && known.state === 'verified') {
+        summary.verified += 1;
+        summary.blobsExisting += 1;
+        processed += 1;
+        if (logger && (processed % 100 === 0 || processed === total)) {
+          logger.log?.(`[scan] ${processed}/${total} blobs (${summary.blobsCreated} new, ${summary.verified} already verified)`);
+        }
+        continue;
+      }
+      if (known) {
+        summary.blobsExisting += 1;
+      } else {
+        summary.blobsCreated += 1;
+      }
 
-    for (const source of blob.sources) {
-      summary.sourcesWritten += 1;
-      if (dryRun) continue;
-      await db.archiveUpsertSource({
-        name: source.name,
-        blobId: blob.blobId,
-        storage: source.storage,
-        sourceRef: source.sourceRef,
-        reachable: 1,
-      });
+      if (!dryRun) {
+        await db.archiveUpsertBlob({ blobId: blob.blobId, size: blob.size, mime: blob.mime });
+      }
+
+      for (const source of blob.sources) {
+        summary.sourcesWritten += 1;
+        if (dryRun) continue;
+        await db.archiveUpsertSource({
+          name: source.name,
+          blobId: blob.blobId,
+          storage: source.storage,
+          sourceRef: source.sourceRef,
+          reachable: 1,
+        });
+      }
+      processed += 1;
+      if (logger && (processed % 50 === 0 || processed === total)) {
+        logger.log?.(`[scan] ${processed}/${total} blobs (${summary.blobsCreated} new, ${summary.verified} already verified)`);
+      }
+      onProgress({ phase: dryRun ? 'plan' : 'write', blobId: blob.blobId, size: blob.size, sources: blob.sources.length });
     }
-    onProgress({ phase: dryRun ? 'plan' : 'write', blobId: blob.blobId, size: blob.size, sources: blob.sources.length });
-  }
+  };
+
+  await Promise.all(Array.from({ length: writeWorkers }, worker));
 
   return summary;
 }
@@ -94,18 +119,30 @@ async function scan(db, options = {}) {
 
   let existing = new Map();
   if (typeof db.archiveGetBlob === 'function') {
-    existing = new Map();
-    for (const blob of manifest.blobs) {
-      if (!blob.blobId) continue;
-      const row = await db.archiveGetBlob(blob.blobId);
-      if (row) existing.set(blob.blobId, row);
-    }
+    const withId = manifest.blobs.filter(blob => Boolean(blob.blobId));
+    let checked = 0;
+    let nextIdx = 0;
+    const readWorkers = Math.min(10, Math.max(1, withId.length));
+    await Promise.all(Array.from({ length: readWorkers }, async () => {
+      for (;;) {
+        const idx = nextIdx++;
+        if (idx >= withId.length) break;
+        const blob = withId[idx];
+        const row = await db.archiveGetBlob(blob.blobId);
+        if (row) existing.set(blob.blobId, row);
+        checked += 1;
+        if (options.logger && (checked % 100 === 0 || checked === withId.length)) {
+          options.logger.log?.(`[scan] checked ${checked}/${withId.length} existing blob(s)`);
+        }
+      }
+    }));
   }
 
   const applied = await applyManifest(db, manifest, {
     dryRun: Boolean(options.dryRun),
     existing,
     onProgress: options.onProgress,
+    logger: options.logger,
   });
 
   return { rows: rows.length, report, manifest, applied, dryRun: Boolean(options.dryRun) };
