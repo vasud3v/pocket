@@ -339,6 +339,33 @@ async function serveFromArchive({
   }
 }
 
+function getArchivePoolSnapshot(env = process.env) {
+  const { parseBotTokens } = require('./tg');
+  const configuredBots = parseBotTokens(env.TG_BOT_TOKENS).length;
+  const hasSession = Boolean(env.TG_SESSION);
+  const enabled = hasArchiveCredentials(env);
+  const mode = configuredBots > 0 ? 'bot-pool' : (hasSession ? 'user-session' : 'unconfigured');
+  const healthyBots = sharedDriver && typeof sharedDriver.getHealthyCount === 'function'
+    ? sharedDriver.getHealthyCount()
+    : (sharedDriver ? 1 : null);
+  const poolSize = sharedDriver && typeof sharedDriver.poolSize === 'number'
+    ? sharedDriver.poolSize
+    : (configuredBots || (hasSession ? 1 : 0));
+  return {
+    enabled,
+    mode,
+    configuredBots,
+    poolSize,
+    healthyBots,
+    driverConnected: Boolean(sharedDriver),
+    activeStreams,
+    floodWaitSeconds: getFloodWaitRemainingSeconds(),
+    serveEnabled: env.ARCHIVE_SERVE !== '0',
+    reclaimMode: env.ARCHIVE_RECLAIM_HF || 'apply',
+    maxStreams: maxConcurrentStreams(env),
+  };
+}
+
 module.exports = {
   parseRange,
   planPart,
@@ -354,6 +381,7 @@ module.exports = {
   recordFloodWait,
   getFloodWaitRemainingSeconds,
   clearFloodWait,
+  getArchivePoolSnapshot,
   getActiveStreamCount: () => activeStreams,
   TG_ALIGN,
   DEFAULT_MAX_CONCURRENT_STREAMS,

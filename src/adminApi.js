@@ -359,6 +359,40 @@ function register(app) {
     try { journal = await db.journalStats(); } catch { journal = null; }
     let discord = null;
     try { discord = getStorage().stats ? getStorage().stats() : null; } catch { discord = null; }
+    let telegramArchive = null;
+    try {
+      const { getArchivePoolSnapshot } = require('./archive/telegramSource');
+      const pool = getArchivePoolSnapshot();
+      let archive = null;
+      if (typeof db.archiveStats === 'function') {
+        const raw = await db.archiveStats();
+        const byState = new Map((raw.byState || []).map(row => [row.state, row]));
+        const verified = byState.get('verified') || { files: 0, bytes: 0 };
+        const pending = byState.get('pending') || { files: 0, bytes: 0 };
+        const failed = byState.get('failed') || { files: 0, bytes: 0 };
+        archive = {
+          verifiedFiles: Number(verified.files) || 0,
+          verifiedBytes: Number(verified.bytes) || 0,
+          pendingFiles: Number(pending.files) || 0,
+          failedFiles: Number(failed.files) || 0,
+          parts: Number(raw.parts && raw.parts.parts) || 0,
+          partsBytes: Number(raw.parts && raw.parts.bytes) || 0,
+          sourcesTotal: Number(raw.sources && raw.sources.total) || 0,
+          sourcesReachable: Number(raw.sources && raw.sources.reachable) || 0,
+        };
+      }
+      let reclaimed = null;
+      try {
+        if (typeof db.rawSelect === 'function') {
+          const rows = await db.rawSelect('files', 'select=size&original_dropped=eq.true');
+          reclaimed = {
+            files: rows.length,
+            bytes: rows.reduce((sum, row) => sum + (Number(row.size) || 0), 0),
+          };
+        }
+      } catch { reclaimed = null; }
+      telegramArchive = { pool, archive, reclaimed };
+    } catch { telegramArchive = null; }
     res.json({
       ok: true,
       backend: db.backend || 'unknown',
@@ -376,6 +410,7 @@ function register(app) {
       counts,
       journal,
       discord,
+      telegramArchive,
       storyboard: require('./storyboard').metrics(),
     });
   }));

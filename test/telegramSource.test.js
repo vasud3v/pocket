@@ -19,6 +19,7 @@ const {
   getFloodWaitRemainingSeconds,
   getActiveStreamCount,
   hasArchiveCredentials,
+  getArchivePoolSnapshot,
   TG_ALIGN,
 } = require('../src/archive/telegramSource');
 const { parseBotTokens, createBotPoolDriver } = require('../src/archive/tg');
@@ -326,4 +327,36 @@ test('createBotPoolDriver round-robins and rotates past FLOOD_WAIT and dead toke
   assert.deepEqual(calls, ['111111', '333333']);
   assert.equal(pool.getHealthyCount(), 1, 'bot 1 cooling down, bot 2 dead, only bot 3 healthy');
   await pool.close();
+});
+
+test('getArchivePoolSnapshot reports bot-pool, user-session, and unconfigured states', () => {
+  clearFloodWait();
+  const tok1 = '111111:AAAAAAAAAAAAAAAAAAAAAA';
+  const tok2 = '222222:BBBBBBBBBBBBBBBBBBBBBB';
+  const poolSnap = getArchivePoolSnapshot({
+    TG_API_ID: '1',
+    TG_API_HASH: 'h',
+    TG_BOT_TOKENS: `${tok1},${tok2}`,
+    ARCHIVE_SERVE: '1',
+    ARCHIVE_RECLAIM_HF: 'apply',
+  });
+  assert.equal(poolSnap.enabled, true);
+  assert.equal(poolSnap.mode, 'bot-pool');
+  assert.equal(poolSnap.configuredBots, 2);
+  assert.equal(poolSnap.serveEnabled, true);
+  assert.equal(poolSnap.reclaimMode, 'apply');
+
+  const userSnap = getArchivePoolSnapshot({
+    TG_API_ID: '1',
+    TG_API_HASH: 'h',
+    TG_SESSION: 'sess',
+    ARCHIVE_SERVE: '0',
+  });
+  assert.equal(userSnap.enabled, true);
+  assert.equal(userSnap.mode, 'user-session');
+  assert.equal(userSnap.serveEnabled, false);
+
+  const offSnap = getArchivePoolSnapshot({});
+  assert.equal(offSnap.enabled, false);
+  assert.equal(offSnap.mode, 'unconfigured');
 });

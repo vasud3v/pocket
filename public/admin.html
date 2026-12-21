@@ -683,6 +683,20 @@
           `<div class="card"><div class="label">${esc(name)}</div><div class="value">${count === null ? '—' : esc(count)}</div></div>`).join('');
         const pause = data.runtime && data.runtime.uploadsPaused;
         const sb = data.storyboard || {};
+        const tg = data.telegramArchive || null;
+        const tgPool = (tg && tg.pool) || {};
+        const tgArc = (tg && tg.archive) || {};
+        const tgRec = (tg && tg.reclaimed) || null;
+        const tgPoolLabel = tgPool.mode === 'bot-pool'
+          ? (tgPool.driverConnected
+            ? `${tgPool.healthyBots ?? tgPool.poolSize}/${tgPool.poolSize} healthy`
+            : `${tgPool.configuredBots} configured`)
+          : (tgPool.mode === 'user-session' ? 'User session' : 'Off');
+        const tgPoolStatus = !tgPool.enabled
+          ? 'unknown'
+          : (tgPool.floodWaitSeconds > 0
+            ? 'draining'
+            : (tgPool.healthyBots === 0 ? 'down' : 'healthy'));
         $('view-overview').innerHTML = `
           <div class="cards">
             <div class="card"><div class="label">Backend</div><div class="value" style="font-size:18px">${esc(data.backend)}</div></div>
@@ -691,6 +705,41 @@
             <div class="card"><div class="label">429 rate</div><div class="value">${data.discord ? esc((data.discord.rateLimitPct || 0) + '%') : '—'}</div></div>
             <div class="card"><div class="label">Journal backlog</div><div class="value">${data.journal ? esc(data.journal.unresolved) : '—'}</div></div>
           </div>
+          ${tg ? `
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Telegram archive</h3>
+              <div class="toolbar">
+                ${tag(tgPoolStatus)}
+                <span class="pill">${tgPool.serveEnabled ? 'Serve: ON' : 'Serve: OFF'}</span>
+                <span class="pill">HF reclaim: ${esc(tgPool.reclaimMode || '—')}</span>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="cards" style="margin-bottom:0">
+                <div class="card">
+                  <div class="label">Files on Telegram</div>
+                  <div class="value">${esc(tgArc.verifiedFiles ?? '—')}</div>
+                  <div class="label">${tgArc.verifiedBytes !== undefined ? esc(human(tgArc.verifiedBytes)) : '—'} · ${esc(tgArc.parts ?? 0)} parts</div>
+                </div>
+                <div class="card">
+                  <div class="label">HF space freed</div>
+                  <div class="value">${tgRec ? esc(human(tgRec.bytes)) : '—'}</div>
+                  <div class="label">${tgRec ? `${esc(tgRec.files)} served file(s) reclaimed` : 'tracking unavailable'}</div>
+                </div>
+                <div class="card">
+                  <div class="label">Bot pool health</div>
+                  <div class="value" style="font-size:18px">${esc(tgPoolLabel)}</div>
+                  <div class="label">${esc(tgPool.activeStreams || 0)}/${esc(tgPool.maxStreams || 4)} active stream(s)</div>
+                </div>
+                <div class="card">
+                  <div class="label">Queue</div>
+                  <div class="value">${esc(tgArc.pendingFiles ?? '—')}</div>
+                  <div class="label">${esc(tgArc.failedFiles ?? 0)} failed · ${tgPool.floodWaitSeconds > 0 ? `flood wait ${esc(tgPool.floodWaitSeconds)}s` : 'no flood wait'}</div>
+                </div>
+              </div>
+            </div>
+          </div>` : ''}
           <div class="cards">
             <div class="card"><div class="label">Storyboards rendered</div><div class="value">${esc(sb.generated || 0)}</div><div class="label">${esc(sb.failed || 0)} failed</div></div>
             <div class="card"><div class="label">Storyboard queue</div><div class="value">${esc((sb.active || 0) + (sb.queued || 0))}</div><div class="label">${esc(sb.active || 0)} active</div></div>
