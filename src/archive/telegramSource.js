@@ -17,6 +17,86 @@ const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 
 const TG_ALIGN = 4096;
+const DEFAULT_MAX_CONCURRENT_STREAMS = 4;
+
+// Process-wide singleton driver + flood/concurrency state. A FLOOD_WAIT penalty
+// applies to the entire Telegram account, so every concurrent HTTP request must
+// share one circuit breaker instead of continuing to hammer the DC.
+let sharedDriver = null;
+let sharedDriverPromise = null;
+let floodUntilMs = 0;
+let activeStreams = 0;
+
+function hasArchiveCredentials(env = process.env) {
+  return Boolean(env.TG_API_ID && env.TG_API_HASH && env.TG_SESSION);
+}
+
+function maxConcurrentStreams(env = process.env) {
+  const n = Number(env.ARCHIVE_MAX_CONCURRENT_STREAMS);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_MAX_CONCURRENT_STREAMS;
+}
+
+function parseFloodWaitSeconds(error) {
+  if (!error) return 0;
+  const direct = Number(error.seconds || error.retryAfter || 0);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const text = String(error.message || error);
+  const match = /FLOOD_(?:PREMIUM_)?WAIT_(\d+)/i.exec(text);
+  return match ? Number(match[1]) : 0;
+}
+
+function isFileReferenceExpired(error) {
+  return /FILE_REFERENCE_(EXPIRED|INVALID|EMPTY)/i.test(String((error && error.message) || error));
+}
+
+function recordFloodWait(seconds, now = Date.now()) {
+  const waitMs = (Math.max(1, Number(seconds) || 1) + 2) * 1000;
+  floodUntilMs = Math.max(floodUntilMs, now + waitMs);
+  return Math.ceil((floodUntilMs - now) / 1000);
+}
+
+function getFloodWaitRemainingSeconds(now = Date.now()) {
+  return floodUntilMs > now ? Math.ceil((floodUntilMs - now) / 1000) : 0;
+}
+
+function clearFloodWait() {
+  floodUntilMs = 0;
+}
+
+async function getSharedDriver(options = {}) {
+  if (sharedDriver) return sharedDriver;
+  if (!options.driverFactory && !hasArchiveCredentials()) return null;
+  if (!sharedDriverPromise) {
+    const factory = options.driverFactory || (async () => {
+      const { createMtcuteDriver } = require('./tg');
+      return createMtcuteDriver({
+        apiId: process.env.TG_API_ID,
+        apiHash: process.env.TG_API_HASH,
+        session: process.env.TG_SESSION,
+      });
+    });
+    sharedDriverPromise = Promise.resolve()
+      .then(factory)
+      .then(driver => {
+        sharedDriver = driver;
+        return driver;
+      })
+      .catch(err => {
+        sharedDriverPromise = null;
+        throw err;
+      });
+  }
+  return sharedDriverPromise;
+}
+
+async function resetSharedDriver() {
+  const current = sharedDriver;
+  sharedDriver = null;
+  sharedDriverPromise = null;
+  if (current && typeof current.close === 'function') {
+    await current.close().catch(() => {});
+  }
+}
 
 /**
  * Parse an HTTP Range header against a known size.
@@ -120,7 +200,26 @@ async function resolveBlobForName(db, name) {
  * driver; without credentials the request fails with a clear message instead of
  * silently pretending the file exists.
  */
-async function serveFromArchive({ db, driver, req, res, row, blob }) {
+async function serveFromArchive({
+  db,
+  driver,
+  req,
+  res,
+  row,
+  blob,
+  mime = null,
+  cacheControl = null,
+  contentDisposition = null,
+  varyAccept = false,
+  maxStreams = maxConcurrentStreams(),
+}) {
+  const floodWait = getFloodWaitRemainingSeconds();
+  if (floodWait > 0) {
+    res.setHeader('Retry-After', String(floodWait));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(503).type('text/plain').send('Archive is briefly cooling down. Please retry shortly.');
+  }
+
   const size = Number(blob.size) || Number(row.size) || 0;
   const range = parseRange(req.headers.range, size);
   if (range && range.invalid) {
@@ -129,32 +228,124 @@ async function serveFromArchive({ db, driver, req, res, row, blob }) {
   }
   const { start, end } = range || { start: 0, end: Math.max(0, size - 1) };
 
-  res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Type', row.mime || 'application/octet-stream');
-  res.setHeader('Content-Length', String(end - start + 1));
-  if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
-  res.status(range ? 206 : 200);
-  if (req.method === 'HEAD') return res.end();
+  const setOkHeaders = () => {
+    res.setHeader('X-Archive', '1');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', mime || row.mime || 'application/octet-stream');
+    res.setHeader('Content-Length', String(end - start + 1));
+    if (contentDisposition) res.setHeader('Content-Disposition', contentDisposition);
+    if (cacheControl) res.setHeader('Cache-Control', cacheControl);
+    if (varyAccept) res.setHeader('Vary', 'Accept');
+    if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+    res.status(range ? 206 : 200);
+  };
+
+  if (req.method === 'HEAD') {
+    setOkHeaders();
+    return res.end();
+  }
+
+  if (activeStreams >= maxStreams) {
+    res.setHeader('Retry-After', '3');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(503).type('text/plain').send('Archive is busy serving other streams. Please retry shortly.');
+  }
 
   const parts = await db.archivePartsFor(blob.blob_id);
   const steps = planStream(parts, { start, end });
   if (!steps.length) throw new Error('no archive part covers the requested range');
 
-  for (let i = 0; i < steps.length; i += 1) {
-    const { part, plan } = steps[i];
-    const stream = await driver.downloadNodeStream({
-      channel: { id: part.channel_id, accessHash: part.access_hash },
-      messageId: Number(part.message_id),
-      offset: plan.offset,
-      limit: plan.limit,
-      fileSize: Number(part.size) || undefined,
-    });
-    // end:false keeps the response open across part boundaries; only the final
-    // part is allowed to finish the response. pipeline keeps backpressure honest.
-    await pipeline(stream, dropBytes(plan.skip), res, { end: i === steps.length - 1 });
+  activeStreams += 1;
+  let currentStream = null;
+  let closed = false;
+  const onClose = () => {
+    closed = true;
+    if (currentStream && typeof currentStream.destroy === 'function') {
+      currentStream.destroy();
+    }
+  };
+  res.on('close', onClose);
+
+  let headersSentForBody = false;
+  try {
+    for (let i = 0; i < steps.length; i += 1) {
+      if (closed) break;
+      const { part, plan } = steps[i];
+      const openPart = () => driver.downloadNodeStream({
+        channel: { id: part.channel_id, accessHash: part.access_hash },
+        messageId: Number(part.message_id),
+        offset: plan.offset,
+        limit: plan.limit,
+        fileSize: Number(part.size) || undefined,
+      });
+
+      let stream;
+      try {
+        stream = await openPart();
+      } catch (error) {
+        if (isFileReferenceExpired(error)) {
+          stream = await openPart();
+        } else {
+          throw error;
+        }
+      }
+
+      if (closed) {
+        if (stream && typeof stream.destroy === 'function') stream.destroy();
+        break;
+      }
+
+      if (!headersSentForBody) {
+        setOkHeaders();
+        headersSentForBody = true;
+      }
+
+      currentStream = stream;
+      // end:false keeps the response open across part boundaries; only the final
+      // part is allowed to finish the response. pipeline keeps backpressure honest.
+      await pipeline(stream, dropBytes(plan.skip), res, { end: i === steps.length - 1 });
+      currentStream = null;
+    }
+  } catch (error) {
+    const waitSeconds = parseFloodWaitSeconds(error);
+    if (waitSeconds > 0) {
+      const retryAfter = recordFloodWait(waitSeconds);
+      if (!res.headersSent) {
+        res.setHeader('Retry-After', String(retryAfter));
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(503).type('text/plain').send('Archive is briefly cooling down. Please retry shortly.');
+      }
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    if (closed) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    throw error;
+  } finally {
+    activeStreams = Math.max(0, activeStreams - 1);
+    res.off('close', onClose);
   }
 }
 
 module.exports = {
-  parseRange, planPart, planStream, dropBytes, resolveBlobForName, serveFromArchive, TG_ALIGN,
+  parseRange,
+  planPart,
+  planStream,
+  dropBytes,
+  resolveBlobForName,
+  serveFromArchive,
+  hasArchiveCredentials,
+  getSharedDriver,
+  resetSharedDriver,
+  parseFloodWaitSeconds,
+  isFileReferenceExpired,
+  recordFloodWait,
+  getFloodWaitRemainingSeconds,
+  clearFloodWait,
+  getActiveStreamCount: () => activeStreams,
+  TG_ALIGN,
+  DEFAULT_MAX_CONCURRENT_STREAMS,
 };

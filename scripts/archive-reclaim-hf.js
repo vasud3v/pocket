@@ -12,19 +12,27 @@
 // Only then is the HF object deleted (Discord is never touched) and the row is
 // flagged original_dropped, exactly like the existing derivative economy.
 //
-// Usage: node scripts/archive-reclaim-hf.js [--dry-run|--apply] [--max 5] [--min-size-mb 50]
+// Usage: node scripts/archive-reclaim-hf.js [--dry-run|--apply] [--max 5] [--min-size-mb 50] [--no-require-preview]
 
 const fs = require('fs');
 
 const { formatBytes } = require('../src/archive/inventory');
 
 function parseArgs(argv) {
-  const args = { dryRun: true, max: 5, minSize: 50 * 1024 * 1024, help: false };
+  const args = {
+    dryRun: true,
+    max: 5,
+    minSize: 50 * 1024 * 1024,
+    requirePreview: process.env.ARCHIVE_SERVE !== '1',
+    help: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--apply') args.dryRun = false;
     else if (argv[i] === '--dry-run') args.dryRun = true;
     else if (argv[i] === '--max') args.max = Math.max(1, parseInt(argv[++i], 10) || 5);
     else if (argv[i] === '--min-size-mb') args.minSize = Math.max(0, parseInt(argv[++i], 10) || 0) * 1024 * 1024;
+    else if (argv[i] === '--no-require-preview') args.requirePreview = false;
+    else if (argv[i] === '--require-preview') args.requirePreview = true;
     else if (argv[i] === '--help' || argv[i] === '-h') args.help = true;
   }
   return args;
@@ -71,11 +79,12 @@ async function candidates(db) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log('Usage: node scripts/archive-reclaim-hf.js [--dry-run|--apply] [--max 5] [--min-size-mb 50]');
+    console.log('Usage: node scripts/archive-reclaim-hf.js [--dry-run|--apply] [--max 5] [--min-size-mb 50] [--no-require-preview]');
     return;
   }
 
   const db = require('../src/dbAdapter');
+  const mediaCache = require('../src/mediaCache');
   const list = (await candidates(db))
     .filter(entry => Number(entry.served ? entry.served.size : entry.blob.size) >= args.minSize
       && !(entry.served && entry.served.original_dropped))
@@ -109,21 +118,25 @@ async function main() {
       }
 
       if (served) {
-        // Gate 3a: a video keeps its HF copy until the ladder has produced
-        // renditions from it.
-        if (String(served.mime || '').startsWith('video/')) {
-          const renditions = await db.archiveRenditionsFor(blob.blob_id);
-          if (!renditions.length) {
-            console.log(`keep  ${label}  no renditions yet — HF copy stays until the ladder runs`);
+        if (args.requirePreview) {
+          // Gate 3a: a video keeps its HF copy until the ladder has produced
+          // renditions from it.
+          if (String(served.mime || '').startsWith('video/')) {
+            const renditions = await db.archiveRenditionsFor(blob.blob_id);
+            if (!renditions.length) {
+              console.log(`keep  ${label}  no renditions yet — HF copy stays until the ladder runs`);
+              continue;
+            }
+          }
+          // Gate 3b: after the original object is gone the app must still serve
+          // something. The proven fallback is the preview object (original_dropped),
+          // which stays on HF by design in this stage.
+          if (!served.preview_key || served.preview_status !== 'ready') {
+            console.log(`keep  ${label}  no ready preview to serve instead — HF copy stays`);
             continue;
           }
-        }
-        // Gate 3b: after the original object is gone the app must still serve
-        // something. The proven fallback is the preview object (original_dropped),
-        // which stays on HF by design in this stage.
-        if (!served.preview_key || served.preview_status !== 'ready') {
-          console.log(`keep  ${label}  no ready preview to serve instead — HF copy stays`);
-          continue;
+        } else {
+          console.log(`  ${label}  served file: Telegram serving enabled, skipping duplicate HF preview requirement`);
         }
       } else {
         console.log(`  ${label}  orphan object: not served by anything, deletion is zero-risk`);
@@ -141,10 +154,18 @@ async function main() {
       try {
         await pool.removeObject(accountId, objectKey, size);
       } catch (error) {
-        console.log(`keep  ${label}  HF delete failed: ${String(error.message || error).slice(0, 80)}`);
-        continue;
+        const msg = String(error.message || error);
+        const alreadyGone = /(^|[^0-9])404([^0-9]|$)|not found|no such key/i.test(msg);
+        if (!alreadyGone) {
+          console.log(`keep  ${label}  HF delete failed: ${msg.slice(0, 80)}`);
+          continue;
+        }
+        console.log(`  ${label}  HF object already absent (404), marking original_dropped`);
       }
-      if (served) await db.setFilePreview(served.name, { originalDropped: true });
+      if (served) {
+        await db.setFilePreview(served.name, { originalDropped: true });
+        await mediaCache.invalidate(served.name).catch(() => {});
+      }
       console.log(`reclaimed ${label}  (Telegram copy round-trip verified)`);
       freed += size;
       reclaimed += 1;

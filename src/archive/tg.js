@@ -534,6 +534,42 @@ async function createMtcuteDriver(options = {}) {
     return recovered || peer(channel);
   }
 
+  // Bounded cache of message.media handles so video scrubbing (many byte-range
+  // requests per second) does not call tg.getMessages() on every range and trip
+  // FLOOD_WAIT. Expired file references are refreshed once on demand below.
+  const MEDIA_CACHE_TTL_MS = 20 * 60 * 1000;
+  const MEDIA_CACHE_MAX = 500;
+  const messageMediaCache = new Map();
+  function mediaCacheKey(channel, messageId) {
+    return `${bareChannelId(channel.id)}:${Number(messageId)}`;
+  }
+  function getCachedMedia(channel, messageId) {
+    const key = mediaCacheKey(channel, messageId);
+    const entry = messageMediaCache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      messageMediaCache.delete(key);
+      return null;
+    }
+    return entry.media;
+  }
+  function setCachedMedia(channel, messageId, media) {
+    if (messageMediaCache.size >= MEDIA_CACHE_MAX) {
+      const oldestKey = messageMediaCache.keys().next().value;
+      if (oldestKey !== undefined) messageMediaCache.delete(oldestKey);
+    }
+    messageMediaCache.set(mediaCacheKey(channel, messageId), {
+      media,
+      expiresAt: Date.now() + MEDIA_CACHE_TTL_MS,
+    });
+  }
+  function clearCachedMedia(channel, messageId) {
+    messageMediaCache.delete(mediaCacheKey(channel, messageId));
+  }
+  function isFileReferenceExpired(error) {
+    return /FILE_REFERENCE_(EXPIRED|INVALID|EMPTY)/i.test(String((error && error.message) || error));
+  }
+
   // Exported for the smoke test below: the media shape is the one place where a
   // library upgrade can silently change behaviour (a "video" that arrives as an
   // opaque file does not stream; a "document" that arrives as a video gets
@@ -629,14 +665,32 @@ async function createMtcuteDriver(options = {}) {
     },
     // ranged read for serving: maps an HTTP byte range onto Telegram's own
     // offset/limit download. offset must be 4 KiB aligned — the caller aligns.
+    // Reuses cached message.media and transparently refreshes once on
+    // FILE_REFERENCE_EXPIRED.
     async downloadNodeStream({ channel, messageId, offset, limit, fileSize }) {
-      const [message] = await tg.getMessages(await durablePeer(channel), [messageId]);
-      if (!message || !message.media) throw new Error(`downloadNodeStream: message ${messageId} has no media`);
       const params = {};
       if (Number.isFinite(offset) && offset > 0) params.offset = offset;
       if (Number.isFinite(limit) && limit > 0) params.limit = limit;
       if (Number.isFinite(fileSize) && fileSize > 0) params.fileSize = fileSize;
-      return tg.downloadAsNodeStream(message.media, params);
+
+      const fetchMedia = async () => {
+        const [message] = await tg.getMessages(await durablePeer(channel), [messageId]);
+        if (!message || !message.media) throw new Error(`downloadNodeStream: message ${messageId} has no media`);
+        setCachedMedia(channel, messageId, message.media);
+        return message.media;
+      };
+
+      let media = getCachedMedia(channel, messageId);
+      if (!media) media = await fetchMedia();
+
+      try {
+        return tg.downloadAsNodeStream(media, params);
+      } catch (error) {
+        if (!isFileReferenceExpired(error)) throw error;
+        clearCachedMedia(channel, messageId);
+        media = await fetchMedia();
+        return tg.downloadAsNodeStream(media, params);
+      }
     },
     // Recover an inputPeer for a channel we know the id of but not the hash of
     // (for example a channel record written by an older build). Dialogs carry the

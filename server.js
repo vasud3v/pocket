@@ -41,6 +41,7 @@ const hls = require('./src/hls');
 require('./src/discordDerivative');
 const cache = require('./src/cache');
 const edgePurge = require('./src/edgePurge');
+const telegramSource = require('./src/archive/telegramSource');
 
 const app = express();
 app.disable('x-powered-by');
@@ -1106,7 +1107,7 @@ async function serveFile(req, res) {
     mediaCache.invalidate(name).catch(() => {});
     return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
   }
-  if (!row.cdn_url) {
+  if (!row.cdn_url && !row.original_dropped) {
     mediaCache.invalidate(name).catch(() => {});
     return res.status(503).type('text/plain').send('This file is still being uploaded. Try again shortly.');
   }
@@ -1127,6 +1128,54 @@ async function serveFile(req, res) {
   if (req.method === 'GET' && req.query.stream !== '1' && !req.query.original && isWatchPageRequest(req, row)) {
     return sendWatchPage(req, res, row);
   }
+
+  // Serve directly from the verified Telegram archive when the Hugging Face
+  // original has been reclaimed (original_dropped) or when ARCHIVE_SERVE=1 is
+  // enabled. Existing watch-page / <video> / <img> / ?download=1 links all work
+  // unchanged with HTTP Range (206) seeking and Cloudflare edge caching.
+  const wantArchive = !wantHls && !req.query.q
+    && (Boolean(row.original_dropped) || process.env.ARCHIVE_SERVE === '1')
+    && telegramSource.hasArchiveCredentials();
+  if (wantArchive) {
+    try {
+      const archived = await telegramSource.resolveBlobForName(db, name);
+      if (archived && archived.blob) {
+        const driver = await telegramSource.getSharedDriver();
+        if (driver) {
+          const archiveMime = util.resolveMime(row.mime, row.original_name, row.name);
+          const archiveSavedName = downloadNameFor(row, null);
+          const contentDisposition = req.query.download === '1'
+            ? `attachment; filename="${archiveSavedName}"; filename*=UTF-8''${encodeURIComponent(archiveSavedName)}`
+            : null;
+          const deterministic = req.query.stream === '1' || req.query.original === '1';
+          return await telegramSource.serveFromArchive({
+            db,
+            driver,
+            req,
+            res,
+            row,
+            blob: archived.blob,
+            mime: archiveMime,
+            cacheControl: fileCacheControl(row.expires_at),
+            contentDisposition,
+            varyAccept: !deterministic,
+          });
+        }
+      }
+    } catch (err) {
+      console.error('telegram archive serve failed:', err);
+      if (res.headersSent) return res.end();
+      if (row.original_dropped && !row.preview_key) {
+        return res.status(503).type('text/plain').send('This file is temporarily unavailable from the archive. Please try again.');
+      }
+      // Fall through to the normal HF/Discord path if the primary copy still exists.
+    }
+  }
+  if (!row.cdn_url) {
+    mediaCache.invalidate(name).catch(() => {});
+    return res.status(503).type('text/plain').send('This file is still being uploaded. Try again shortly.');
+  }
+
   let resolved;
   try {
     // One resolution per (file, quality) instead of one per range request.

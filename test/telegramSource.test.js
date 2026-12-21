@@ -5,8 +5,52 @@
 // without touching Telegram.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseRange, planPart, planStream, dropBytes, TG_ALIGN } = require('../src/archive/telegramSource');
-const { Transform } = require('stream');
+const { EventEmitter } = require('events');
+const { PassThrough, Readable, Transform } = require('stream');
+const {
+  parseRange,
+  planPart,
+  planStream,
+  dropBytes,
+  serveFromArchive,
+  parseFloodWaitSeconds,
+  isFileReferenceExpired,
+  clearFloodWait,
+  getFloodWaitRemainingSeconds,
+  getActiveStreamCount,
+  TG_ALIGN,
+} = require('../src/archive/telegramSource');
+
+function mockReq({ method = 'GET', headers = {} } = {}) {
+  return { method, headers };
+}
+
+function mockRes() {
+  const headers = {};
+  const chunks = [];
+  const res = new PassThrough();
+  res.headers = headers;
+  res.statusCode = 200;
+  res.headersSent = false;
+  res.setHeader = (k, v) => { headers[k.toLowerCase()] = String(v); };
+  res.getHeader = k => headers[k.toLowerCase()];
+  res.status = code => { res.statusCode = code; return res; };
+  res.type = ct => { res.setHeader('content-type', ct); return res; };
+  res.send = body => {
+    res.headersSent = true;
+    if (body !== undefined) chunks.push(Buffer.isBuffer(body) ? body : Buffer.from(String(body)));
+    res.end();
+    return res;
+  };
+  const origWrite = res.write.bind(res);
+  res.write = (chunk, encoding, cb) => {
+    res.headersSent = true;
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    return origWrite(chunk, encoding, cb);
+  };
+  res.body = () => Buffer.concat(chunks);
+  return res;
+}
 
 function collect(stream) {
   return new Promise((resolve, reject) => {
@@ -65,4 +109,160 @@ test('dropBytes removes exactly the aligned padding', async () => {
   assert.deepEqual([...out], [3, 4, 5, 6, 7, 8]);
   const none = await collect(Transform.from([Buffer.from('ab')]).pipe(dropBytes(0)));
   assert.equal(none.toString(), 'ab');
+});
+
+test('parseFloodWaitSeconds and isFileReferenceExpired recognise MTProto errors', () => {
+  assert.equal(parseFloodWaitSeconds(new Error('420 FLOOD_WAIT_15')), 15);
+  assert.equal(parseFloodWaitSeconds(new Error('420 FLOOD_PREMIUM_WAIT_7')), 7);
+  assert.equal(parseFloodWaitSeconds({ seconds: 12 }), 12);
+  assert.equal(parseFloodWaitSeconds(new Error('unrelated')), 0);
+  assert.equal(isFileReferenceExpired(new Error('400 FILE_REFERENCE_EXPIRED')), true);
+  assert.equal(isFileReferenceExpired(new Error('FILE_REFERENCE_INVALID')), true);
+  assert.equal(isFileReferenceExpired(new Error('timeout')), false);
+});
+
+test('serveFromArchive sets archive/cache/download headers and streams range 206', async () => {
+  clearFloodWait();
+  const payload = Buffer.from('0123456789abcdef');
+  const db = {
+    archivePartsFor: async () => [{ part_no: 1, channel_id: '123', message_id: 9, access_hash: '1', size: payload.length }],
+  };
+  const driver = {
+    downloadNodeStream: async ({ offset, limit }) => Readable.from([payload.subarray(offset, offset + limit)]),
+  };
+  const req = mockReq({ headers: { range: 'bytes=4-9' } });
+  const res = mockRes();
+  await serveFromArchive({
+    db,
+    driver,
+    req,
+    res,
+    row: { mime: 'video/mp4', size: payload.length },
+    blob: { blob_id: 'abc', size: payload.length },
+    mime: 'video/mp4',
+    cacheControl: 'public, max-age=31536000, immutable',
+    contentDisposition: 'attachment; filename="clip.mp4"',
+    varyAccept: false,
+  });
+  assert.equal(res.statusCode, 206);
+  assert.equal(res.getHeader('x-archive'), '1');
+  assert.equal(res.getHeader('x-content-type-options'), 'nosniff');
+  assert.equal(res.getHeader('content-range'), 'bytes 4-9/16');
+  assert.equal(res.getHeader('content-length'), '6');
+  assert.equal(res.getHeader('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(res.getHeader('content-disposition'), 'attachment; filename="clip.mp4"');
+  assert.equal(res.getHeader('vary'), undefined);
+  assert.equal(res.body().toString(), '456789');
+  assert.equal(getActiveStreamCount(), 0);
+});
+
+test('serveFromArchive retries once on FILE_REFERENCE_EXPIRED', async () => {
+  clearFloodWait();
+  let calls = 0;
+  const db = {
+    archivePartsFor: async () => [{ part_no: 1, channel_id: '123', message_id: 9, access_hash: '1', size: 5 }],
+  };
+  const driver = {
+    downloadNodeStream: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('400 FILE_REFERENCE_EXPIRED');
+      return Readable.from([Buffer.from('hello')]);
+    },
+  };
+  const req = mockReq();
+  const res = mockRes();
+  await serveFromArchive({
+    db,
+    driver,
+    req,
+    res,
+    row: { mime: 'text/plain', size: 5 },
+    blob: { blob_id: 'abc', size: 5 },
+  });
+  assert.equal(calls, 2);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body().toString(), 'hello');
+});
+
+test('serveFromArchive trips global FLOOD_WAIT circuit breaker and returns 503 Retry-After', async () => {
+  clearFloodWait();
+  let calls = 0;
+  const db = {
+    archivePartsFor: async () => [{ part_no: 1, channel_id: '123', message_id: 9, access_hash: '1', size: 5 }],
+  };
+  const driver = {
+    downloadNodeStream: async () => {
+      calls += 1;
+      throw new Error('420 FLOOD_WAIT_10');
+    },
+  };
+
+  const res1 = mockRes();
+  await serveFromArchive({ db, driver, req: mockReq(), res: res1, row: { size: 5 }, blob: { blob_id: 'a', size: 5 } });
+  assert.equal(res1.statusCode, 503);
+  assert.equal(Number(res1.getHeader('retry-after')) >= 10, true);
+  assert.equal(getFloodWaitRemainingSeconds() >= 10, true);
+  assert.equal(calls, 1);
+
+  // Second request is short-circuited before touching Telegram.
+  const res2 = mockRes();
+  await serveFromArchive({ db, driver, req: mockReq(), res: res2, row: { size: 5 }, blob: { blob_id: 'a', size: 5 } });
+  assert.equal(res2.statusCode, 503);
+  assert.equal(calls, 1);
+  assert.equal(getActiveStreamCount(), 0);
+  clearFloodWait();
+});
+
+test('serveFromArchive enforces concurrency cap and cleans up on client disconnect', async () => {
+  clearFloodWait();
+  let destroyCount = 0;
+  let releasePart;
+  const firstStarted = new Promise(resolve => { releasePart = resolve; });
+  const db = {
+    archivePartsFor: async () => [{ part_no: 1, channel_id: '123', message_id: 9, access_hash: '1', size: 100 }],
+  };
+  const slowStream = new PassThrough();
+  const origDestroy = slowStream.destroy.bind(slowStream);
+  slowStream.destroy = err => {
+    destroyCount += 1;
+    return origDestroy(err);
+  };
+  const driver = {
+    downloadNodeStream: async () => {
+      releasePart();
+      return slowStream;
+    },
+  };
+
+  const res1 = mockRes();
+  const p1 = serveFromArchive({
+    db,
+    driver,
+    req: mockReq(),
+    res: res1,
+    row: { size: 100 },
+    blob: { blob_id: 'a', size: 100 },
+    maxStreams: 1,
+  });
+  await firstStarted;
+  assert.equal(getActiveStreamCount(), 1);
+
+  const res2 = mockRes();
+  await serveFromArchive({
+    db,
+    driver,
+    req: mockReq(),
+    res: res2,
+    row: { size: 100 },
+    blob: { blob_id: 'a', size: 100 },
+    maxStreams: 1,
+  });
+  assert.equal(res2.statusCode, 503);
+  assert.equal(res2.getHeader('retry-after'), '3');
+
+  // Client disconnects from first stream -> destroys Telegram stream and releases slot.
+  res1.emit('close');
+  await p1.catch(() => {});
+  assert.equal(destroyCount >= 1, true);
+  assert.equal(getActiveStreamCount(), 0);
 });
