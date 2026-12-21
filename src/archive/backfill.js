@@ -37,17 +37,54 @@ async function saveChannel(db, channel) {
   return db.upsertArchiveCursor(CHANNEL_SCOPE, JSON.stringify(channel));
 }
 
+function createMutex() {
+  let chain = Promise.resolve();
+  return fn => {
+    const next = chain.then(fn, fn);
+    chain = next.catch(() => {});
+    return next;
+  };
+}
+
 /**
  * Stage one source, then make sure its bytes exist in Telegram exactly once.
  *
  * Returns a result object rather than throwing for expected outcomes ('deduped',
  * 'quarantine'), so a caller can count them without try/catch around every case.
  */
-async function processSource({ db, client, stager, source, channel, budget, logger = console, onChannel = null }) {
+async function processSource({
+  db,
+  client,
+  stager,
+  source,
+  channel,
+  budget,
+  logger = console,
+  onChannel = null,
+  inFlightBlobs = null,
+  getChannel = null,
+  setChannel = null,
+  withChannelLock = null,
+}) {
   // Staging happens INSIDE the try: a CDN 403 or an expired HuggingFace signature
   // is the most likely failure in a real backfill, and it must become a recorded
   // failure (retryable later) rather than an exception that aborts the run.
   let staged = null;
+  let reservedBytes = 0;
+  let releaseInFlight = null;
+  const runLocked = withChannelLock || (fn => fn());
+  const readChannel = () => (getChannel ? getChannel() : channel);
+  const commitChannel = async updater => runLocked(async () => {
+    const next = await updater(readChannel());
+    if (next) {
+      if (setChannel) setChannel(next);
+      channel = next;
+      await saveChannel(db, next);
+      if (onChannel) await onChannel(next);
+    }
+    return next;
+  });
+
   try {
     staged = await stager.stage(source);
     const expected = source.blob_id ? String(source.blob_id).toLowerCase() : null;
@@ -59,6 +96,35 @@ async function processSource({ db, client, stager, source, channel, budget, logg
         last_error: `source ${source.name} hashed ${staged.sha256.slice(0, 12)}…, expected ${expected.slice(0, 12)}…`,
       });
       return { outcome: 'quarantine', blobId: expected, bytes: 0, reason: 'hash-mismatch' };
+    }
+
+    // A blob with no source row can never be staged again, so the link is checked
+    // rather than assumed: it is the only thing that keeps restore-by-name possible.
+    const linkSource = async (name, blobId) => {
+      await db.archiveUpsertSource({
+        name, blobId, storage: source.storage,
+        sourceRef: JSON.parse(source.source_ref || 'null'), reachable: 1,
+      });
+      const linked = await db.archiveSourcesFor(blobId);
+      if (!linked.some(row => row.name === name)) {
+        throw new Error(`source link for ${name} did not persist (blob ${String(blobId).slice(0, 12)}…)`);
+      }
+    };
+
+    // Claim this SHA-256 SYNCHRONOUSLY before any DB await so two concurrent
+    // workers with identical bytes can never both miss archive_blobs and upload
+    // twice. Single-threaded JS guarantees no await yields between has() and set().
+    if (inFlightBlobs) {
+      while (inFlightBlobs.has(staged.sha256)) {
+        await inFlightBlobs.get(staged.sha256).catch(() => {});
+      }
+      let resolveInFlight;
+      const promise = new Promise(resolve => { resolveInFlight = resolve; });
+      inFlightBlobs.set(staged.sha256, promise);
+      releaseInFlight = () => {
+        inFlightBlobs.delete(staged.sha256);
+        resolveInFlight();
+      };
     }
 
     const existing = await db.archiveGetBlob(staged.sha256);
@@ -75,18 +141,6 @@ async function processSource({ db, client, stager, source, channel, budget, logg
       size: Number(row.size),
       sha256: row.sha256,
     }));
-    // A blob with no source row can never be staged again, so the link is checked
-    // rather than assumed: it is the only thing that keeps restore-by-name possible.
-    const linkSource = async (name, blobId) => {
-      await db.archiveUpsertSource({
-        name, blobId, storage: source.storage,
-        sourceRef: JSON.parse(source.source_ref || 'null'), reachable: 1,
-      });
-      const linked = await db.archiveSourcesFor(blobId);
-      if (!linked.some(row => row.name === name)) {
-        throw new Error(`source link for ${name} did not persist (blob ${String(blobId).slice(0, 12)}…)`);
-      }
-    };
 
     if (existing && parts.length && ['stored', 'verified'].includes(existing.state)) {
       // Same bytes, already in Telegram: link the source and move on. This is the
@@ -95,8 +149,14 @@ async function processSource({ db, client, stager, source, channel, budget, logg
       return { outcome: 'deduped', blobId: staged.sha256, bytes: 0, parts: parts.length };
     }
 
-    if (budget && budget.remaining <= 0) {
-      return { outcome: 'skipped-budget', blobId: staged.sha256, bytes: 0 };
+    // Reserve budget atomically (synchronously before any await) so parallel
+    // workers cannot all start huge files and blow past maxBytes.
+    if (budget) {
+      if (budget.remaining <= 0) {
+        return { outcome: 'skipped-budget', blobId: staged.sha256, bytes: 0 };
+      }
+      reservedBytes = Number(staged.size) || 0;
+      budget.remaining -= reservedBytes;
     }
 
     const blob = await db.archiveUpsertBlob({
@@ -106,9 +166,22 @@ async function processSource({ db, client, stager, source, channel, budget, logg
     });
     await db.archiveSetBlobState(staged.sha256, 'uploading', { attempts: (Number(blob && blob.attempts) || 0) + 1 });
 
-    let currentChannel = channel;
+    // Serialize channel creation so two workers with no channel cursor never
+    // create duplicate shard channels.
+    let currentChannel = readChannel();
     if (!currentChannel) {
-      currentChannel = await client.ensureChannel({ shard: 0, onChannel: async info => { await saveChannel(db, info); if (onChannel) await onChannel(info); } });
+      currentChannel = await commitChannel(async prev => {
+        if (prev) return prev;
+        return client.ensureChannel({
+          shard: 0,
+          onChannel: async info => {
+            if (setChannel) setChannel(info);
+            channel = info;
+            await saveChannel(db, info);
+            if (onChannel) await onChannel(info);
+          },
+        });
+      });
     }
 
     const result = await client.uploadBlob({
@@ -144,24 +217,25 @@ async function processSource({ db, client, stager, source, channel, budget, logg
     await db.archiveSetBlobState(staged.sha256, 'verified', { verified_at: Date.now() });
     await linkSource(source.name, staged.sha256);
 
-    // The parts just recorded carry the access hash the driver actually used; keep
-    // the channel record in step so the next session never needs to re-resolve it.
-    if (typeof client.resolveAccessHash === 'function') {
-      const freshHash = await client.resolveAccessHash(currentChannel).catch(() => null);
-      if (freshHash && freshHash !== currentChannel.accessHash) {
-        currentChannel = { ...currentChannel, accessHash: freshHash };
-        await saveChannel(db, currentChannel);
-      }
-    }
+    // Budget stays spent (we uploaded it).
+    reservedBytes = 0;
 
-    if (budget) budget.remaining -= staged.size;
+    // Monotonic channel cursor update under mutex: concurrent workers can never
+    // overwrite each other's msgHighWater or cumulative bytes.
     const highWater = Math.max(...result.parts.map(part => Number(part.messageId) || 0), 0);
-    const updatedChannel = {
-      ...currentChannel,
-      msgHighWater: Math.max(Number(currentChannel.msgHighWater) || 0, highWater),
-      bytes: (Number(currentChannel.bytes) || 0) + staged.size,
-    };
-    await saveChannel(db, updatedChannel);
+    let freshHash = null;
+    if (typeof client.resolveAccessHash === 'function') {
+      freshHash = await client.resolveAccessHash(currentChannel).catch(() => null);
+    }
+    const updatedChannel = await commitChannel(async prev => {
+      const base = prev || currentChannel;
+      return {
+        ...base,
+        accessHash: (freshHash && freshHash !== base.accessHash) ? freshHash : base.accessHash,
+        msgHighWater: Math.max(Number(base.msgHighWater) || 0, highWater),
+        bytes: (Number(base.bytes) || 0) + staged.size,
+      };
+    });
 
     return {
       outcome: 'uploaded',
@@ -171,6 +245,11 @@ async function processSource({ db, client, stager, source, channel, budget, logg
       channel: updatedChannel,
     };
   } catch (error) {
+    // Refund budget reservation if upload did not succeed.
+    if (budget && reservedBytes > 0) {
+      budget.remaining += reservedBytes;
+      reservedBytes = 0;
+    }
     const blobId = source.blob_id ? String(source.blob_id) : null;
     // A provider that says the bytes are gone is answering a question, not failing.
     // Recording that keeps a deleted message from being retried ahead of real work
@@ -194,6 +273,7 @@ async function processSource({ db, client, stager, source, channel, budget, logg
     logger.warn?.(`[backfill] ${source.name}: ${error.message}${ageMinutes !== null ? ` (source listed ${ageMinutes} min ago)` : ''}`);
     return { outcome: 'failed', blobId, bytes: 0, error: String(error.message || error) };
   } finally {
+    if (releaseInFlight) releaseInFlight();
     if (staged && staged.filePath) {
       try { await require('fs').promises.unlink(staged.filePath); } catch { /* already gone */ }
     }
@@ -213,15 +293,39 @@ function sourceMime(source) {
 async function backfill({ db, client, stager, options = {} }) {
   const maxItems = Number(options.maxItems) || 50;
   const maxBytes = Number(options.maxBytes) || DEFAULT_BUDGET;
+  const concurrency = Math.max(1, Math.min(Number(options.concurrency) || 1, 8));
+  const shouldStop = typeof options.shouldStop === 'function' ? options.shouldStop : () => false;
   const logger = options.logger || console;
   const budget = { remaining: maxBytes };
-  const summary = { uploaded: 0, deduped: 0, failed: 0, quarantine: 0, skippedBudget: 0, bytes: 0, parts: 0, items: 0 };
+  const summary = {
+    uploaded: 0,
+    deduped: 0,
+    failed: 0,
+    quarantine: 0,
+    skippedBudget: 0,
+    bytes: 0,
+    parts: 0,
+    items: 0,
+    concurrency,
+  };
 
   let channel = await loadChannel(db);
+  const withChannelLock = createMutex();
+  const inFlightBlobs = new Map();
 
+  // Deduplicate candidate sources by source.name so two workers never process
+  // the exact same source row concurrently.
+  const seenNames = new Set();
   const sources = [];
+  const pushSource = row => {
+    if (!row || !row.name) return;
+    if (seenNames.has(row.name)) return;
+    seenNames.add(row.name);
+    sources.push(row);
+  };
+
   const unresolved = await db.archiveUnresolvedSources(Math.min(maxItems, 50));
-  for (const source of unresolved) sources.push(source);
+  for (const source of unresolved) pushSource(source);
 
   if (sources.length < maxItems) {
     const pending = await db.archivePendingBlobs(Math.min(maxItems - sources.length, 50));
@@ -234,19 +338,55 @@ async function backfill({ db, client, stager, options = {} }) {
         summary.failed += 1;
         continue;
       }
-      sources.push(usable);
+      pushSource(usable);
     }
   }
 
-  for (const source of sources) {
-    if (budget.remaining <= 0) { summary.skippedBudget += 1; continue; }
-    const result = await processSource({ db, client, stager, source, channel, budget, logger });
-    summary.items += 1;
-    summary[result.outcome === 'skipped-budget' ? 'skippedBudget' : result.outcome === 'deduped' ? 'deduped' : result.outcome === 'failed' ? 'failed' : result.outcome === 'quarantine' ? 'quarantine' : 'uploaded'] += 1;
-    summary.bytes += result.bytes || 0;
-    summary.parts += result.parts || 0;
-    if (result.channel) channel = result.channel;
-    if (options.onItem) await options.onItem(result, summary);
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, sources.length);
+  const worker = async workerId => {
+    const tag = concurrency > 1 ? `[w${workerId}] ` : '';
+    for (;;) {
+      if (shouldStop()) break;
+      const idx = nextIdx++;
+      if (idx >= sources.length) break;
+      const source = sources[idx];
+      if (budget.remaining <= 0) {
+        summary.skippedBudget += 1;
+        continue;
+      }
+      const result = await processSource({
+        db,
+        client,
+        stager,
+        source,
+        channel,
+        budget,
+        logger,
+        inFlightBlobs,
+        getChannel: () => channel,
+        setChannel: next => { channel = next; },
+        withChannelLock,
+      });
+      summary.items += 1;
+      const bucket = result.outcome === 'skipped-budget'
+        ? 'skippedBudget'
+        : result.outcome === 'deduped'
+          ? 'deduped'
+          : result.outcome === 'failed'
+            ? 'failed'
+            : result.outcome === 'quarantine'
+              ? 'quarantine'
+              : 'uploaded';
+      summary[bucket] += 1;
+      summary.bytes += result.bytes || 0;
+      summary.parts += result.parts || 0;
+      if (options.onItem) await options.onItem({ ...result, worker: workerId, tag }, summary);
+    }
+  };
+
+  if (workerCount > 0) {
+    await Promise.all(Array.from({ length: workerCount }, (_, i) => worker(i + 1)));
   }
 
   summary.channel = channel;
@@ -254,4 +394,4 @@ async function backfill({ db, client, stager, options = {} }) {
   return summary;
 }
 
-module.exports = { backfill, processSource, loadChannel, saveChannel, CHANNEL_SCOPE, DEFAULT_BUDGET, planParts };
+module.exports = { backfill, processSource, loadChannel, saveChannel, createMutex, CHANNEL_SCOPE, DEFAULT_BUDGET, planParts };

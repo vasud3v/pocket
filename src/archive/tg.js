@@ -230,11 +230,13 @@ function createArchiveClient(options = {}) {
   const channelLimit = Number(options.channelMessageLimit) || DEFAULT_CHANNEL_MESSAGE_LIMIT;
   const concurrency = Math.max(1, Number(options.concurrency) || DEFAULT_CONCURRENCY);
   const premium = Boolean(options.premium);
-  // Shared across concurrent uploads: one 420 teaches every in-flight part.
-  const floodState = {};
+  // Shared across concurrent uploads for single-account drivers: one 420 teaches
+  // every in-flight part. For a multi-bot pool, each bot tracks its own cooldown
+  // inside createBotPoolDriver so one cooling bot never stalls healthy bots.
+  const floodState = driver.isPool ? null : {};
 
   const retry = (task, label) => withFloodRetry(task, {
-    attempts: options.attempts || 4, sleep, random, now, state: floodState, label, logger,
+    attempts: options.attempts || 4, sleep, random, now, state: floodState || {}, label, logger,
   });
 
   /* ------------------------------- channels ------------------------------ */
@@ -278,7 +280,7 @@ function createArchiveClient(options = {}) {
 
   async function uploadOnePart({ part, channel, filePath, blobId, partCount, originalName, mime, video, onPart }) {
     await fsp.mkdir(stagingDir, { recursive: true });
-    const slicePath = path.join(stagingDir, `part-${blobId.slice(0, 8)}-${part.partNo}.bin`);
+    const slicePath = path.join(stagingDir, `part-${blobId.slice(0, 8)}-${part.partNo}-${crypto.randomBytes(3).toString('hex')}.bin`);
     const { sha256 } = await slicePart({ filePath, offset: part.offset, length: part.length, toPath: slicePath });
     try {
       const fileName = partFileName(blobId, part.partNo, partCount, originalName);

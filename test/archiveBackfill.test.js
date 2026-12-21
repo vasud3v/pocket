@@ -284,3 +284,104 @@ test('an upload whose source link does not persist is reported, not silently ver
     await cleanup(db, dir);
   }
 });
+
+test('parallel backfill runs workers concurrently and keeps monotonic channel cursor', async () => {
+  const { db, dir } = freshDb();
+  const payloadByName = new Map();
+  for (let i = 1; i <= 4; i += 1) {
+    const name = `par-${i}`;
+    payloadByName.set(name, Buffer.from(`unique-payload-${i}-${'x'.repeat(1024)}`));
+    await db.archiveUpsertSource({ name, storage: 'discord', sourceRef: { channelId: '1', messageId: String(i) } });
+  }
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const driver = fakeDriver();
+  const origSend = driver.sendDocument.bind(driver);
+  driver.sendDocument = async args => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    try { return await origSend(args); } finally { inFlight -= 1; }
+  };
+  const client = createArchiveClient({ driver, premium: false, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices') });
+  const stager = {
+    async stage(src) {
+      const bytes = payloadByName.get(src.name);
+      const filePath = path.join(dir, `st-${src.name}.bin`);
+      fs.writeFileSync(filePath, bytes);
+      return { filePath, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    },
+  };
+
+  const result = await backfill({ db, client, stager, options: { maxItems: 10, concurrency: 4, logger: silence } });
+  assert.equal(result.uploaded, 4);
+  assert.equal(maxInFlight >= 2, true, 'workers should upload concurrently');
+  assert.equal(driver.calls.send.length, 4, 'all 4 distinct blobs uploaded');
+  assert.equal(driver.calls.channels.length, 1, 'serialized ensureChannel must create only 1 channel');
+  const expectedBytes = [...payloadByName.values()].reduce((sum, b) => sum + b.length, 0);
+  const cursor = await loadChannel(db);
+  assert.equal(cursor.bytes, expectedBytes, 'monotonic cursor must not lose concurrent byte additions');
+  assert.equal(result.bytes, expectedBytes);
+
+  await cleanup(db, dir);
+});
+
+test('parallel backfill dedupes identical in-flight blobs to a single upload', async () => {
+  const { db, dir } = freshDb();
+  const sharedBytes = Buffer.from(`shared-${'z'.repeat(2048)}`);
+  await db.archiveUpsertSource({ name: 'dup-a', storage: 'discord', sourceRef: { channelId: '1', messageId: '10' } });
+  await db.archiveUpsertSource({ name: 'dup-b', storage: 'discord', sourceRef: { channelId: '1', messageId: '11' } });
+
+  const driver = fakeDriver();
+  const origSend = driver.sendDocument.bind(driver);
+  driver.sendDocument = async args => {
+    await new Promise(resolve => setTimeout(resolve, 40));
+    return origSend(args);
+  };
+  const client = createArchiveClient({ driver, premium: false, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices') });
+  const stager = fakeStager(sharedBytes);
+
+  const result = await backfill({ db, client, stager, options: { maxItems: 10, concurrency: 2, logger: silence } });
+  assert.equal(result.uploaded, 1);
+  assert.equal(result.deduped, 1);
+  assert.equal(driver.calls.send.length, 1, 'identical in-flight blob must only upload once');
+
+  await cleanup(db, dir);
+});
+
+test('parallel backfill respects atomic budget reservation and shouldStop', async () => {
+  const { db, dir } = freshDb();
+  for (let i = 1; i <= 4; i += 1) {
+    await db.archiveUpsertSource({ name: `b-${i}`, storage: 'discord', sourceRef: { channelId: '1', messageId: String(20 + i) } });
+  }
+  const driver = fakeDriver();
+  const origSend = driver.sendDocument.bind(driver);
+  driver.sendDocument = async args => {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    return origSend(args);
+  };
+  const client = createArchiveClient({ driver, premium: false, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices') });
+  const stager = {
+    async stage(src) {
+      const bytes = Buffer.from(`budget-${src.name}-${'q'.repeat(1024)}`);
+      const filePath = path.join(dir, `bg-${src.name}.bin`);
+      fs.writeFileSync(filePath, bytes);
+      return { filePath, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    },
+  };
+
+  // Budget allows only 1 file -> other 3 must be skippedBudget even with concurrency=4.
+  const oneSize = Buffer.from(`budget-b-1-${'q'.repeat(1024)}`).length;
+  const result = await backfill({ db, client, stager, options: { maxItems: 10, maxBytes: oneSize, concurrency: 4, logger: silence } });
+  assert.equal(result.uploaded, 1);
+  assert.equal(result.skippedBudget, 3);
+  assert.equal(driver.calls.send.length, 1);
+
+  // shouldStop prevents claiming any new items.
+  await db.archiveUpsertSource({ name: 'stop-1', storage: 'discord', sourceRef: { channelId: '1', messageId: '99' } });
+  const stopped = await backfill({ db, client, stager, options: { maxItems: 5, concurrency: 2, shouldStop: () => true, logger: silence } });
+  assert.equal(stopped.items, 0);
+
+  await cleanup(db, dir);
+});

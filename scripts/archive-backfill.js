@@ -77,29 +77,46 @@ async function main() {
   }
 
   const driver = await createArchiveDriverFromEnv({ logger: console });
+  const stagingDir = process.env.STAGING_DIR || path.join(require('os').tmpdir(), 'mparch');
   const me = await driver.self();
-  const client = createArchiveClient({ driver, premium: Boolean(me.premium), concurrency: 2, logger: console });
+  const envConcurrency = Number(process.env.ARCHIVE_CONCURRENCY);
+  const concurrency = Number.isFinite(envConcurrency) && envConcurrency > 0
+    ? Math.min(Math.floor(envConcurrency), 8)
+    : Math.min(driver.poolSize || 2, 5);
+  const client = createArchiveClient({
+    driver,
+    premium: Boolean(me.premium),
+    concurrency: 2,
+    stagingDir,
+    logger: console,
+  });
 
   const storage = require('../src/storage').getStorage();
   const stager = createStager({
     discord: storage.discord,
     hfPool: storage.hfPool && storage.hfPool(),
-    stagingDir: process.env.STAGING_DIR || path.join(require('os').tmpdir(), 'mparch'),
+    stagingDir,
     logger: console,
   });
 
-  console.log(`account: ${me.displayName} — ${me.premium ? 'premium' : 'free'} | staging: ${process.env.STAGING_DIR || 'tmp'}`);
+  let stopping = false;
+  process.once('SIGINT', () => { stopping = true; console.log('[backfill] SIGINT — finishing in-flight uploads...'); });
+  process.once('SIGTERM', () => { stopping = true; console.log('[backfill] SIGTERM — finishing in-flight uploads...'); });
+
+  console.log(`account: ${me.displayName} — ${me.premium ? 'premium' : 'free'} | workers: ${concurrency}${driver.isPool ? ` (pool=${driver.poolSize})` : ''} | staging: ${stagingDir}`);
 
   const summary = await backfill({
     db, client, stager,
     options: {
       maxItems: args.maxItems,
       maxBytes: args.maxBytes,
+      concurrency,
+      shouldStop: () => stopping,
       logger: console,
       onItem: (result, running) => {
         const label = result.outcome.padEnd(14);
         const size = result.bytes ? formatBytes(result.bytes) : '—';
-        console.log(`  ${label} ${size.padStart(10)}  ${String(result.blobId || '').slice(0, 10)}  (${running.items} item(s))`);
+        console.log(`  ${result.tag || ''}${label} ${size.padStart(10)}  ${String(result.blobId || '').slice(0, 10)}  (${running.items} item(s))`);
       },
     },
   });
