@@ -113,6 +113,10 @@ jobs:
       STAGING_DIR: D:\archive_staging
       # A video ladder is worth doing only inside this session's lifetime.
       DERIVATIVE_MAX_SOURCE_BYTES: '1610612736'
+      # Node fetch from a GitHub runner is served a Cloudflare managed challenge
+      # (403 + HTML) by the Supabase zone; curl passes. Without this every
+      # archive run failed the schema probe at ~1m30s (2026-12-21).
+      SUPABASE_TRANSPORT: curl
 
     steps:
       - name: Checkout
@@ -145,6 +149,7 @@ jobs:
           & $env:HF_FFMPEG_PATH -hide_banner -encoders 2>&1 | Select-String 'libx264' | Select-Object -First 1
 
       - name: Verify the Telegram session (cheap, fails fast)
+        id: tgverify
         shell: pwsh
         run: |
           # One authenticated call: proves the session is alive before a 6-hour run.
@@ -265,7 +270,10 @@ jobs:
         # NOT `always()`: a cancelled run must stop the chain, not dispatch a
         # successor (cancelling run #63 on 2026-12-20 spawned run #64 this way).
         # `!cancelled()` still chains after an ordinary step failure.
-        if: (!cancelled()) && inputs.chain == '1' && inputs.verify_only != '1'
+        # success() (not just !cancelled()): chaining after a failed step turned
+        # one broken secret into a run every 90 seconds (2026-12-21). A failed
+        # session now stops the chain and the watchman restarts it after 30 min.
+        if: (!cancelled()) && success() && inputs.chain == '1' && inputs.verify_only != '1'
         # `chain=1` means continuous archive mode: every session re-dispatches the
         # next one so new uploads are picked up on the next cycle. It is opt-in
         # (default 0) and verification/one-off runs never chain. Do not put a fixed
@@ -276,7 +284,7 @@ jobs:
           $next = $depth + 1
           Write-Host "chaining archive session #$next"
           Start-Sleep -Seconds 20
-          gh workflow run catbox-archive.yml --ref master `
+          gh workflow run catbox-archive.yml --ref main `
             -f max_items="${{ inputs.max_items || '40' }}" `
             -f max_bytes="${{ inputs.max_bytes || '400gb' }}" `
             -f ladder_items="${{ inputs.ladder_items || '2' }}" `

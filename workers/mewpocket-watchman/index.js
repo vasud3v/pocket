@@ -92,7 +92,7 @@ function cfg(env) {
 // "is this leg active" means: some non-completed fleet run has a job with that
 // name in a pre-start/running state. Checks the 5 most recent fleet runs.
 async function activeLeg(env, repo, leg) {
-  const runsRes = await ghFetch(env, `/repos/${repo}/actions/workflows/${cfg(env).WORKFLOW_SPOKES}/runs?per_page=5`);
+  const runsRes = await ghFetch(env, `/repos/${repo}/actions/workflows/${cfg(env).WORKFLOW_SPOKES}/runs?per_page=20`);
   if (runsRes.status !== 200 || !runsRes.body || !Array.isArray(runsRes.body.workflow_runs)) {
     return { active: false, unknown: true, status: runsRes.status };
   }
@@ -193,12 +193,16 @@ async function activeRuns(env, repo, workflow, staleQueuedMs = 30 * 60_000, matc
       return true;
     });
     let lastCompletedAt = 0;
+    let lastConclusion = null;
     for (const run of res.body.workflow_runs) {
       if (run.status !== 'completed') continue;
       const stamp = Date.parse(run.updated_at || run.run_started_at || '') || 0;
-      if (stamp > lastCompletedAt) lastCompletedAt = stamp;
+      if (stamp > lastCompletedAt) {
+        lastCompletedAt = stamp;
+        lastConclusion = run.conclusion || null;
+      }
     }
-    return { active: active.length > 0, runs: active.length, lastCompletedAt };
+    return { active: active.length > 0, runs: active.length, lastCompletedAt, lastConclusion };
   }
   // 401/403 = token or rate-limit problem; anything else = unknown state.
   return { active: false, unknown: true, status: res.status };
@@ -277,7 +281,14 @@ async function ensureService(env, cfgOut, name, repo, workflow, forceCondition =
     return `${name}: skipping (GitHub token backoff until ${new Date(state.ghBackoffUntil).toISOString()})`;
   }
 
-  const runs = await activeRuns(env, repo, workflow, options.staleQueuedMs, options.matchTitle || null);
+  // Fleet legs share ONE workflow file, so "a run of this workflow is active"
+  // is the wrong question: the supabase leg's run would block the hub leg and
+  // every spoke (observed 2026-12-21 — only `session (supabase)` ever ran).
+  // A leg is active when a non-completed run has a matching `session (<leg>)`
+  // job; callers pass that as customActive.
+  const runs = options.customActive
+    ? await options.customActive()
+    : await activeRuns(env, repo, workflow, options.staleQueuedMs, options.matchTitle || null);
   if (runs.unknown) {
     if (runs.status === 401 || runs.status === 403) {
       const until = now + Number(cfgOut.GH_BACKOFF_MS);
@@ -295,6 +306,16 @@ async function ensureService(env, cfgOut, name, repo, workflow, forceCondition =
       await putState(env, name, {...state, downSince: null, lastError: null, lastSeenActiveAt: now});
     }
     return `${name}: run already active (${runs.runs})`;
+  }
+
+  // A workflow that dies seconds after it starts is broken, not idle: without
+  // this the watchman re-dispatched the archive every 10 minutes forever
+  // (2026-12-21, invalid TG session + challenged Supabase = 1m30s failures).
+  // Wait out failBackoffMs before spending another run on the same breakage.
+  if (options.failBackoffMs && runs.lastConclusion === 'failure'
+      && runs.lastCompletedAt && now - runs.lastCompletedAt < options.failBackoffMs) {
+    const wait = Math.ceil((options.failBackoffMs - (now - runs.lastCompletedAt)) / 60000);
+    return `${name}: last run failed — backing off ${wait} min (fix the cause; see its log)`;
   }
 
   if (!forceCondition) return `${name}: healthy — nothing to do`;
@@ -317,7 +338,9 @@ async function ensureService(env, cfgOut, name, repo, workflow, forceCondition =
   }
 
   // Re-check after the lock: a parallel tick may have dispatched meanwhile.
-  const recheck = await activeRuns(env, repo, workflow, options.staleQueuedMs, options.matchTitle || null);
+  const recheck = options.customActive
+    ? await options.customActive()
+    : await activeRuns(env, repo, workflow, options.staleQueuedMs, options.matchTitle || null);
   if (recheck.unknown) return `${name}: post-lock recheck unknown — not dispatching`;
   if (recheck.active) {
     await putState(env, name, {...state, downSince: null, lastSeenActiveAt: now});
@@ -333,6 +356,62 @@ async function ensureService(env, cfgOut, name, repo, workflow, forceCondition =
   await putState(env, name, {...state, lastDispatchAt: now, lastError: `dispatch ${result.status}: ${result.error || ''}`.slice(0, 200)});
   await alert(env, `⚠️ MewPocket watchman: dispatch for ${repo} failed (HTTP ${result.status})${result.error ? `: ${result.error}` : ''}.`);
   return `${name}: dispatch failed (HTTP ${result.status})`;
+}
+
+// Every fleet leg is a matrix job of ONE workflow, so starting them must be
+// ONE dispatch: dispatching leg by leg left several workflow runs of
+// catbox-fleet.yml alive at the same time (supabase in run A, hub in run B,
+// spokes in runs C..F) — the matrix is meant to be one run, one dispatch.
+// `pending` is [{ name, leg }] already filtered down to legs that are down and
+// not already running. Returns the action lines for the report.
+async function dispatchFleet(env, cfgOut, pending) {
+  if (!pending.length) return [];
+  const now = Date.now();
+  const actions = [];
+  const ready = [];
+  for (const p of pending) {
+    const state = await getState(env, p.name);
+    if (state.ghBackoffUntil && now < state.ghBackoffUntil) {
+      actions.push(`${p.name}: skipping (GitHub token backoff until ${new Date(state.ghBackoffUntil).toISOString()})`);
+      continue;
+    }
+    if (state.lastDispatchAt && now - state.lastDispatchAt < Number(cfgOut.MIN_DISPATCH_INTERVAL_MS)) {
+      const wait = Math.ceil((Number(cfgOut.MIN_DISPATCH_INTERVAL_MS) - (now - state.lastDispatchAt)) / 60000);
+      actions.push(`${p.name}: down, but dispatched recently — backoff ${wait} min`);
+      continue;
+    }
+    ready.push({ ...p, state });
+  }
+  if (!ready.length) return actions;
+  if (!(await acquireLock(env, 'dispatch:fleet', 300))) {
+    actions.push('fleet: another tick holds the dispatch lock');
+    return actions;
+  }
+  // Re-check after the lock: a parallel tick may have dispatched meanwhile.
+  const still = [];
+  for (const p of ready) {
+    const act = await activeLeg(env, cfgOut.REPO_HUB, p.leg.grp);
+    if (act.unknown) { actions.push(`${p.name}: unknown run state — not dispatching`); continue; }
+    if (act.active) {
+      await putState(env, p.name, { ...p.state, downSince: null, lastSeenActiveAt: now });
+      actions.push(`${p.name}: run became active after lock`);
+      continue;
+    }
+    still.push(p);
+  }
+  if (!still.length) return actions;
+  const legs = still.map(p => p.leg);
+  const result = await dispatchWorkflow(env, cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, { legs: JSON.stringify(legs) });
+  for (const p of still) {
+    if (result.ok) {
+      await putState(env, p.name, { ...p.state, lastDispatchAt: now, downSince: p.state.downSince || now, lastError: null });
+      actions.push(`${p.name}: DISPATCHED ${cfgOut.REPO_HUB} (${cfgOut.WORKFLOW_HUB}) legs=${legs.map(l => l.grp).join('+')}`);
+    } else {
+      await putState(env, p.name, { ...p.state, lastDispatchAt: now, lastError: `dispatch ${result.status}: ${result.error || ''}`.slice(0, 200) });
+      actions.push(`${p.name}: dispatch failed (HTTP ${result.status})`);
+    }
+  }
+  return actions;
 }
 
 async function tick(env) {
@@ -359,18 +438,27 @@ async function tick(env) {
     }
   }
 
-  // Supabase first: the hub refuses to start without durable metadata.
-  report.actions.push(await ensureService(env, cfgOut, 'supabase', cfgOut.REPO_SUPABASE, cfgOut.WORKFLOW_SUPABASE, /* force */ !sbRes.up, {
-    inputs: { legs: JSON.stringify([FLEET_LEGS.supabase]) },
-  }));
+  // Every leg that needs starting this tick is collected first and dispatched
+  // together as ONE workflow run (see dispatchFleet).
+  const pendingLegs = [];
+
+  const sbAct = await activeLeg(env, cfgOut.REPO_HUB, 'supabase');
+  if (sbAct.unknown) report.actions.push(`supabase: unknown run state (GitHub ${sbAct.status}) — not dispatching`);
+  else if (sbAct.active) report.actions.push('supabase: leg already running');
+  else if (sbRes.up) report.actions.push('supabase: healthy — nothing to do');
+  else pendingLegs.push({ name: 'supabase', leg: FLEET_LEGS.supabase });
+  const supabasePending = pendingLegs.some(p => p.name === 'supabase');
 
   // Hub only once Supabase is up or already being revived — otherwise the
   // hub's readiness gate would burn its whole retry budget against a dead
   // metadata backend.
-  const supabaseAvailable = sbRes.up || report.actions.some(a => a.startsWith('supabase: DISPATCHED') || a.startsWith('supabase: run already active'));
-  report.actions.push(await ensureService(env, cfgOut, 'api', cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, /* force */ !apiRes.up && supabaseAvailable, {
-    inputs: { legs: JSON.stringify([FLEET_LEGS.hub]) },
-  }));
+  const supabaseAvailable = sbRes.up || sbAct.active || Boolean(sbAct.unknown) || supabasePending;
+  const hubAct = await activeLeg(env, cfgOut.REPO_HUB, 'hub');
+  if (hubAct.unknown) report.actions.push(`api: unknown run state (GitHub ${hubAct.status}) — not dispatching`);
+  else if (hubAct.active) report.actions.push('api: leg already running');
+  else if (apiRes.up) report.actions.push('api: healthy — nothing to do');
+  else if (!supabaseAvailable) report.actions.push('api: supabase unavailable — not dispatching');
+  else pendingLegs.push({ name: 'api', leg: FLEET_LEGS.hub });
 
   // Telegram cold archive: a continuous chain of sessions. While the chain is
   // healthy there is always an active/queued archive run and this is a no-op.
@@ -381,6 +469,7 @@ async function tick(env) {
     report.actions.push(await ensureService(env, cfgOut, 'archive', cfgOut.REPO_ARCHIVE, cfgOut.WORKFLOW_ARCHIVE, true, {
       inputs: { chain: '1' },
       minIdleMs: 150000,
+      failBackoffMs: 30 * 60_000,
       // The archive concurrency group serializes sessions (cancel-in-progress:
       // false), so a queued run is the chain waiting its turn, not a ghost.
       // Ghosting it after 30 min dispatched a duplicate every tick on
@@ -428,11 +517,12 @@ async function tick(env) {
         }
         // registry node id -> fleet leg (spoke-N), configurable via SPOKE_NODE_LEG_MAP
         const leg = (cfgOut.spokeLegMap && cfgOut.spokeLegMap[nodeId]) || nodeId;
-        report.actions.push(await ensureService(env, cfgOut, `spoke:${nodeId}`, cfgOut.REPO_SPOKES, cfgOut.WORKFLOW_SPOKES, true, {
-          inputs: { legs: JSON.stringify([FLEET_LEGS[leg]].filter(Boolean)) },
-          customActive: () => activeLeg(env, cfgOut.REPO_SPOKES, leg),
-          staleQueuedMs: Number.POSITIVE_INFINITY,
-        }));
+        const listed = FLEET_LEGS[leg];
+        if (!listed) { report.actions.push(`spoke:${nodeId}: no fleet leg for '${leg}'`); continue; }
+        const act = await activeLeg(env, cfgOut.REPO_HUB, listed.grp);
+        if (act.unknown) { report.actions.push(`spoke:${nodeId}: unknown run state — not dispatching`); continue; }
+        if (act.active) { report.actions.push(`spoke:${nodeId}: leg already running`); continue; }
+        pendingLegs.push({ name: `spoke:${nodeId}`, leg: listed });
       }
     } else {
       report.actions.push(`spokes: ${healthy} healthy node(s) — fleet ok`);
@@ -440,6 +530,9 @@ async function tick(env) {
   } else if (cfgOut.spokeNodes.length && apiRes.up && !sbRes.up) {
     report.actions.push('spokes: supabase unhealthy — skipping spoke recovery');
   }
+
+  // One dispatch for every leg that needs starting this tick.
+  report.actions.push(...await dispatchFleet(env, cfgOut, pendingLegs));
 
   return report;
 }
