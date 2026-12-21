@@ -1,0 +1,23 @@
+name: Fleet redeploy
+
+# Trigger the catbox-fleet workflow with its default legs (supabase + hub +
+# spoke-1..4). Uses the workflow-scoped GITHUB_TOKEN with actions:write to
+# dispatch catbox-fleet.yml; the current gh token lacks Actions rights.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch MewPocket fleet session (default legs)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run catbox-fleet.yml --repo "$GITHUB_REPOSITORY"

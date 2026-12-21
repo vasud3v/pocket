@@ -402,11 +402,11 @@ jobs:
         \ then\n      touch ./.snapshot-success\n      SNAPSHOTS=$((SNAPSHOTS + 1))\n    else\n      echo \"    snapshot failed; previous archive preserved and this tick will not count as success\"\n    fi\n    NEXT_SNAP=$((NOW + 30))\n    SLOT=$((SLOT + 1))\n    # Prune old cache entries & expired KV backups every 15 snapshots (~15 min)\n    if [ $(( SLOT % 15 )) -eq 0 ]; then\n      bash utils/prune-caches.sh >/dev/null 2>&1 || true\n      bash utils/cloudflare-backup.sh prune >/dev/null 2>&1 || true\n    fi\n  fi\n\n  # Health check + heartbeat every 60s (tick = 10s)\n  # Probes BOTH local Kong (localhost:8000) AND the public tunnel\n  # domain (if configured)  so a dead cloudflared or dead Kong both\n  # count. curl exits 0 on any HTTP response (incl. Kong's 401), so\n  # these are liveness checks: they fail only when the endpoint is\n  # unreachable.\n  # NOTE: after 3 CONSECUTIVE failed health checks (~3 min) the step\n  # exits non-zero. The run then concludes 'failure' and the external\n\
         \  # Cloudflare Worker (node-watchman) dispatches a replacement, so a\n  # mid-session crash (Kong/Postgres/tunnel death) does not idle for\n  # the remaining ~5h. The if: always() steps still run\n  # (final backup + cache save), so the freshest state is preserved.\n  if [ $(( TICK % 6 )) -eq 0 ]; then\n    HEALTH_OK=1\n    if ! curl -s -o /dev/null --max-time 15 http://localhost:8000; then\n      HEALTH_OK=0\n      echo \"   localhost:8000 (Kong) unreachable\"\n    fi\n    for PUBLIC_HOST in \"$DOMAIN\" \"$REDIS_DOMAIN\"; do\n      if [ -n \"$PUBLIC_HOST\" ]; then\n        PUBLIC_STATUS=$(curl -sS -o /dev/null --max-time 15 \\\n          -w '%{http_code}' \"https://$PUBLIC_HOST\" || true)\n        case \"$PUBLIC_STATUS\" in\n          000|5??)\n            HEALTH_OK=0\n            echo \"   tunnel https://$PUBLIC_HOST returned HTTP ${PUBLIC_STATUS:-000}\"\n            ;;\n        esac\n      fi\n    done\n    if [ \"$HEALTH_OK\" -eq 1 ]; then\n      FAILS=0\n      REMAINING=$((\
         \ (END_TIME - NOW) / 60 ))\n      echo \"$(date '+%H:%M:%S') -- Healthy | ${REMAINING}m remaining | snapshots: $SNAPSHOTS\"\n    else\n      FAILS=$((FAILS + 1))\n      echo \"$(date '+%H:%M:%S') -- Health check failed ($FAILS/3 consecutive)\"\n      docker compose ps --no-color 2>/dev/null | head -10 || true\n      if [ \"$FAILS\" -ge 3 ]; then\n        echo \"\"\n        echo \" HEALTH CHECK FAILED 3x IN A ROW  Supabase/tunnel is DOWN. Exiting so node-watchman can restart (cache save still runs).\"\n        exit 1\n      fi\n    fi\n  fi\n  sleep 10\n  TICK=$((TICK + 1))\n\n  # ------------------------------------------------------------------\n  # Graceful operator-triggered shutdown: if the file `.session-stop`\n  # exists in the repo root, exit the keepalive loop (~30s latency).\n  # The run then completes NORMALLY (not cancelled), so the if-always\n  # final-backup and end-of-run cache-save steps still run and the\n  # freshest state archive is persisted to the GitHub Actions\
-        \ cache\n  # for the next session.\n  # Remove the marker (git rm) once the desired session has saved.\n  # ------------------------------------------------------------------\n  if [ $(( TICK % 3 )) -eq 0 ] && curl -sf --max-time 10 -o /dev/null \\\n       -H \"Authorization: Bearer $GH_TOKEN\" \\\n       -H \"Accept: application/vnd.github.raw\" \\\n       \"https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.session-stop?ref=master\"; then\n    echo \"  End-session marker (.session-stop) detected  ending session gracefully; state will be saved to cache\"\n    break\n  fi\n\n  if [ $(( TICK % 6 )) -eq 0 ]; then printf \".\"; fi\ndone\necho \"\"\necho \"Session complete  $SNAPSHOTS snapshots written to disk (saved to cache at shutdown). Starting graceful shutdown...\"\n"
+        \ cache\n  # for the next session.\n  # Remove the marker (git rm) once the desired session has saved.\n  # ------------------------------------------------------------------\n  if [ $(( TICK % 3 )) -eq 0 ] && curl -sf --max-time 10 -o /dev/null \\\n       -H \"Authorization: Bearer $GH_TOKEN\" \\\n       -H \"Accept: application/vnd.github.raw\" \\\n       \"https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.session-stop?ref=main\"; then\n    echo \"  End-session marker (.session-stop) detected  ending session gracefully; state will be saved to cache\"\n    break\n  fi\n\n  if [ $(( TICK % 6 )) -eq 0 ]; then printf \".\"; fi\ndone\necho \"\"\necho \"Session complete  $SNAPSHOTS snapshots written to disk (saved to cache at shutdown). Starting graceful shutdown...\"\n"
       if: matrix.leg.role == 'supabase'
     - name: Final state backup before shutdown
       id: final-snapshot
-      if: matrix.leg.role == 'supabase'
+      if: always() && matrix.leg.role == 'supabase'
       env:
         SUPABASE_DIR: ./supabase
         BACKUP_FILE: ./supabase/supabase-state.tar.zst
@@ -422,12 +422,12 @@ jobs:
         \ running server needs a restart to pick them up \u2014 the archive\n# must be clean, and the session is ending anyway.\ndocker compose exec -T db psql -U supabase_admin -d postgres -q \\\n  -c \"ALTER SYSTEM RESET fsync;\" \\\n  -c \"ALTER SYSTEM RESET synchronous_commit;\" \\\n  -c \"ALTER SYSTEM RESET full_page_writes;\" \\\n  -c \"ALTER SYSTEM RESET max_wal_size;\" \\\n  -c \"ALTER SYSTEM RESET maintenance_work_mem;\" \\\n  -c \"ALTER SYSTEM RESET wal_level;\" \\\n  -c \"ALTER SYSTEM RESET max_wal_senders;\" \\\n  -c \"ALTER SYSTEM RESET max_replication_slots;\" \\\n  -c \"SELECT pg_reload_conf();\" >/dev/null 2>&1 || true\nif bash utils/snapshot-state.sh; then\n  touch ./.snapshot-success\nelse\n  echo \"::warning::the shutdown snapshot did not complete; the last complete on-disk archive will be verified instead\"\nfi\n\n# \u2500\u2500 PGDATA snapshot (fast-path boot for the NEXT session) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n# A clean-shutdown tarball of the\
         \ Postgres data directory. The next\n# session restores it by untarring + starting postgres \u2014 no\n# pg_restore rebuild (~185s \u2192 ~40s). Only captured when the dump\n# snapshot succeeded (same freshness guarantee); the dump archive\n# stays authoritative for KV/Release and as the fallback path.\nif [ -f ./.snapshot-success ]; then\n  echo \"Capturing PGDATA snapshot for next-session fast-path restore...\"\n  # Grab the db-config volume content (postgres custom config +\n  # pgsodium key) while the container is still running \u2014 the fast\n  # path skips init scripts, so it must be replayed manually.\n  rm -rf ./db-config-snapshot\n  mkdir -p ./db-config-snapshot\n  docker compose cp db:/etc/postgresql-custom/. ./db-config-snapshot/ >/dev/null 2>&1 || true\n  # SIGTERM = fast shutdown: sessions are terminated, WAL is fully\n  # flushed, the datadir is consistent. If it will not stop cleanly\n  # we SKIP the pgdata capture rather than tar a dirty datadir \u2014\n  # the dump path remains authoritative.\n\
         \  docker compose stop db -t 120 >/dev/null 2>&1 || true\n  if docker compose ps db --format json 2>/dev/null | grep -q '\"State\":\"running\"'; then\n    echo \"::warning::Postgres did not stop cleanly; skipping PGDATA snapshot\"\n  else\n    rm -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst\n    # sudo tar: the datadir files are owned by the container's\n    # postgres user (uid 999, mode 0600/0700) \u2014 a plain runner-side\n    # tar gets \"Permission denied\" on every file and the capture\n    # would silently never succeed (same bug class as the dump-dir\n    # chmod fix). sudo tar reads everything and preserves the\n    # recorded ownership, so the extracted datadir is directly\n    # usable by the db container on the next session.\n    if sudo tar --warning=no-file-changed --use-compress-program='zstd -T0 -3' \\\n         -cf ./supabase-pgdata.tar.zst.new -C . volumes/db/data db-config-snapshot \\\n        && sudo chown \"$(id -u):$(id -g)\" ./supabase-pgdata.tar.zst.new\
-        \ \\\n        && mv -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst \\\n        && find ./volumes/db/data -name PG_VERSION -print -quit | grep -q .; then\n      echo \"  \u2705 PGDATA snapshot captured ($(du -h ./supabase-pgdata.tar.zst | cut -f1))\"\n    else\n      rm -f ./supabase-pgdata.tar.zst.new\n      echo \"::warning::PGDATA snapshot failed; next session uses the dump-based restore\"\n    fi\n  fi\nfi\n\n# \u2500\u2500 Persistence verification \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n# The cache key is unique per run and a cache entry can never be\n# replaced, so whatever is saved here is what the NEXT session\n# restores. Prove the archive is complete, newer than the last\n# snapshot this session took, and no smaller than the archive this\n# session started from \u2014 otherwise fail loudly and leave the\
+        \ \\\n        && tar --use-compress-program='zstd -dc' -tf ./supabase-pgdata.tar.zst.new 2>/dev/null | grep -q '/PG_VERSION$' \\\n        && mv -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst; then\n      echo \"  \u2705 PGDATA snapshot captured ($(du -h ./supabase-pgdata.tar.zst | cut -f1))\"\n    else\n      rm -f ./supabase-pgdata.tar.zst.new\n      echo \"::warning::PGDATA snapshot failed; next session uses the dump-based restore\"\n    fi\n  fi\nfi\n\n# \u2500\u2500 Persistence verification \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n# The cache key is unique per run and a cache entry can never be\n# replaced, so whatever is saved here is what the NEXT session\n# restores. Prove the archive is complete, newer than the last\n# snapshot this session took, and no smaller than the archive this\n# session started from \u2014 otherwise fail loudly and leave the\
         \ previous\n# cache entry as the next session's restore target.\nARCHIVE=./supabase-state.tar.zst\nfail() {\n  echo \"::error::$1\"\n  echo \"cache_ready=false\" >> \"$GITHUB_OUTPUT\"\n  exit 1\n}\n\n# 1. Integrity: readable archive that still carries the database set.\n[ -s \"$ARCHIVE\" ] || fail \"no state archive on disk at shutdown - nothing to persist\"\ntar -tf \"$ARCHIVE\" >/dev/null 2>&1 || fail \"state archive is not a readable state archive\"\ntar -tf \"$ARCHIVE\" 2>/dev/null | grep -qx 'db-backups/manifest.tsv' \\\n  || fail \"state archive contains no database manifest (db-backups/manifest.tsv)\"\n\nARCHIVE_BYTES=$(wc -c < \"$ARCHIVE\" | tr -d ' \\n')\nARCHIVE_TS=$(tar -xf \"$ARCHIVE\" -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)\n\n# 2. Freshness: snapshot-state.sh writes ./state-ts BEFORE it packs and\n#    publishes the archive atomically, so on success the two agree. A\n#    newer ./state-ts means the pack or the mv failed and the archive on\n#    disk is stale\
         \ - exactly the case that used to be saved silently.\nLAST_SNAP_TS=$(cat ./state-ts 2>/dev/null | tr -dc '0-9' | head -1)\nif [ -n \"${ARCHIVE_TS:-}\" ] && [ -n \"${LAST_SNAP_TS:-}\" ] \\\n   && [ \"$ARCHIVE_TS\" -lt \"$LAST_SNAP_TS\" ]; then\n  fail \"archive is OLDER than the last snapshot (archive state-ts $ARCHIVE_TS < last snapshot $LAST_SNAP_TS) - a snapshot failed and left a stale file\"\nfi\n\n# 3. Growth: compare against what this session restored (.state-baseline,\n#    written by 'Restore full state'). A shrink means a truncated dump.\nBASELINE_BYTES=0\nBASELINE_TS=\"\"\nif [ -f ./.state-baseline ]; then\n  BASELINE_BYTES=$(sed -n 's/^size=\\([0-9][0-9]*\\)$/\\1/p' ./.state-baseline | head -1)\n  BASELINE_TS=$(sed -n 's/^ts=\\([0-9][0-9]*\\)$/\\1/p' ./.state-baseline | head -1)\nfi\nBASELINE_BYTES=${BASELINE_BYTES:-0}\n\n# The analytics log purge (snapshot-state.sh truncates log_events\n# before dumping) legitimately shrinks the archive by hundreds of\n# MB, so the byte-growth\
         \ guard only applies when this session did\n# NOT purge. Freshness (state-ts) checks still always apply.\nif [ ! -f ./.log-purge-active ] && [ \"$BASELINE_BYTES\" -gt 0 ] && [ \"$ARCHIVE_BYTES\" -lt \"$BASELINE_BYTES\" ]; then\n  fail \"archive SHRANK from $BASELINE_BYTES to $ARCHIVE_BYTES bytes - a database dump is probably truncated; refusing to overwrite good state\"\nfi\nif [ -n \"${BASELINE_TS:-}\" ] && [ -n \"${ARCHIVE_TS:-}\" ] \\\n   && [ \"$ARCHIVE_TS\" -lt \"$BASELINE_TS\" ]; then\n  fail \"archive is OLDER than the one it replaces (archive state-ts $ARCHIVE_TS < restored state-ts $BASELINE_TS)\"\nfi\n\necho \"  persisted state verified:\"\necho \"    archive bytes:    $ARCHIVE_BYTES (restored baseline: ${BASELINE_BYTES:-0})\"\necho \"    archive state-ts: ${ARCHIVE_TS:-unknown}\"\necho \"    last snapshot ts: ${LAST_SNAP_TS:-unknown}\"\necho \"    restored ts:      ${BASELINE_TS:-fresh start}\"\necho \"cache_ready=true\" >> \"$GITHUB_OUTPUT\"\n"
     - name: Stop Supabase services
-      if: matrix.leg.role == 'supabase'
+      if: always() && matrix.leg.role == 'supabase'
       run: |
         cd "$GITHUB_WORKSPACE/supabase"
         cd "$SUPABASE_DIR"
@@ -440,7 +440,7 @@ jobs:
         DOCKER_SOCKET_LOCATION: /var/run/docker.sock
     - name: Save final state to GitHub Actions cache
       id: cache-save
-      if: matrix.leg.role == 'supabase'
+      if: always() && matrix.leg.role == 'supabase'
       uses: 'actions/cache/save@v6'
       with:
         path: '${{ env.STATE_ARCHIVE_PATH }}'
@@ -452,7 +452,7 @@ jobs:
         DOCKER_SOCKET_LOCATION: /var/run/docker.sock
     - name: Save PGDATA snapshot to GitHub Actions cache
       id: pgdata-cache-save
-      if: matrix.leg.role == 'supabase'
+      if: always() && matrix.leg.role == 'supabase'
       uses: 'actions/cache/save@v6'
       with:
         path: '${{ env.PGDATA_ARCHIVE_PATH }}'
@@ -464,7 +464,7 @@ jobs:
         DOCKER_SOCKET_LOCATION: /var/run/docker.sock
     - name: Verify the archive reached the Actions cache
       id: cache-verify
-      if: matrix.leg.role == 'supabase'
+      if: always() && matrix.leg.role == 'supabase'
       env:
         SUPABASE_DIR: ./supabase
         BACKUP_FILE: ./supabase/supabase-state.tar.zst
@@ -477,7 +477,7 @@ jobs:
         KEY="supabase-db-live-${{ github.run_id }}-${{ github.run_attempt }}-final"
         # size_in_bytes is the compressed size of the stored entry, not the raw
         # file size, so only existence and non-emptiness are asserted here.
-        for attempt in $(seq 1 12); do
+        for attempt in $(seq 1 18); do
           SIZE=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/actions/caches?key=${KEY}" \
@@ -486,13 +486,13 @@ jobs:
             echo "cache entry verified: ${KEY} (${SIZE} bytes stored)"
             exit 0
           fi
-          echo "  cache entry not visible yet (attempt ${attempt}/12) - retrying in 5s"
-          sleep 5
+          echo "  cache entry not visible yet (attempt ${attempt}/18) - retrying in 10s"
+          sleep 10
         done
         echo "::error::state archive was NOT found in the Actions cache as '${KEY}' - this session's data would be lost on the next run"
         exit 1
     - name: Log session summary
-      if: matrix.leg.role == 'supabase'
+      if: always() && matrix.leg.role == 'supabase'
       env:
         SUPABASE_DIR: ./supabase
         BACKUP_FILE: ./supabase/supabase-state.tar.zst
@@ -669,10 +669,10 @@ jobs:
           echo "::warning::Could not determine this runner's egress IP; leaving the firewall rules untouched."
           exit 0
         fi
-        NOTE='catbox-runner'
+        NOTE="catbox-runner-${SELF_GRP}"
         API="https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/firewall/access_rules/rules"
         RULE_ID=$(curl -sS --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" "${API}?notes=${NOTE}&per_page=50" \
-          | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);const r=(j.result||[]).find(x=>x.notes==='catbox-runner');if(r)process.stdout.write(r.id)}catch(e){}})")
+          | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);const r=(j.result||[]).find(x=>x.notes===process.argv[1]);if(r)process.stdout.write(r.id)}catch(e){}})" "$NOTE")
         BODY="{\"mode\":\"whitelist\",\"configuration\":{\"target\":\"ip\",\"value\":\"${IP}\"},\"notes\":\"${NOTE}\"}"
         OK=0
         if [ -n "${RULE_ID:-}" ]; then
@@ -1026,21 +1026,27 @@ jobs:
         try {
           # Readiness: the local control plane must answer 200. The public
           # probe only proves the tunnel is wired; this zone's bot
-          # protection challenges datacenter IPs (403 + cf-mitigated), and a
-          # GitHub runner will never see the 200 a browser gets. Treat a
-          # challenge as "edge reachable" instead of failing the whole run.
+          # protection challenges datacenter IPs (403 + cf-mitigated) and
+          # rate-limits / Workers-quota throttles them (429), and a GitHub
+          # runner will never see the 200 a browser gets. Treat a challenge
+          # or an edge rate-limit answer as "edge reachable" instead of
+          # failing the whole run; a dead tunnel answers 5xx/530 or nothing.
+          # Diagnostics below use Write-Host, never Write-Error: the runner
+          # sets $ErrorActionPreference='Stop', so Write-Error terminated the
+          # script before the tunnel/server logs were printed.
           $ready = $false
           $deadline = (Get-Date).AddSeconds(180)
           $lastPublic = 'no response'
+          $localCode = 0
           while ((Get-Date) -lt $deadline) {
             if ($serverProc.HasExited) {
-              Write-Error "::error::Control plane exited before becoming ready"
+              Write-Host "::error::Control plane exited before becoming ready"
               Get-Content $serverLog, $serverErr -Tail 100 -ErrorAction SilentlyContinue
               exit 1
             }
             for ($i = 0; $i -lt $tunnelCount; $i++) {
               if ($tunnelProcs[$i].HasExited) {
-                Write-Error "::error::cloudflared connector $($i + 1) exited before becoming ready"
+                Write-Host "::error::cloudflared connector $($i + 1) exited before becoming ready (exit code $($tunnelProcs[$i].ExitCode))"
                 Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 100 -ErrorAction SilentlyContinue
                 exit 1
               }
@@ -1053,8 +1059,10 @@ jobs:
                   $public = Invoke-WebRequest -Uri "$env:HUB_CONTROL_PLANE_URL/api/config" -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
                   $publicCode = [int]$public.StatusCode
                   $lastPublic = "HTTP $publicCode"
-                  # 2xx/3xx = live; 403 = Cloudflare challenge on the runner.
-                  if (($publicCode -ge 200 -and $publicCode -lt 400) -or $publicCode -eq 403) {
+                  # 2xx/3xx = live; 403 = Cloudflare challenge; 429 = edge
+                  # rate-limit / Worker daily quota, both prove the edge is
+                  # wired to the tunnel (origin is proven by local=200).
+                  if (($publicCode -ge 200 -and $publicCode -lt 400) -or $publicCode -eq 403 -or $publicCode -eq 429) {
                     $ready = $true
                     break
                   }
@@ -1064,7 +1072,7 @@ jobs:
             Start-Sleep -Seconds 5
           }
           if (-not $ready) {
-            Write-Error "::error::Control plane did not become publicly ready in 180s (local=$localCode, public=$lastPublic)"
+            Write-Host "::error::Control plane did not become publicly ready in 180s (local=$localCode, public=$lastPublic)"
             Get-Content $serverLog, $serverErr -Tail 100 -ErrorAction SilentlyContinue
             for ($i = 0; $i -lt $tunnelCount; $i++) {
               Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 100 -ErrorAction SilentlyContinue
@@ -1096,13 +1104,13 @@ jobs:
 
           while ((Get-Date) -lt $end) {
             if ($serverProc.HasExited) {
-              Write-Error "::error::Control plane exited unexpectedly (exit code $($serverProc.ExitCode))"
+              Write-Host "::error::Control plane exited unexpectedly (exit code $($serverProc.ExitCode))"
               Get-Content $serverLog, $serverErr -Tail 200 -ErrorAction SilentlyContinue
               exit 1
             }
             for ($i = 0; $i -lt $tunnelCount; $i++) {
               if ($tunnelProcs[$i].HasExited) {
-                Write-Error "::error::cloudflared connector $($i + 1) exited unexpectedly (exit code $($tunnelProcs[$i].ExitCode))"
+                Write-Host "::error::cloudflared connector $($i + 1) exited unexpectedly (exit code $($tunnelProcs[$i].ExitCode))"
                 Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 200 -ErrorAction SilentlyContinue
                 exit 1
               }
@@ -1312,6 +1320,40 @@ jobs:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
       continue-on-error: true
+    - name: 'Allow this runner through the zone (spoke)'
+      shell: bash
+      continue-on-error: true
+      env:
+        CF_FW_TOKEN: ${{ secrets.HUB_CLOUDFLARE_FIREWALL_TOKEN }}
+        CF_ZONE_ID: ${{ vars.HUB_CLOUDFLARE_ZONE_ID }}
+      run: |
+        set -u
+        if [ -z "${CF_FW_TOKEN:-}" ] || [ -z "${CF_ZONE_ID:-}" ]; then
+          echo "::notice::CLOUDFLARE_FIREWALL_TOKEN / CLOUDFLARE_ZONE_ID not configured - skipping the IP Access rule, the metadata relay stays in use."
+          exit 0
+        fi
+        IP=$(curl -sS --max-time 10 https://api.ipify.org || true)
+        if [ -z "${IP:-}" ]; then
+          echo "::warning::Could not determine this runner's egress IP; leaving the firewall rules untouched."
+          exit 0
+        fi
+        NOTE="catbox-runner-${SELF_GRP}"
+        API="https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/firewall/access_rules/rules"
+        RULE_ID=$(curl -sS --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" "${API}?notes=${NOTE}&per_page=50"           | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);const r=(j.result||[]).find(x=>x.notes===process.argv[1]);if(r)process.stdout.write(r.id)}catch(e){}})" "$NOTE")
+        BODY="{\"mode\":\"whitelist\",\"configuration\":{\"target\":\"ip\",\"value\":\"${IP}\"},\"notes\":\"${NOTE}\"}"
+        OK=0
+        if [ -n "${RULE_ID:-}" ]; then
+          if curl -sS -X PATCH --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}/${RULE_ID}" >/dev/null; then
+            OK=1; echo "::notice::IP Access rule ${RULE_ID} updated to ${IP} (Bot Fight Mode exempt for this runner)."
+          fi
+        elif curl -sS -X POST --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}" >/dev/null; then
+          OK=1; echo "::notice::IP Access rule created for ${IP} (Bot Fight Mode exempt for this runner)."
+        fi
+        if [ "${OK}" -ne 1 ]; then
+          echo '::warning::Could not write the IP Access rule (the token needs Zone -> Firewall Services: Edit). The metadata relay stays in use.'
+        fi
+        exit 0
+      if: matrix.leg.role == 'spoke'
     - name: Write runtime configuration
       shell: pwsh
       env:
@@ -1335,6 +1377,38 @@ jobs:
         $bots = @(@{ id = 'primary'; token = $env:LEG_DISCORD_BOT_TOKEN; channelId = $env:DISCORD_CHANNEL_ID })
         $botsJson = ConvertTo-Json -InputObject $bots -Compress -Depth 5
 
+        # Prefer the direct metadata origin when this runner can reach it (same
+        # logic as the hub). The relay Worker shares the Cloudflare free-plan
+        # request pool with the public site, so spoke metadata writes and the
+        # archive worker's preflight get throttled there (429 / CF 1027)
+        # mid-session. The direct origin is only used when the zone does not
+        # challenge this runner's IP; otherwise keep the configured relay URL.
+        $relayUrl = $env:SUPABASE_URL
+        $directUrl = 'https://supabase.mew-pocket.de5.net'
+        if ($env:SUPABASE_SERVICE_ROLE_KEY -and $relayUrl -and ($relayUrl.TrimEnd('/') -ne $directUrl)) {
+          $code = 0
+          for ($attempt = 1; $attempt -le 9; $attempt++) {
+            try {
+              $probe = Invoke-WebRequest -Uri "$directUrl/rest/v1/discord_bots?select=bot_id&limit=1" `
+                -Headers @{ apikey = $env:SUPABASE_SERVICE_ROLE_KEY } `
+                -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
+              $code = [int]$probe.StatusCode
+              if ($code -eq 200) { break }
+            } catch {
+              $code = 0
+            }
+            if ($attempt -lt 9) { Start-Sleep -Seconds 5 }
+          }
+          if ($code -eq 200) {
+            $env:SUPABASE_URL = $directUrl
+            Write-Host "Metadata DB: direct origin selected (no Worker in the path, attempt $attempt)."
+          } elseif ($code -eq 403) {
+            Write-Host 'Metadata DB: keeping the relay (direct origin is challenged - firewall rule not applied).'
+          } else {
+            Write-Host "Metadata DB: keeping the relay (direct origin answered HTTP $code)."
+          }
+        }
+
         @"
         PORT=3000
         PUBLIC_BASE_URL=$env:PUBLIC_BASE_URL
@@ -1355,6 +1429,9 @@ jobs:
         "@ | Set-Content -Path .env -Encoding utf8
 
         "DISCORD_BOTS=$botsJson" | Out-File -FilePath $env:GITHUB_ENV -Append
+        # Export the chosen metadata URL so the keep-alive step (and the archive
+        # worker it spawns) inherits it instead of the raw relay secret.
+        "SUPABASE_URL=$env:SUPABASE_URL" | Out-File -FilePath $env:GITHUB_ENV -Append
         Write-Host 'Runtime configuration written for one Discord bot (token masked in logs).'
       if: matrix.leg.role == 'spoke'
     - name: Require durable metadata config
@@ -1401,7 +1478,6 @@ jobs:
         CONTROL_PLANE_URL: '${{ env.HUB_CONTROL_PLANE_URL }}'
         DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
-        SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         SUPABASE_TRANSPORT: curl
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
