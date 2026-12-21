@@ -1344,8 +1344,8 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
-        PUBLIC_BASE_URL: '${{ secrets[format(''S{0}_PUBLIC_BASE_URL'', matrix.leg.idx)] }}'
-        CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
+        CONTROL_PLANE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
         DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
         SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
@@ -1389,8 +1389,8 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
-        PUBLIC_BASE_URL: '${{ secrets[format(''S{0}_PUBLIC_BASE_URL'', matrix.leg.idx)] }}'
-        CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
+        CONTROL_PLANE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
         DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
         SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
@@ -1424,8 +1424,8 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
-        PUBLIC_BASE_URL: '${{ secrets[format(''S{0}_PUBLIC_BASE_URL'', matrix.leg.idx)] }}'
-        CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
+        PUBLIC_BASE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
+        CONTROL_PLANE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
         DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
         SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
@@ -1440,7 +1440,7 @@ jobs:
         # non-secret values here; secrets arrive via this step's env block.
         $env:PORT = '3000'
         $env:NODE_MODE = 'node'
-        $env:NODE_ID = 'bot-1'
+        $env:NODE_ID = 'bot-${{ matrix.leg.idx }}'
         $env:STAGING_DIR = 'D:\catbox_staging'
         $env:DATA_DIR = '.\data'
         $env:FILE_DELIVERY = 'proxy'
