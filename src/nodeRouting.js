@@ -104,9 +104,13 @@ async function forwardUpload(node, req) {
 
 // Spoke side: tell the hub where to send uploads for this session.
 async function heartbeatOnce(stats) {
-  if (!config.controlPlaneUrl || !config.nodePublicUrl) return false;
+  if (!config.controlPlaneUrl || !config.nodePublicUrl) {
+    return { ok: false, status: 0, body: 'control plane or node URL not configured' };
+  }
   const secret = process.env.NODE_UPLOAD_SECRET;
-  if (!secret) return false;
+  if (!secret) {
+    return { ok: false, status: 0, body: 'NODE_UPLOAD_SECRET not set' };
+  }
   const load = typeof stats === 'function' ? stats() : (stats || {});
   const payload = {
     node_id: config.nodeId,
@@ -119,24 +123,38 @@ async function heartbeatOnce(stats) {
     staged_bytes: Number(load.stagedBytes) || 0,
     staged_files: Number(load.stagedFiles) || 0,
   };
-  const response = await fetch(`${config.controlPlaneUrl.replace(/\/+$/, '')}/internal/nodes/heartbeat`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Catbox-Secret': secret,
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(10_000),
-  });
-  return response.ok;
+  let response;
+  try {
+    response = await fetch(`${config.controlPlaneUrl.replace(/\/+$/, '')}/internal/nodes/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Catbox-Secret': secret,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (err) {
+    return { ok: false, status: 0, body: err.message };
+  }
+  let body = '';
+  try { body = (await response.text()).trim(); } catch (_) { /* best effort */ }
+  return { ok: response.ok, status: response.status, body };
 }
 
 function startHeartbeat(stats) {
   if (!config.nodeMode) return;
   const tick = async () => {
     try {
-      if (await heartbeatOnce(stats)) console.log(`[node ${config.nodeId}] heartbeat -> ${config.controlPlaneUrl}`);
-      else console.warn(`[node ${config.nodeId}] heartbeat skipped (tunnel/secret not ready)`);
+      const result = await heartbeatOnce(stats);
+      if (result.ok) {
+        console.log(`[node ${config.nodeId}] heartbeat -> ${config.controlPlaneUrl}`);
+      } else {
+        // Report the real status/body: any non-OK response (429 from an
+        // edge limiter, 401, 500, ...) is a control-plane problem, not
+        // necessarily a tunnel/secret problem.
+        console.warn(`[node ${config.nodeId}] heartbeat skipped (HTTP ${result.status}: ${result.body || 'no response'})`);
+      }
     } catch (err) {
       console.warn(`[node ${config.nodeId}] heartbeat failed: ${err.message}`);
     }

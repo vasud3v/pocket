@@ -17,7 +17,12 @@ const fs = require('fs');
 const path = require('path');
 
 async function main() {
-  const archivePath = process.argv[2] || path.join(__dirname, '..', 'supabase-state.tar.zst');
+  // Canonical path string used by actions/cache/restore (top-level env
+  // STATE_ARCHIVE_PATH in the workflow). Must match exactly or the cache
+  // version hash differs and restore can never find these entries.
+  const versionPath = process.env.STATE_ARCHIVE_PATH || './supabase/supabase/supabase-state.tar.zst';
+  const repoRoot = path.resolve(__dirname, '..', '..', '..');
+  const archivePath = process.argv[2] || path.join(repoRoot, versionPath);
   const runId = process.env.GITHUB_RUN_ID || 'manual';
   const slot = process.env.SLOT || Math.floor(Date.now() / 1000);
   const key = `supabase-db-live-${runId}-slot-${slot}`;
@@ -61,18 +66,8 @@ async function main() {
     return;
   }
 
-  // Ensure path is relative to repository root for consistency with actions/cache/restore
-  const repoRoot = path.resolve(__dirname, '..', '..');
-  const relativePath = path.relative(repoRoot, path.resolve(archivePath)).replace(/\\/g, '/');
-
-  // ── CRITICAL: version-hash compatibility with actions/cache/restore ──
-  // The cache version hash is computed from the path STRING exactly as given
-  // (getCacheVersion uses `paths`, not the resolved cachePaths). The restore
-  // action uses `path: ${{ env.BACKUP_FILE }}` (e.g. './supabase/supabase-state.tar.zst').
-  // We must pass the EXACT same string or the version hash differs and the
-  // restore action can never find entries saved here — which is exactly why
-  // every mid-run slot save was invisible to the restore step until now.
-  const versionPath = process.env.BACKUP_FILE || relativePath;
+  // versionPath already set above from STATE_ARCHIVE_PATH (or the same
+  // default). It must be the EXACT path string the restore action uses.
 
   const archiveStat = fs.statSync(archivePath);
   const sizeMb = (archiveStat.size / (1024 * 1024)).toFixed(2);
