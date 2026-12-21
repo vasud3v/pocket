@@ -138,7 +138,12 @@ async function heartbeatOnce(stats) {
     return { ok: false, status: 0, body: err.message };
   }
   let body = '';
-  try { body = (await response.text()).trim(); } catch (_) { /* best effort */ }
+  try {
+    // Collapse whitespace and keep a short prefix: an edge error page is
+    // multi-KB HTML, and logging it whole flooded the Actions log with ~25
+    // lines per failed heartbeat during a tunnel blip.
+    body = (await response.text()).replace(/\s+/g, ' ').trim().slice(0, 200);
+  } catch (_) { /* best effort */ }
   return { ok: response.ok, status: response.status, body };
 }
 
