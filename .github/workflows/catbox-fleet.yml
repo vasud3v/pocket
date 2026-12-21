@@ -1429,7 +1429,8 @@ jobs:
         # generated file links point at the public API, not this tunnel.
         # Node ids are bot-N (hub registry), but the Discord id must match the
         # hub's bot ids so the hub can resolve files uploaded by this spoke.
-        $bots = @(@{ id = 'primary'; token = $env:LEG_DISCORD_BOT_TOKEN; channelId = $env:DISCORD_CHANNEL_ID })
+        $botId = 'bot' + ([int]'${{ matrix.leg.idx }}' + 1)
+        $bots = @(@{ id = $botId; token = $env:LEG_DISCORD_BOT_TOKEN; channelId = $env:DISCORD_CHANNEL_ID })
         $botsJson = ConvertTo-Json -InputObject $bots -Compress -Depth 5
 
         # Prefer the direct metadata origin when this runner can reach it (same
@@ -1475,7 +1476,7 @@ jobs:
         STAGING_DIR=D:\catbox_staging
         MAX_FILE_SIZE=20mb
         FILE_DELIVERY=proxy
-        DISCORD_BOT_ID=primary
+        DISCORD_BOT_ID=$botId
         DISCORD_BOTS=$botsJson
         DISCORD_CHANNEL_ID=$env:DISCORD_CHANNEL_ID
         SUPABASE_URL=$env:SUPABASE_URL
@@ -1487,6 +1488,7 @@ jobs:
         # Export the chosen metadata URL so the keep-alive step (and the archive
         # worker it spawns) inherits it instead of the raw relay secret.
         "SUPABASE_URL=$env:SUPABASE_URL" | Out-File -FilePath $env:GITHUB_ENV -Append
+        "DISCORD_BOT_ID=$botId" | Out-File -FilePath $env:GITHUB_ENV -Append
         Write-Host 'Runtime configuration written for one Discord bot (token masked in logs).'
       if: matrix.leg.role == 'spoke'
     - name: Require durable metadata config
@@ -1581,7 +1583,7 @@ jobs:
         $env:STAGING_DIR = 'D:\catbox_staging'
         $env:DATA_DIR = '.\data'
         $env:FILE_DELIVERY = 'proxy'
-        $env:DISCORD_BOT_ID = 'primary'
+        $env:DISCORD_BOT_ID = 'bot' + ([int]'${{ matrix.leg.idx }}' + 1)
         $env:MAX_FILE_SIZE = '20mb'
         $env:TRUST_PROXY = '1'
 
