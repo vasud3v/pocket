@@ -1,0 +1,54 @@
+
+  credentials-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      # Live validation of every credential group the archive/reclaim needs.
+      # Prints only booleans and HTTP codes — never token material.
+      - uses: actions/checkout@v4
+      - name: Install deps (mtcute for the Telegram driver)
+        run: npm ci --no-audit --no-fund 2>&1 | tail -1
+      - name: probe Discord, Telegram, HF
+        env:
+          DISCORD_BOTS: ${{ secrets.HUB_DISCORD_BOTS_JSON || '' }}
+          DISCORD_BOT_TOKEN: ${{ secrets.HUB_DISCORD_BOT_TOKEN }}
+          DISCORD_BOT_2_TOKEN: ${{ secrets.HUB_DISCORD_BOT_2_TOKEN }}
+          DISCORD_BOT_3_TOKEN: ${{ secrets.HUB_DISCORD_BOT_3_TOKEN }}
+          DISCORD_BOT_4_TOKEN: ${{ secrets.HUB_DISCORD_BOT_4_TOKEN }}
+          DISCORD_BOT_5_TOKEN: ${{ secrets.HUB_DISCORD_BOT_5_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ secrets.HUB_DISCORD_CHANNEL_ID }}
+          TG_API_ID: ${{ secrets.HUB_TG_API_ID }}
+          TG_API_HASH: ${{ secrets.HUB_TG_API_HASH }}
+          TG_SESSION: ${{ secrets.HUB_TG_SESSION }}
+        run: |
+          node -e "
+          (async () => {
+            const results = [];
+            // Discord: validate every bot token against /users/@me
+            const bots = [];
+            if (process.env.DISCORD_BOTS) {
+              try { bots.push(...JSON.parse(process.env.DISCORD_BOTS)); } catch {}
+            }
+            ['DISCORD_BOT_TOKEN','DISCORD_BOT_2_TOKEN','DISCORD_BOT_3_TOKEN','DISCORD_BOT_4_TOKEN','DISCORD_BOT_5_TOKEN']
+              .forEach((k, i) => { if (process.env[k]) bots.push({ id: 'tok' + (i + 1), token: process.env[k] }); });
+            for (const b of bots) {
+              let ok = false, tag = '';
+              try {
+                const res = await fetch('https://discord.com/api/v10/users/@me', { headers: { Authorization: 'Bot ' + b.token }, signal: AbortSignal.timeout(10000) });
+                ok = res.ok; if (!ok) tag = 'HTTP ' + res.status;
+              } catch (e) { tag = e.message.slice(0, 40); }
+              results.push('discord ' + b.id + ' -> ' + (ok ? 'OK' : 'FAIL ' + tag));
+            }
+            // Telegram: live self() with the rotated session
+            try {
+              const { createMtcuteDriver } = require('./src/archive/tg');
+              const driver = await createMtcuteDriver({ apiId: Number(process.env.TG_API_ID), apiHash: process.env.TG_API_HASH, session: process.env.TG_SESSION });
+              const me = await driver.self();
+              results.push('telegram session -> OK (self id present: ' + Boolean(me && me.id) + ', premium: ' + Boolean(me && me.premium) + ')');
+              await driver.close().catch(() => {});
+            } catch (e) {
+              results.push('telegram session -> FAIL ' + String(e.message).slice(0, 80));
+            }
+            console.log(results.join('\n'));
+          })().catch(e => { console.error(e); process.exit(1); });
+          "
