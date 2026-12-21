@@ -30,3 +30,23 @@ jobs:
           probe "relay + HUB key " "$HUB_URL" "$HUB_KEY"
           probe "relay + SUPA key" "$HUB_URL" "$SUPA_KEY"
           probe "direct + SUPA key" "$SUPA_URL" "$SUPA_KEY"
+
+  tunnel-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Diagnoses the hub failure "cloudflared connector 1 exited before
+      # becoming ready" with zero log output: run cloudflared against the hub
+      # tunnel token here and print its stderr (token is masked by Actions).
+      - name: run cloudflared with the hub tunnel token
+        env:
+          TUNNEL_TOKEN: ${{ secrets.HUB_CF_TUNNEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "token length: ${#TUNNEL_TOKEN}"
+          echo "token is base64: $(printf '%s' "$TUNNEL_TOKEN" | base64 -d >/dev/null 2>&1 && echo yes || echo NO)"
+          curl -fsSL --retry 2 -o /tmp/cloudflared.deb \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i /tmp/cloudflared.deb >/dev/null
+          timeout 25 cloudflared tunnel --no-autoupdate run --token "$TUNNEL_TOKEN" 2>&1 | head -c 2000 | sed -E 's/[A-Za-z0-9+/=]{40,}/[redacted-b64]/g'
+          echo "cloudflared exit code: ${PIPESTATUS[0]}"
