@@ -66,11 +66,21 @@ async function request(method, resource, { query, body, prefer } = {}) {
   let status;
   let text;
   if (process.env.SUPABASE_TRANSPORT === 'curl' && !curlKnownBad) {
-    try {
-      ({ status, text } = await requestViaCurl(method, url, prefer, body));
-    } catch (err) {
-      if (err && err.code === 'ENOENT') curlKnownBad = true;
-      else throw err;
+    // The relay is a Worker in front of a tunnel: a request can occasionally
+    // hang until --max-time and leave curl with no response (seen on
+    // 2026-12-21, archive scan died on one 20s timeout out of ~200 queries).
+    // Retry the transport-level failure before giving up on the request.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        ({ status, text } = await requestViaCurl(method, url, prefer, body));
+        break;
+      } catch (err) {
+        if (err && err.code === 'ENOENT') { curlKnownBad = true; break; }
+        const transient = Boolean(err && (err.killed || err.signal
+          || /Command failed|timed out|ETIMEDOUT|ECONNRESET/i.test(String(err.message || ''))));
+        if (!transient || attempt === 3) throw err;
+        await new Promise(resolve => setTimeout(resolve, 300 * attempt));
+      }
     }
   }
   if (status === undefined) {
