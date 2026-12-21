@@ -779,19 +779,27 @@ jobs:
         # best-effort fallback: Cloudflare managed challenges datacenter IPs,
         # so a 403 here must not take the whole hub down.
         $applied = $false
+        # curl.exe, not Invoke-RestMethod: .NET's HTTP stack gets the zone's
+        # Cloudflare challenge (403) from a runner IP, curl passes.
+        $schemaFile = Join-Path $env:RUNNER_TEMP 'schema-payload.json'
+        $schemaOut = Join-Path $env:RUNNER_TEMP 'schema-apply.out'
+        Set-Content -Path $schemaFile -Value $payload -Encoding utf8
+        $key = $env:SUPABASE_SERVICE_ROLE_KEY
         for ($attempt = 1; $attempt -le 3; $attempt++) {
-          try {
-            Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/functions/v1/migrate" -Headers $headers -ContentType 'application/json' -Body $payload -TimeoutSec 30 | Out-Null
+          $code = & curl.exe -sS -o $schemaOut -w '%{http_code}' -X POST `
+            "$env:SUPABASE_URL/functions/v1/migrate" `
+            -H "apikey: $key" -H "Authorization: Bearer $key" `
+            -H 'Content-Type: application/json' `
+            --data-binary "@$schemaFile"
+          if ("$code".Trim() -match '^[0-9]+$' -and [int]"$code" -ge 200 -and [int]"$code" -lt 300) {
             Write-Host 'Metadata schema applied (idempotent).'
             $applied = $true
             break
-          } catch {
-            Write-Warning "Schema apply attempt $attempt failed: $($_.Exception.Message)"
-            Start-Sleep -Seconds 15
           }
-        }
-        if (-not $applied) {
-          Write-Warning 'Remote schema apply unavailable; relying on the Supabase workflow boot-time schema step.'
+          $detail = Get-Content $schemaOut -Raw -ErrorAction SilentlyContinue
+          if ($detail) { $detail = $detail.Substring(0, [Math]::Min(160, $detail.Length)) }
+          Write-Warning "Schema apply attempt $attempt failed: HTTP $code $detail"
+          Start-Sleep -Seconds 15
         }
       if: matrix.leg.role == 'hub'
     - name: Seed Discord bot registry
@@ -816,24 +824,32 @@ jobs:
           }
         })
         $body = $rows | ConvertTo-Json -Compress -Depth 5 -AsArray
+        # curl.exe, not Invoke-RestMethod: the runner's .NET HTTP stack gets the
+        # zone's Cloudflare challenge (403 HTML) on the relay; curl passes
+        # (the same reason the DB adapter runs with SUPABASE_TRANSPORT=curl).
+        $key = $env:SUPABASE_SERVICE_ROLE_KEY
+        $payloadFile = Join-Path $env:RUNNER_TEMP 'registry.json'
+        $outFile = Join-Path $env:RUNNER_TEMP 'registry.out'
+        Set-Content -Path $payloadFile -Value $body -Encoding utf8
         for ($attempt = 1; $attempt -le 3; $attempt++) {
-          try {
-            Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/rest/v1/discord_bots" `
-              -Headers @{
-                apikey = $env:SUPABASE_SERVICE_ROLE_KEY
-                Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"
-                Prefer = 'return=minimal,resolution=merge-duplicates'
-              } -ContentType 'application/json' -Body $body | Out-Null
+          $code = & curl.exe -sS -o $outFile -w '%{http_code}' -X POST `
+            "$env:SUPABASE_URL/rest/v1/discord_bots" `
+            -H "apikey: $key" -H "Authorization: Bearer $key" `
+            -H 'Content-Type: application/json' `
+            -H 'Prefer: return=minimal,resolution=merge-duplicates' `
+            --data-binary "@$payloadFile"
+          if ("$code".Trim() -match '^[0-9]+$' -and [int]"$code" -ge 200 -and [int]"$code" -lt 300) {
             Write-Host "Discord bot registry seeded with $($rows.Count) bots."
             break
-          } catch {
-            Write-Warning "Registry seed attempt $attempt failed: $($_.Exception.Message)"
-            if ($attempt -eq 3) {
-              Write-Warning 'Continuing without seeding the registry; uploads do not depend on it.'
-              break
-            }
-            Start-Sleep -Seconds (10 * $attempt)
           }
+          $detail = Get-Content $outFile -Raw -ErrorAction SilentlyContinue
+          if ($detail) { $detail = $detail.Substring(0, [Math]::Min(160, $detail.Length)) }
+          Write-Warning "Registry seed attempt $attempt failed: HTTP $code $detail"
+          if ($attempt -eq 3) {
+            Write-Warning 'Continuing without seeding the registry; uploads do not depend on it.'
+            break
+          }
+          Start-Sleep -Seconds (10 * $attempt)
         }
       if: matrix.leg.role == 'hub'
     - name: Install cloudflared
@@ -1323,9 +1339,10 @@ jobs:
         CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
         DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
-        SUPABASE_URL: '${{ secrets[format(''S{0}_SUPABASE_URL'', matrix.leg.idx)] }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''S{0}_SUPABASE_SERVICE_ROLE_KEY'', matrix.leg.idx)] }}'
-        NODE_UPLOAD_SECRET: '${{ secrets[format(''S{0}_NODE_UPLOAD_SECRET'', matrix.leg.idx)] }}'
+        SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
+        SUPABASE_TRANSPORT: curl
+        NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         LEG_DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         LEG_NODE_ID: 'bot-${{ matrix.leg.idx }}'
       run: |
@@ -1367,9 +1384,10 @@ jobs:
         CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
         DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
-        SUPABASE_URL: '${{ secrets[format(''S{0}_SUPABASE_URL'', matrix.leg.idx)] }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''S{0}_SUPABASE_SERVICE_ROLE_KEY'', matrix.leg.idx)] }}'
-        NODE_UPLOAD_SECRET: '${{ secrets[format(''S{0}_NODE_UPLOAD_SECRET'', matrix.leg.idx)] }}'
+        SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
+        SUPABASE_TRANSPORT: curl
+        NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |
         $missing = @()
         foreach ($name in 'PUBLIC_BASE_URL','CONTROL_PLANE_URL','DISCORD_BOT_TOKEN','DISCORD_CHANNEL_ID','SUPABASE_URL','SUPABASE_SERVICE_ROLE_KEY','NODE_UPLOAD_SECRET') {
@@ -1401,9 +1419,10 @@ jobs:
         CONTROL_PLANE_URL: '${{ secrets[format(''S{0}_CONTROL_PLANE_URL'', matrix.leg.idx)] }}'
         DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
-        SUPABASE_URL: '${{ secrets[format(''S{0}_SUPABASE_URL'', matrix.leg.idx)] }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets[format(''S{0}_SUPABASE_SERVICE_ROLE_KEY'', matrix.leg.idx)] }}'
-        NODE_UPLOAD_SECRET: '${{ secrets[format(''S{0}_NODE_UPLOAD_SECRET'', matrix.leg.idx)] }}'
+        SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
+        SUPABASE_TRANSPORT: curl
+        NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         UPLOAD_MAX_PER_MIN: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''40'' }}'
         DISCORD_REQUEST_CONCURRENCY: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''8'' }}'
         DISCORD_MAX_CONCURRENCY: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''16'' }}'

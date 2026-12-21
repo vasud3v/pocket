@@ -41,7 +41,7 @@ async function main() {
   console.error('The Supabase host applies infra/supabase/schema.sql on every boot, and');
   console.error('that file now creates these tables. So either:');
   console.error('  * wait for the next Supabase host session (it rolls over roughly every 6 h), or');
-  console.error('  * dispatch the supabase leg: gh workflow run catbox-fleet.yml -f legs='[{"grp":"supabase",...}]'');
+  console.error('  * dispatch the supabase leg: gh workflow run catbox-fleet.yml -f legs=[{"grp":"supabase",...}]');
   console.error('    to apply it now (~3-4 min of metadata downtime, the usual rollover).');
   process.exitCode = 1;
 }

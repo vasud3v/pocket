@@ -60,10 +60,14 @@ function sleep(seconds) {
 function run(label, script, args) {
   log(`> ${label}: node scripts/${script} ${args.join(' ')}`.trimEnd());
   const started = Date.now();
+  // stderr goes to our stdout on purpose: the hub captures the two streams in
+  // separate files and only tails stderr when this process dies, so a step
+  // that fails loudly on stderr (a SyntaxError, a stack trace) would otherwise
+  // be invisible in the job log. fd 1 keeps both streams in archive.log.
   const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts', script), ...args], {
     cwd: ROOT,
     env: process.env,
-    stdio: 'inherit',
+    stdio: ['inherit', 'inherit', 1],
   });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   if (result.error) {
