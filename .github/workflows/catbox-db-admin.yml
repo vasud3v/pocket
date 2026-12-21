@@ -51,6 +51,6 @@ jobs:
         if: inputs.task == 'set-password'
         env:
           SUPABASE_URL: ${{ secrets.HUB_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}
           SUPABASE_TRANSPORT: curl
         run: node scripts/admin-set-password.js --username "${{ inputs.username }}" --password "${{ inputs.password }}"

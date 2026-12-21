@@ -686,7 +686,7 @@ jobs:
         DISCORD_BOT_5_TOKEN: '${{ secrets.HUB_DISCORD_BOT_5_TOKEN }}'
         DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
         SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
         CATBOX_CHANNEL_2: '${{ vars.HUB_CATBOX_CHANNEL_2 }}'
@@ -710,7 +710,7 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         DISCORD_BOT_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
         DISCORD_BOT_2_TOKEN: '${{ secrets.HUB_DISCORD_BOT_2_TOKEN }}'
         DISCORD_BOT_3_TOKEN: '${{ secrets.HUB_DISCORD_BOT_3_TOKEN }}'
@@ -738,7 +738,7 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
       run: |
         $sql = Get-Content -Raw -Path 'infra/supabase/schema.sql'
         $payload = @{ sql = $sql } | ConvertTo-Json -Compress -Depth 5
@@ -801,7 +801,7 @@ jobs:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
         SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
       run: |
         # Keep the Supabase registry in sync with the configured fleet so the
@@ -888,12 +888,12 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
-        CF_TUNNEL_TOKEN: '${{ secrets.HUB_CF_TUNNEL_TOKEN }}'
+        CF_TUNNEL_TOKEN: '${{ secrets.SUPA_CF_TUNNEL_TOKEN }}'
         CLOUDFLARE_API_TOKEN: '${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}'
         PUBLIC_BASE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
         DISCORD_BOT_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
         DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
-        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}'
+        SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
         HF_MAX_OBJECT_SIZE: '${{ vars.HUB_HF_MAX_OBJECT_SIZE || ''2gb'' }}'
