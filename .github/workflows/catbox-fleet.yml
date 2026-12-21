@@ -888,7 +888,11 @@ jobs:
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
-        CF_TUNNEL_TOKEN: '${{ secrets.SUPA_CF_TUNNEL_TOKEN }}'
+        # The hub's own tunnel (`catbox-api`: api.mew-pocket.de5.net and
+        # mew-pocket.de5.net -> localhost:3000). The SUPA token belongs to
+        # `catbox-supabase` and its ingress has no route for the API host, so
+        # using it here left the hub unreachable even when it connected.
+        CF_TUNNEL_TOKEN: '${{ secrets.HUB_CF_TUNNEL_TOKEN }}'
         CLOUDFLARE_API_TOKEN: '${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}'
         PUBLIC_BASE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
         DISCORD_BOT_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
