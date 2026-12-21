@@ -50,3 +50,24 @@ jobs:
           sudo dpkg -i /tmp/cloudflared.deb >/dev/null
           timeout 25 cloudflared tunnel --no-autoupdate run --token "$TUNNEL_TOKEN" 2>&1 | head -c 2000 | sed -E 's/[A-Za-z0-9+/=]{40,}/[redacted-b64]/g'
           echo "cloudflared exit code: ${PIPESTATUS[0]}"
+
+  hub-url-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Diagnoses "Control plane did not become publicly ready in 180s
+      # (local=200, public=No such host is known)": check the hub URL secret's
+      # shape and DNS. Prints host and HTTP codes only.
+      - name: probe hub public URL
+        env:
+          HUB_URL: ${{ secrets.HUB_PUBLIC_BASE_URL }}
+          SUPA_TOKEN: ${{ secrets.SUPA_CF_TUNNEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "HUB_PUBLIC_BASE_URL len=${#HUB_URL} prefix8=${HUB_URL:0:8}"
+          host=$(printf '%s' "$HUB_URL" | sed -E 's#^https?://##; s#/.*##')
+          echo "host=$host"
+          getent hosts "$host" || echo "DNS FAIL for $host"
+          code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 15 "https://$host/api/config" || echo curl-fail)
+          echo "public probe: HTTP $code"
+          echo "SUPA_CF_TUNNEL_TOKEN len=${#SUPA_TOKEN} base64=$(printf '%s' "$SUPA_TOKEN" | base64 -d >/dev/null 2>&1 && echo yes || echo NO)"
