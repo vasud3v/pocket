@@ -1,14 +1,71 @@
+name: supabase-probe-keys
+on: workflow_dispatch
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Diagnoses the 401 on archive_blobs GETs: HUB_SUPABASE_SERVICE_ROLE_KEY
+      # was minted 37 min before the SUPA_* stack secrets, so it may be signed
+      # by a different JWT secret than the one the live stack booted with.
+      # Prints HTTP codes only — never key material.
+      - name: probe relay with each key
+        env:
+          HUB_URL: ${{ secrets.HUB_SUPABASE_URL }}
+          HUB_KEY: ${{ secrets.HUB_SUPABASE_SERVICE_ROLE_KEY }}
+          SUPA_URL: ${{ secrets.SUPA_SUPABASE_URL }}
+          SUPA_KEY: ${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          probe() {
+            local label="$1" url="$2" key="$3"
+            local code
+            code=$(curl -sS -o /tmp/r -w "%{http_code}" --max-time 15 \
+              -H "apikey: $key" -H "Authorization: Bearer $key" "$url/rest/v1/" || echo curl-fail)
+            echo "$label -> HTTP $code | body: $(head -c 60 /tmp/r 2>/dev/null)"
+          }
+          echo "HUB_URL host: $(printf '%s' "$HUB_URL" | sed -E 's#^https?://##; s#/.*##')"
+          echo "SUPA_URL host: $(printf '%s' "$SUPA_URL" | sed -E 's#^https?://##; s#/.*##')"
+          probe "relay + HUB key " "$HUB_URL" "$HUB_KEY"
+          probe "relay + SUPA key" "$HUB_URL" "$SUPA_KEY"
+          probe "direct + SUPA key" "$SUPA_URL" "$SUPA_KEY"
+
+  hub-url-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Diagnoses "Control plane did not become publicly ready in 180s
+      # (local=200, public=No such host is known)": check the hub URL secret's
+      # shape and DNS. Prints host and HTTP codes only.
+      - name: probe hub public URL
+        env:
+          HUB_URL: ${{ secrets.HUB_PUBLIC_BASE_URL }}
+          SUPA_TOKEN: ${{ secrets.SUPA_CF_TUNNEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "HUB_PUBLIC_BASE_URL len=${#HUB_URL} prefix8=${HUB_URL:0:8}"
+          host=$(printf '%s' "$HUB_URL" | sed -E 's#^https?://##; s#/.*##')
+          echo "host=$host"
+          getent hosts "$host" || echo "DNS FAIL for $host"
+          code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 15 "https://$host/api/config" || echo curl-fail)
+          echo "public probe: HTTP $code"
+          echo "SUPA_CF_TUNNEL_TOKEN len=${#SUPA_TOKEN} base64=$(printf '%s' "$SUPA_TOKEN" | base64 -d >/dev/null 2>&1 && echo yes || echo NO)"
 
   credentials-probe:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      # Live validation of every credential group the archive/reclaim needs.
-      # Prints only booleans and HTTP codes — never token material.
+      # Live validation of the credential groups the archive/reclaim needs.
+      # Discord tokens and the rotated Telegram session are validated against
+      # their real APIs; the mew-pocket chain (zone -> Worker -> hub origin)
+      # is checked the way users experience it. No direct cloud-cred probing:
+      # HuggingFace accounts stay connected through mew-pocket only.
+      # Prints booleans and HTTP codes — never token material.
       - uses: actions/checkout@v4
       - name: Install deps (mtcute for the Telegram driver)
         run: npm ci --no-audit --no-fund 2>&1 | tail -1
-      - name: probe Discord, Telegram, HF
+      - name: probe Discord, Telegram, mew-pocket chain
         env:
           DISCORD_BOTS: ${{ secrets.HUB_DISCORD_BOTS_JSON || '' }}
           DISCORD_BOT_TOKEN: ${{ secrets.HUB_DISCORD_BOT_TOKEN }}
@@ -16,7 +73,6 @@
           DISCORD_BOT_3_TOKEN: ${{ secrets.HUB_DISCORD_BOT_3_TOKEN }}
           DISCORD_BOT_4_TOKEN: ${{ secrets.HUB_DISCORD_BOT_4_TOKEN }}
           DISCORD_BOT_5_TOKEN: ${{ secrets.HUB_DISCORD_BOT_5_TOKEN }}
-          DISCORD_CHANNEL_ID: ${{ secrets.HUB_DISCORD_CHANNEL_ID }}
           TG_API_ID: ${{ secrets.HUB_TG_API_ID }}
           TG_API_HASH: ${{ secrets.HUB_TG_API_HASH }}
           TG_SESSION: ${{ secrets.HUB_TG_SESSION }}
@@ -34,7 +90,7 @@
             for (const b of bots) {
               let ok = false, tag = '';
               try {
-                const res = await fetch('https://discord.com/api/v10/users/@me', { headers: { Authorization: 'Bot ' + b.token }, signal: AbortSignal.timeout(10000) });
+                const res = await fetch('https://discord.com/api/v10/users/@me', { headers: { Authorization: ['Bot', b.token].join(' ') }, signal: AbortSignal.timeout(10000) });
                 ok = res.ok; if (!ok) tag = 'HTTP ' + res.status;
               } catch (e) { tag = e.message.slice(0, 40); }
               results.push('discord ' + b.id + ' -> ' + (ok ? 'OK' : 'FAIL ' + tag));
