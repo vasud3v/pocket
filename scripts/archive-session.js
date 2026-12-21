@@ -27,7 +27,10 @@
 //   ARCHIVE_LADDER_ITEMS     videos to ladder per cycle           (default 2)
 //   ARCHIVE_LADDER_BUDGET    encode budget per video, minutes     (default 30)
 //   ARCHIVE_AUDIT_ITEMS      blobs to restore + hash per cycle    (default 2)
-//   ARCHIVE_RECLAIM_HF       'apply' to delete verified HF originals (default dry run)
+//   ARCHIVE_SERVE            1 to serve/embed verified files from Telegram (default 1)
+//   ARCHIVE_RECLAIM_HF       'apply' to delete verified HF originals (default apply)
+//   ARCHIVE_RECLAIM_MAX      max HF objects to reclaim per cycle   (default 10)
+//   ARCHIVE_RECLAIM_MIN_SIZE_MB min object size in MiB to reclaim  (default 0)
 //   ARCHIVE_DEEP             1 to run the deep multi-part check   (default off)
 //   ARCHIVE_PAUSE_SECONDS    idle wait between cycles             (default 120)
 //   ARCHIVE_ONCE             1 to run exactly one cycle and exit
@@ -122,7 +125,13 @@ async function cycle(options) {
   run('audit', 'archive-restore.js', ['--audit', String(options.auditItems)]);
 
   if (options.reclaimHf === 'apply') {
-    run('reclaim-hf', 'archive-reclaim-hf.js', ['--apply', '--max', '10', '--min-size-mb', '50']);
+    const reclaimArgs = [
+      '--apply',
+      '--max', String(options.reclaimMax),
+      '--min-size-mb', String(options.reclaimMinSizeMb),
+    ];
+    if (options.serveFromArchive) reclaimArgs.push('--no-require-preview');
+    run('reclaim-hf', 'archive-reclaim-hf.js', reclaimArgs);
   }
 
   if (options.deep) {
@@ -143,7 +152,12 @@ async function main() {
     ladderItems: Number.isFinite(Number(process.env.ARCHIVE_LADDER_ITEMS)) ? Number(process.env.ARCHIVE_LADDER_ITEMS) : 2,
     ladderBudget: num('ARCHIVE_LADDER_BUDGET', 30),
     auditItems: num('ARCHIVE_AUDIT_ITEMS', 2),
-    reclaimHf: process.env.ARCHIVE_RECLAIM_HF || 'dry-run',
+    serveFromArchive: process.env.ARCHIVE_SERVE !== '0',
+    reclaimHf: process.env.ARCHIVE_RECLAIM_HF || 'apply',
+    reclaimMax: num('ARCHIVE_RECLAIM_MAX', 10),
+    reclaimMinSizeMb: Number.isFinite(Number(process.env.ARCHIVE_RECLAIM_MIN_SIZE_MB)) && Number(process.env.ARCHIVE_RECLAIM_MIN_SIZE_MB) >= 0
+      ? Number(process.env.ARCHIVE_RECLAIM_MIN_SIZE_MB)
+      : 0,
     deep: process.env.ARCHIVE_DEEP === '1',
     pause: num('ARCHIVE_PAUSE_SECONDS', 120),
     once: process.env.ARCHIVE_ONCE === '1',
