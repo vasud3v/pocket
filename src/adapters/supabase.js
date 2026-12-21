@@ -989,6 +989,14 @@ function archiveUnresolvedSources(limit = 10) {
   });
 }
 
+// Names of sources the provider already confirmed gone (reachable = 0). The
+// scanner uses this to stop re-asserting reachable = 1 on every cycle for
+// sources that 404 - otherwise a dead derivative row is re-queued forever.
+async function archiveUnreachableSourceNames() {
+  const rows = await rawSelect('archive_sources', 'select=name&reachable=eq.false');
+  return (rows || []).map(row => row.name);
+}
+
 async function archiveStats() {
   // PostgREST cannot GROUP BY, so we count per state and sum client-side. The
   // archive has few states and this runs rarely (status endpoint, reports).
@@ -1021,6 +1029,7 @@ module.exports = {
   archiveUpsertBlob, archiveGetBlob, archiveUpsertSource, archiveGetSource, archiveSourcesFor,
   archiveSetBlobState, archiveRecordPart, archivePartsFor, archiveDeleteParts, archiveDeleteSource, archiveDeleteBlob, archivePendingBlobs, archiveStats,
   archiveUnresolvedSources, archiveUpsertRendition, archiveRenditionsFor, archiveVerifiedBlobs, archiveSetSourceReachable,
+  archiveUnreachableSourceNames,
   // Generic read used by the archive preflight and stats: PostgREST only, so it
   // has no SQLite counterpart and shipped without an export the first time.
   rawSelect,

@@ -369,7 +369,11 @@ pack_archive() {
     archive_files+=(volumes/inbucket/data)
   fi
 
-  rm -f ./supabase-state.tar.zst.new ./supabase-state.tar.zst
+  # Only drop the partial .new target: the previous complete archive stays on
+  # disk until the new one has been packed AND renamed over it atomically, so a
+  # failed pack really does leave the previous archive intact (the error branch
+  # below promises "previous archive preserved").
+  rm -f ./supabase-state.tar.zst.new
   tar_log="$(mktemp)"
   # zstd -T0 -3: ~5x faster than gzip with a BETTER ratio; the end-of-run
   # Actions cache save already uses zstd, so this also removes a transcode.

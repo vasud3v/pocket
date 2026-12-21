@@ -840,6 +840,13 @@ function archiveSetSourceReachable(name, reachable) {
   return Number(info.changes) || 0;
 }
 
+// Names of sources the provider already confirmed gone (reachable = 0). The
+// scanner uses this to stop re-asserting reachable = 1 on every cycle for
+// sources that 404 - otherwise a dead derivative row is re-queued forever.
+function archiveUnreachableSourceNames() {
+  return getDb().prepare('SELECT name FROM archive_sources WHERE reachable = 0').all().map(row => row.name);
+}
+
 function archiveStats() {
   const d = getDb();
   const byState = d.prepare('SELECT state, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM archive_blobs GROUP BY state').all();
@@ -1270,6 +1277,7 @@ module.exports = {
   findFileBySha256, jobsByBatch, jobStats,
   archiveUpsertBlob, archiveGetBlob, archiveUpsertSource, archiveGetSource, archiveSourcesFor,
   archiveSetBlobState, archiveRecordPart, archivePartsFor, archiveDeleteParts, archiveDeleteSource, archiveDeleteBlob, archivePendingBlobs, archiveStats, archiveSetSourceReachable,
+  archiveUnreachableSourceNames,
   archiveUnresolvedSources, archiveUpsertRendition, archiveRenditionsFor, archiveVerifiedBlobs,
   upsertArchiveCursor, archiveGetCursor,
   upsertNode, getNode, listNodes,

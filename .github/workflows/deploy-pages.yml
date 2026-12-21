@@ -47,7 +47,7 @@ jobs:
       - name: Check for Cloudflare API token
         id: guard
         env:
-          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_TOKEN: ${{ secrets.HUB_CLOUDFLARE_API_TOKEN != '' }}
         run: |
           if [ "$HAS_TOKEN" != "true" ]; then
             echo "::notice::CLOUDFLARE_API_TOKEN secret is not set — skipping the Worker deploy. Add the secret (Workers Scripts: Edit + Workers Routes: Edit) to enable automatic frontend deploys."

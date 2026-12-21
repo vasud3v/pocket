@@ -196,6 +196,34 @@ test('a failure is recorded, counted, and does not stop the next item', async ()
   await cleanup(db, dir);
 });
 
+test('a pending blob whose only source is already unreachable is not retried forever', async () => {
+  const { db, dir } = freshDb();
+  const blobId = 'c'.repeat(64);
+  await db.archiveUpsertBlob({ blobId, size: MB, mime: 'video/mp4' });
+  await db.archiveUpsertSource({
+    name: 'gone', blobId, storage: 'discord', sourceRef: { channelId: '1', messageId: '2' },
+  });
+  // The provider already answered 404 for this source in an earlier cycle.
+  await db.archiveSetSourceReachable('gone', 0);
+
+  const stager = { calls: [], async stage(src) { this.calls.push(src.name); throw new Error('should not be called'); } };
+  const driver = fakeDriver();
+  const client = createArchiveClient({ driver, premium: true, concurrency: 1, logger: silence, stagingDir: path.join(dir, 'slices') });
+
+  const result = await backfill({ db, client, stager, options: { maxItems: 5, logger: silence } });
+  assert.equal(stager.calls.length, 0, 'the 404 source was not retried');
+  assert.equal(result.uploaded, 0);
+  assert.equal(result.failed, 1, 'reported once as unparkable');
+  const blob = await db.archiveGetBlob(blobId);
+  assert.equal(blob.state, 'quarantine', 'parked out of the pending/failed retry queue');
+  assert.match(blob.last_error, /no reachable source/);
+  // And it no longer shows up in the pending queue at all.
+  const stillPending = await db.archivePendingBlobs(50);
+  assert.equal(stillPending.filter(b => b.blob_id === blobId).length, 0);
+
+  await cleanup(db, dir);
+});
+
 test('the budget stops uploads instead of running away', async () => {
   const { db, dir } = freshDb();
   await db.archiveUpsertSource({ name: 'one', storage: 'discord', sourceRef: { channelId: '1', messageId: '2' } });

@@ -364,9 +364,16 @@ async function backfill({ db, client, stager, options = {} }) {
       if (!blob.blob_id) continue;
       if (shardCount > 1 && shardIndexFor(blob.blob_id, shardCount) !== shardIndex) continue;
       const blobSources = await db.archiveSourcesFor(blob.blob_id);
-      const usable = blobSources.find(row => row.storage);
+      // Prefer a source the provider has NOT already answered 404 for. Without
+      // the reachable filter the first source alphabetically (e.g. a deleted
+      // Discord message) is retried every cycle forever even after it was
+      // marked unreachable, and the blob never leaves the pending/failed queue.
+      const isReachable = row => row.reachable !== false && row.reachable !== 0;
+      const usable = blobSources.find(row => row.storage && isReachable(row));
       if (!usable) {
-        await Promise.resolve(db.archiveSetBlobState(blob.blob_id, 'failed', { last_error: 'no reachable source' }));
+        // No source left to try: park the blob out of the auto-retry queue
+        // (state 'failed' is selected again by archivePendingBlobs).
+        await Promise.resolve(db.archiveSetBlobState(blob.blob_id, 'quarantine', { last_error: 'no reachable source' }));
         summary.failed += 1;
         continue;
       }

@@ -1023,6 +1023,31 @@ jobs:
         }
         Write-Host "Started $($tunnelProcs.Count) cloudflared connectors for $env:PUBLIC_BASE_URL"
 
+        # Child processes hold these log files open for writing; Get-Content uses
+        # a read-only share and silently returns nothing on a locked file (that
+        # is why failed runs printed no diagnostics). Open with FileShare.ReadWrite.
+        function Read-SharedLog([string]$path) {
+          if (-not (Test-Path -LiteralPath $path)) { return '' }
+          try {
+            $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try {
+              $sr = New-Object System.IO.StreamReader($fs)
+              $text = $sr.ReadToEnd()
+              $sr.Dispose()
+            } finally { $fs.Dispose() }
+            return $text
+          } catch { return '' }
+        }
+        function Show-LogTails([string[]]$paths, [int]$tail = 100) {
+          foreach ($p in $paths) {
+            $text = Read-SharedLog $p
+            if (-not $text) { continue }
+            $lines = @($text -split "`r?`n")
+            if ($lines.Count -gt $tail) { $lines = @($lines | Select-Object -Last $tail) }
+            foreach ($l in $lines) { Write-Host $l }
+          }
+        }
+
         try {
           # Readiness: the local control plane must answer 200. The public
           # probe only proves the tunnel is wired; this zone's bot
@@ -1041,13 +1066,13 @@ jobs:
           while ((Get-Date) -lt $deadline) {
             if ($serverProc.HasExited) {
               Write-Host "::error::Control plane exited before becoming ready"
-              Get-Content $serverLog, $serverErr -Tail 100 -ErrorAction SilentlyContinue
+              Show-LogTails @($serverLog, $serverErr) 100
               exit 1
             }
             for ($i = 0; $i -lt $tunnelCount; $i++) {
               if ($tunnelProcs[$i].HasExited) {
                 Write-Host "::error::cloudflared connector $($i + 1) exited before becoming ready (exit code $($tunnelProcs[$i].ExitCode))"
-                Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 100 -ErrorAction SilentlyContinue
+                Show-LogTails @($tunnelLogs[$i], $tunnelErrs[$i]) 100
                 exit 1
               }
             }
@@ -1059,12 +1084,26 @@ jobs:
                   $public = Invoke-WebRequest -Uri "$env:HUB_CONTROL_PLANE_URL/api/config" -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
                   $publicCode = [int]$public.StatusCode
                   $lastPublic = "HTTP $publicCode"
-                  # 2xx/3xx = live; 403 = Cloudflare challenge; 429 = edge
-                  # rate-limit / Worker daily quota, both prove the edge is
-                  # wired to the tunnel (origin is proven by local=200).
-                  if (($publicCode -ge 200 -and $publicCode -lt 400) -or $publicCode -eq 403 -or $publicCode -eq 429) {
+                  # 2xx/3xx = live. 403/429 = the zone's bot protection or edge
+                  # rate limiting answering the runner (datacenter IPs never get
+                  # the browser's 200) - the edge is reachable, but that alone
+                  # does not prove the tunnel is wired, so also require that a
+                  # cloudflared connector actually registered with the edge.
+                  if ($publicCode -ge 200 -and $publicCode -lt 400) {
                     $ready = $true
                     break
+                  }
+                  if ($publicCode -eq 403 -or $publicCode -eq 429) {
+                    $registered = $false
+                    for ($i = 0; $i -lt $tunnelCount; $i++) {
+                      $tlog = (Read-SharedLog $tunnelLogs[$i]) + (Read-SharedLog $tunnelErrs[$i])
+                      if ($tlog -match 'Registered tunnel connection') { $registered = $true; break }
+                    }
+                    if ($registered) {
+                      $ready = $true
+                      break
+                    }
+                    $lastPublic = "HTTP $publicCode (no tunnel registration logged yet)"
                   }
                 } catch { $lastPublic = $_.Exception.Message }
               }
@@ -1073,9 +1112,9 @@ jobs:
           }
           if (-not $ready) {
             Write-Host "::error::Control plane did not become publicly ready in 180s (local=$localCode, public=$lastPublic)"
-            Get-Content $serverLog, $serverErr -Tail 100 -ErrorAction SilentlyContinue
+            Show-LogTails @($serverLog, $serverErr) 100
             for ($i = 0; $i -lt $tunnelCount; $i++) {
-              Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 100 -ErrorAction SilentlyContinue
+              Show-LogTails @($tunnelLogs[$i], $tunnelErrs[$i]) 100
             }
             exit 1
           }
@@ -1105,13 +1144,13 @@ jobs:
           while ((Get-Date) -lt $end) {
             if ($serverProc.HasExited) {
               Write-Host "::error::Control plane exited unexpectedly (exit code $($serverProc.ExitCode))"
-              Get-Content $serverLog, $serverErr -Tail 200 -ErrorAction SilentlyContinue
+              Show-LogTails @($serverLog, $serverErr) 200
               exit 1
             }
             for ($i = 0; $i -lt $tunnelCount; $i++) {
               if ($tunnelProcs[$i].HasExited) {
                 Write-Host "::error::cloudflared connector $($i + 1) exited unexpectedly (exit code $($tunnelProcs[$i].ExitCode))"
-                Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 200 -ErrorAction SilentlyContinue
+                Show-LogTails @($tunnelLogs[$i], $tunnelErrs[$i]) 200
                 exit 1
               }
             }

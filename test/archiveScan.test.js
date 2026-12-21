@@ -168,6 +168,28 @@ test('scan writes blobs and sources, and a second run changes nothing', async ()
   await cleanup(db, dir);
 });
 
+test('a scan does not revive a source the provider already confirmed 404', async () => {
+  const { db, dir } = freshDb();
+  const rows = [row('one', { sha256: SHA_A })];
+  await scan(db, { rows, dryRun: false });
+  const sources = await db.archiveSourcesFor(SHA_A);
+  assert.equal(sources.length, 1);
+  const sourceName = sources[0].name;
+  // The backfill tried to fetch it and the provider answered 404.
+  await db.archiveSetSourceReachable(sourceName, 0);
+  assert.equal((await db.archiveGetSource(sourceName)).reachable, 0);
+
+  // The next scan rebuilds the same manifest from metadata rows; it must NOT
+  // flip reachable back to 1 (that made the backfill retry the same 404
+  // objects ahead of real work on every session).
+  const again = await scan(db, { rows, dryRun: false });
+  assert.equal(again.applied.sourcesWritten, 0, 'unreachable source is left alone');
+  assert.equal((await db.archiveGetSource(sourceName)).reachable, 0);
+  assert.ok(again.applied.skipped >= 1);
+
+  await cleanup(db, dir);
+});
+
 test('a dry run writes nothing at all', async () => {
   const { db, dir } = freshDb();
   const result = await scan(db, { rows: [row('x', { sha256: SHA_A })], dryRun: true });

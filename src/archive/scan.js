@@ -42,6 +42,18 @@ async function applyManifest(db, manifest, options = {}) {
 
   const summary = { blobsCreated: 0, blobsExisting: 0, sourcesWritten: 0, skipped: 0, verified: 0 };
 
+  // Sources already confirmed gone by a provider (reachable = 0) must not be
+  // re-asserted as reachable = 1 by every scan: the manifest is rebuilt from
+  // metadata rows each cycle, so re-asserting them made the backfill retry the
+  // same 404 objects (deleted Discord messages, missing HF derivatives) ahead
+  // of real work on every session. They stay recorded; only an actual re-upload
+  // (archiveUpsertSource from the uploader) revives them.
+  const unreachableNames = new Set(
+    !dryRun && typeof db.archiveUnreachableSourceNames === 'function'
+      ? await db.archiveUnreachableSourceNames()
+      : []
+  );
+
   const allBlobs = backfillOrder(manifest.blobs);
   let processed = 0;
   const total = allBlobs.length;
@@ -86,6 +98,10 @@ async function applyManifest(db, manifest, options = {}) {
       }
 
       for (const source of blob.sources) {
+        if (unreachableNames.has(source.name)) {
+          summary.skipped += 1;
+          continue;
+        }
         summary.sourcesWritten += 1;
         if (dryRun) continue;
         await db.archiveUpsertSource({

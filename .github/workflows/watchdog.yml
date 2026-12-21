@@ -72,10 +72,15 @@ jobs:
             exit 0
           fi
 
-          # Crash-loop circuit breaker: N most recent completed runs all fast.
+          # Crash-loop circuit breaker: the N most recent completed runs all
+          # FAILED fast. Runs that were cancelled (e.g. a manual re-dispatch
+          # superseding a live session) or are still running are not crashes
+          # and must not trip the breaker. FAST_FAIL_MINUTES drives the window.
+          fast_secs=$(( FAST_FAIL_MINUTES * 60 ))
           fast="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$branch&per_page=$CRASH_LOOP_LIMIT&status=completed" --jq '
             [.workflow_runs[]
-              | select(((.updated_at | fromdate) - (.run_started_at | fromdate)) < 600)]
+              | select(.conclusion != "success" and .conclusion != "cancelled" and .conclusion != "skipped" and .conclusion != "neutral")
+              | select(((.updated_at | fromdate) - (.run_started_at | fromdate)) < ' "$fast_secs" ')]
             | length' 2>/dev/null || echo 0)"
           if [ "${fast:-0}" -ge "$CRASH_LOOP_LIMIT" ]; then
             echo "::error::Crash loop detected: last $CRASH_LOOP_LIMIT fleet runs all failed fast. NOT re-dispatching legs:$grps. Fix the cause, then dispatch manually."

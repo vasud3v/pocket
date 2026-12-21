@@ -10,7 +10,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = 3181;
+// Own port: 3181 is also used by test/improvements.test.js, and node --test
+// runs files in parallel - sharing it made this suite talk to the other
+// server (different rate limits) and fail with a spurious 429.
+const PORT = 3184;
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-tokens-test-'));
 const PROJECT = path.join(__dirname, '..');
