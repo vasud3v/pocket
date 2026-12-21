@@ -69,22 +69,20 @@ async function checkSchema(db) {
 }
 
 async function checkTelegram() {
-  const apiId = process.env.TG_API_ID;
-  const apiHash = process.env.TG_API_HASH;
-  const session = process.env.TG_SESSION
-    || (fs.existsSync('.tg-session') ? fs.readFileSync('.tg-session', 'utf8').trim() : '');
-  if (!apiId || !apiHash || !session) return record('telegram', false, 'TG_API_ID / TG_API_HASH / TG_SESSION not all set');
+  const hasCreds = Boolean(process.env.TG_API_ID && process.env.TG_API_HASH
+    && (process.env.TG_BOT_TOKENS || process.env.TG_SESSION || fs.existsSync('.tg-session')));
+  if (!hasCreds) return record('telegram', false, 'TG_API_ID / TG_API_HASH / (TG_BOT_TOKENS or TG_SESSION) not all set');
 
-  const { createMtcuteDriver } = require('../src/archive/tg');
+  const { createArchiveDriverFromEnv } = require('../src/archive/tg');
   const { limitsFor } = require('../src/archive/partPlan');
-  const driver = await createMtcuteDriver({ apiId, apiHash, session });
+  const driver = await createArchiveDriverFromEnv({ logger: console });
   try {
     const me = await driver.self();
     const partSize = limitsFor({ premium: Boolean(me.premium) }).partSize;
     return record(
       'telegram',
       true,
-      `${me.displayName || me.id} (id ${me.id}) premium=${Boolean(me.premium)}, ${formatBytes(partSize)} parts`
+      `${me.displayName || me.id} (id ${me.id})${driver.isPool ? ` pool=${driver.poolSize}` : ''} premium=${Boolean(me.premium)}, ${formatBytes(partSize)} parts`
     );
   } finally {
     await driver.close().catch(() => {});
@@ -211,15 +209,13 @@ async function checkRestore(db, count) {
   const verified = await db.archiveVerifiedBlobs(count);
   if (!verified.length) return record('restore', true, 'nothing verified yet');
 
-  const apiId = process.env.TG_API_ID;
-  const apiHash = process.env.TG_API_HASH;
-  const session = process.env.TG_SESSION
-    || (fs.existsSync('.tg-session') ? fs.readFileSync('.tg-session', 'utf8').trim() : '');
-  if (!apiId || !apiHash || !session) return record('restore', false, 'no Telegram credentials');
+  const hasCreds = Boolean(process.env.TG_API_ID && process.env.TG_API_HASH
+    && (process.env.TG_BOT_TOKENS || process.env.TG_SESSION || fs.existsSync('.tg-session')));
+  if (!hasCreds) return record('restore', false, 'no Telegram credentials');
 
-  const { createMtcuteDriver, createArchiveClient } = require('../src/archive/tg');
+  const { createArchiveDriverFromEnv, createArchiveClient } = require('../src/archive/tg');
   const { audit } = require('../src/archive/audit');
-  const driver = await createMtcuteDriver({ apiId, apiHash, session });
+  const driver = await createArchiveDriverFromEnv({ logger: console });
   try {
     const client = createArchiveClient({ driver, premium: true, concurrency: 1, logger: console });
     const outcome = await audit({

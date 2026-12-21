@@ -16,7 +16,7 @@ const path = require('path');
 
 const { restoreBlob, restoreByName } = require('../src/archive/restore');
 const { audit } = require('../src/archive/audit');
-const { createArchiveClient, createMtcuteDriver } = require('../src/archive/tg');
+const { createArchiveClient, createArchiveDriverFromEnv } = require('../src/archive/tg');
 const { formatBytes } = require('../src/archive/inventory');
 
 function parseArgs(argv) {
@@ -42,15 +42,7 @@ async function main() {
   }
 
   const db = require('../src/dbAdapter');
-  let localState = {};
-  try { localState = JSON.parse(fs.readFileSync('.tg-login.json', 'utf8')); } catch { localState = {}; }
-  const apiId = process.env.TG_API_ID || localState.apiId;
-  const apiHash = process.env.TG_API_HASH || localState.apiHash;
-  const session = process.env.TG_SESSION
-    || (fs.existsSync('.tg-session') ? fs.readFileSync('.tg-session', 'utf8').trim() : '');
-  if (!apiId || !apiHash || !session) throw new Error('need TG_API_ID, TG_API_HASH and TG_SESSION');
-
-  const driver = await createMtcuteDriver({ apiId, apiHash, session });
+  const driver = await createArchiveDriverFromEnv({ logger: console });
   const client = createArchiveClient({ driver, premium: true, logger: console });
 
   try {

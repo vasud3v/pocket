@@ -894,8 +894,42 @@ async function createBotPoolDriver({
   };
 }
 
+/**
+ * Create the best Telegram driver from environment (and optional local login
+ * files). Prefers the multi-bot MTProto pool when TG_BOT_TOKENS is set so
+ * uploads/downloads rotate across bots instead of risking a personal account.
+ */
+async function createArchiveDriverFromEnv(options = {}) {
+  const env = options.env || process.env;
+  let localState = {};
+  if (!env.TG_API_ID || !env.TG_API_HASH) {
+    try { localState = JSON.parse(fs.readFileSync('.tg-login.json', 'utf8')); } catch { localState = {}; }
+  }
+  const apiId = env.TG_API_ID || localState.apiId;
+  const apiHash = env.TG_API_HASH || localState.apiHash;
+  const session = env.TG_SESSION
+    || (fs.existsSync('.tg-session') ? fs.readFileSync('.tg-session', 'utf8').trim() : '');
+  const botTokens = parseBotTokens(env.TG_BOT_TOKENS);
+
+  if (!apiId || !apiHash || (!botTokens.length && !session)) {
+    throw new Error('need TG_API_ID, TG_API_HASH and either TG_BOT_TOKENS or TG_SESSION');
+  }
+  if (botTokens.length) {
+    return createBotPoolDriver({
+      apiId,
+      apiHash,
+      botTokens,
+      session,
+      driverFactory: options.driverFactory,
+      logger: options.logger || console,
+    });
+  }
+  const makeDriver = options.driverFactory || createMtcuteDriver;
+  return makeDriver({ apiId, apiHash, session, logger: options.logger || console });
+}
+
 module.exports = {
-  createArchiveClient, createMtcuteDriver, createBotPoolDriver, parseBotTokens, loadMtcute,
+  createArchiveClient, createMtcuteDriver, createBotPoolDriver, createArchiveDriverFromEnv, parseBotTokens, loadMtcute,
   sha256File, slicePart, concatParts, uploadFileThrottled,
   DEFAULT_CHANNEL_MESSAGE_LIMIT, DEFAULT_CONCURRENCY,
   BIG_FILE_MIN_SIZE, MAX_UPLOAD_CHUNK, DEFAULT_UPLOAD_CHUNKS_IN_FLIGHT,

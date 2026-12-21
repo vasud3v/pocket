@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { backfill, loadChannel } = require('../src/archive/backfill');
-const { createArchiveClient, createMtcuteDriver } = require('../src/archive/tg');
+const { createArchiveClient, createArchiveDriverFromEnv } = require('../src/archive/tg');
 const { createStager } = require('../src/archive/stager');
 const { formatBytes } = require('../src/archive/inventory');
 
@@ -76,19 +76,7 @@ async function main() {
     return;
   }
 
-  // Credentials: env wins, then the local login state file written by
-  // scripts/tg-login-code.js (never printed, never committed).
-  let localState = {};
-  try { localState = JSON.parse(fs.readFileSync('.tg-login.json', 'utf8')); } catch { localState = {}; }
-  const apiId = process.env.TG_API_ID || localState.apiId;
-  const apiHash = process.env.TG_API_HASH || localState.apiHash;
-  const session = process.env.TG_SESSION
-    || (fs.existsSync('.tg-session') ? fs.readFileSync('.tg-session', 'utf8').trim() : '');
-  if (!apiId || !apiHash || !session) {
-    throw new Error('need TG_API_ID, TG_API_HASH and TG_SESSION (see scripts/tg-login-code.js)');
-  }
-
-  const driver = await createMtcuteDriver({ apiId, apiHash, session });
+  const driver = await createArchiveDriverFromEnv({ logger: console });
   const me = await driver.self();
   const client = createArchiveClient({ driver, premium: Boolean(me.premium), concurrency: 2, logger: console });
 
