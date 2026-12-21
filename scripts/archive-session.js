@@ -50,35 +50,59 @@ function stamp() {
   return new Date().toISOString().slice(11, 19);
 }
 
+const IS_GHA = process.env.GITHUB_ACTIONS === 'true';
+const C = {
+  reset: IS_GHA ? '\x1b[0m' : '',
+  dim: IS_GHA ? '\x1b[2m' : '',
+  bold: IS_GHA ? '\x1b[1m' : '',
+  cyan: IS_GHA ? '\x1b[36m' : '',
+  green: IS_GHA ? '\x1b[32m' : '',
+  yellow: IS_GHA ? '\x1b[33m' : '',
+  red: IS_GHA ? '\x1b[31m' : '',
+};
+
 function log(message) {
-  console.log(`[archive ${stamp()}] ${message}`);
+  console.log(`${C.dim}[archive ${stamp()}]${C.reset} ${message}`);
+}
+
+function writeSummary(markdown) {
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (!summaryPath) return;
+  try { fs.appendFileSync(summaryPath, `${markdown}\n`, 'utf8'); } catch { /* read-only */ }
 }
 
 function sleep(seconds) {
   return new Promise(resolve => setTimeout(resolve, seconds * 1000));
 }
 
-// Runs one script with inherited stdio, so every line lands in the hub job
-// log under [archive]-free but self-identifying output. Returns its exit code.
+// Runs one script inside a collapsible GitHub Actions log group with timing
+// and ANSI status badges so each cycle stays easy to scan.
 function run(label, script, args) {
-  log(`> ${label}: node scripts/${script} ${args.join(' ')}`.trimEnd());
+  const cmd = `node scripts/${script} ${args.join(' ')}`.trimEnd();
+  if (IS_GHA) console.log(`::group::${label} — ${cmd}`);
+  else log(`> ${label}: ${cmd}`);
   const started = Date.now();
-  // stderr goes to our stdout on purpose: the hub captures the two streams in
-  // separate files and only tails stderr when this process dies, so a step
-  // that fails loudly on stderr (a SyntaxError, a stack trace) would otherwise
-  // be invisible in the job log. fd 1 keeps both streams in archive.log.
+  // stderr goes to our stdout on purpose: fd 1 keeps both streams in archive.log.
   const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts', script), ...args], {
     cwd: ROOT,
     env: process.env,
     stdio: ['inherit', 'inherit', 1],
   });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  if (IS_GHA) console.log('::endgroup::');
   if (result.error) {
-    log(`! ${label} could not start: ${result.error.message}`);
-    return 1;
+    if (IS_GHA) console.log(`::warning title=archive ${label}::Could not start: ${result.error.message}`);
+    log(`${C.red}✗ ${label}${C.reset} could not start (${seconds}s): ${result.error.message}`);
+    return { code: 1, seconds, label };
   }
-  log(`${result.status === 0 ? 'ok' : 'FAILED'} ${label} (${seconds}s, exit ${result.status})`);
-  return result.status || 0;
+  const code = result.status || 0;
+  if (code === 0) {
+    log(`${C.green}✓ ${label}${C.reset} ${C.dim}(${seconds}s)${C.reset}`);
+  } else {
+    if (IS_GHA) console.log(`::warning title=archive ${label}::Exited with code ${code} after ${seconds}s`);
+    log(`${C.red}✗ ${label}${C.reset} ${C.dim}(${seconds}s, exit ${code})${C.reset}`);
+  }
+  return { code, seconds, label };
 }
 
 function preflight() {
@@ -96,33 +120,39 @@ function preflight() {
   return true;
 }
 
-async function cycle(options) {
+async function cycle(options, cycleNo = 1) {
+  const results = [];
   // Preflight first: if the metadata tables are missing, nothing else is
   // worth running (and every later step would fail with the same error).
-  if (run('preflight', 'archive-preflight.js', []) !== 0) return false;
+  const pre = run('preflight', 'archive-preflight.js', []);
+  results.push(pre);
+  if (pre.code !== 0) {
+    writeCycleSummary(cycleNo, results, options);
+    return false;
+  }
 
-  run('scan', 'archive-scan.js', ['--apply']);
-  run('orphans', 'archive-orphans.js', ['--apply', '--max-pages', '40']);
+  results.push(run('scan', 'archive-scan.js', ['--apply']));
+  results.push(run('orphans', 'archive-orphans.js', ['--apply', '--max-pages', '40']));
 
   // Only spend upload budget while the session still has time to finish the
   // audit afterwards.
   if (Date.now() / 1000 + 900 < options.until) {
-    run('backfill', 'archive-backfill.js', [
+    results.push(run('backfill', 'archive-backfill.js', [
       '--max-items', String(options.maxItems),
       '--max-bytes', options.maxBytes,
-    ]);
+    ]));
   } else {
-    log('skipping backfill — session ends soon');
+    log(`${C.yellow}↷ skipping backfill${C.reset} — session ends soon`);
   }
 
   if (options.ladderItems > 0 && Date.now() / 1000 + 600 < options.until) {
-    run('ladder', 'archive-ladder.js', [
+    results.push(run('ladder', 'archive-ladder.js', [
       '--pending', String(options.ladderItems),
       '--budget-minutes', String(options.ladderBudget),
-    ]);
+    ]));
   }
 
-  run('audit', 'archive-restore.js', ['--audit', String(options.auditItems)]);
+  results.push(run('audit', 'archive-restore.js', ['--audit', String(options.auditItems)]));
 
   if (options.reclaimHf === 'apply') {
     const reclaimArgs = [
@@ -131,17 +161,37 @@ async function cycle(options) {
       '--min-size-mb', String(options.reclaimMinSizeMb),
     ];
     if (options.serveFromArchive) reclaimArgs.push('--no-require-preview');
-    run('reclaim-hf', 'archive-reclaim-hf.js', reclaimArgs);
+    results.push(run('reclaim-hf', 'archive-reclaim-hf.js', reclaimArgs));
   }
 
   if (options.deep) {
-    run('deep-check', 'archive-deep-check.js', []);
+    results.push(run('deep-check', 'archive-deep-check.js', []));
   }
 
   // Last, always: the layer-by-layer verdict. It also re-verifies the
   // Telegram session and the schema, so a broken cycle names its layer.
-  run('verify', 'archive-verify.js', ['--restore', String(options.auditItems)]);
+  results.push(run('verify', 'archive-verify.js', ['--restore', String(options.auditItems)]));
+  writeCycleSummary(cycleNo, results, options);
   return true;
+}
+
+function writeCycleSummary(cycleNo, results, options) {
+  const passed = results.filter(r => r.code === 0).length;
+  const failed = results.length - passed;
+  const rows = results.map(r => {
+    const badge = r.code === 0 ? '✅ Pass' : `❌ Fail (exit ${r.code})`;
+    return `| \`${r.label}\` | ${badge} | ${r.seconds}s |`;
+  }).join('\n');
+  const poolNote = process.env.TG_BOT_TOKENS ? '5-bot MTProto pool' : 'user session';
+  writeSummary([
+    `### Telegram Archive — Cycle #${cycleNo} (${passed}/${results.length} passed${failed ? `, ${failed} failed` : ''})`,
+    `Mode: **${poolNote}** · Serve: **${options.serveFromArchive ? 'ON' : 'OFF'}** · HF reclaim: **${options.reclaimHf}** · Staging: \`${process.env.STAGING_DIR || 'tmp'}\``,
+    '',
+    '| Step | Status | Duration |',
+    '| :--- | :--- | ---: |',
+    rows,
+    '',
+  ].join('\n'));
 }
 
 async function main() {
@@ -178,13 +228,13 @@ async function main() {
   let cycleNo = 0;
   while (!stopping) {
     cycleNo += 1;
-    log(`--- cycle ${cycleNo} ---`);
+    log(`${C.cyan}${C.bold}━━━ Cycle #${cycleNo} ━━━${C.reset}`);
     const ready = preflight();
     if (ready) {
       try {
-        await cycle(options);
+        await cycle(options, cycleNo);
       } catch (error) {
-        log(`cycle crashed: ${error && error.message}`);
+        log(`${C.red}✗ cycle crashed:${C.reset} ${error && error.message}`);
       }
     }
     if (options.once) break;

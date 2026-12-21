@@ -1653,7 +1653,10 @@ jobs:
               $all = @(Get-LogTail $archiveLog 500)
               if ($all.Count -lt $archiveLines) { $archiveLines = 0 }
               if ($all.Count -gt $archiveLines) {
-                $all[$archiveLines..($all.Count - 1)] | ForEach-Object { Write-Host "[archive] $_" }
+                $all[$archiveLines..($all.Count - 1)] | ForEach-Object {
+                  if ($_ -match '^::(group|endgroup|warning|error|notice)') { Write-Host $_ }
+                  else { Write-Host "[archive] $_" }
+                }
                 $archiveLines = $all.Count
               }
               if ($archiveProc.HasExited) {
