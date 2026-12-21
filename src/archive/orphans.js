@@ -76,6 +76,20 @@ function knownIndex(rows) {
     if (String(row.storage || '').toLowerCase() === 'hf' && row.object_key) {
       objectKeys.add(`${row.account_id}:${row.object_key}`);
     }
+    // Previews and renditions belong to their row: without this they classify
+    // as orphans, get archived, and the orphan reclaim then deletes the very
+    // preview that serves a dropped original (the original_dropped fallback).
+    if (String(row.storage || '').toLowerCase() === 'hf' && row.preview_key) {
+      objectKeys.add(`${row.account_id}:${row.preview_key}`);
+    }
+    try {
+      const renditions = JSON.parse(row.preview_renditions || '[]');
+      for (const r of Array.isArray(renditions) ? renditions : []) {
+        if (!r) continue;
+        if (r.key) objectKeys.add(`${row.account_id}:${r.key}`);
+        if (r.hls && r.hls.key) objectKeys.add(`${row.account_id}:${r.hls.key}`);
+      }
+    } catch { /* bad JSON: nothing extra to protect */ }
   }
   return { attachmentIds, messageIds, objectKeys, names };
 }
