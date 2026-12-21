@@ -131,46 +131,56 @@ async function cycle(options, cycleNo = 1) {
     return false;
   }
 
-  results.push(run('scan', 'archive-scan.js', ['--apply']));
-  results.push(run('orphans', 'archive-orphans.js', ['--apply', '--max-pages', '40']));
+  // Only shard 0 (coordinator, spoke-1) runs scan/orphans/ladder/audit/reclaim/verify.
+  // Worker shards (spoke-2..4) stay dedicated to uploading their assigned shard
+  // on their own Telegram bot token with zero collisions.
+  const isCoordinator = options.shardIndex === 0;
+  if (isCoordinator) {
+    results.push(run('scan', 'archive-scan.js', ['--apply']));
+    results.push(run('orphans', 'archive-orphans.js', ['--apply', '--max-pages', '40']));
+  }
 
-  // Only spend upload budget while the session still has time to finish the
-  // audit afterwards.
+  // Only spend upload budget while the session still has time to finish.
   if (Date.now() / 1000 + 900 < options.until) {
-    results.push(run('backfill', 'archive-backfill.js', [
+    const backfillArgs = [
       '--max-items', String(options.maxItems),
       '--max-bytes', options.maxBytes,
-    ]));
+      '--shard-index', String(options.shardIndex),
+      '--shard-count', String(options.shardCount),
+    ];
+    if (options.botIndex !== null) backfillArgs.push('--bot-index', String(options.botIndex));
+    results.push(run(`backfill (shard ${options.shardIndex}/${options.shardCount})`, 'archive-backfill.js', backfillArgs));
   } else {
     log(`${C.yellow}↷ skipping backfill${C.reset} — session ends soon`);
   }
 
-  if (options.ladderItems > 0 && Date.now() / 1000 + 600 < options.until) {
-    results.push(run('ladder', 'archive-ladder.js', [
-      '--pending', String(options.ladderItems),
-      '--budget-minutes', String(options.ladderBudget),
-    ]));
+  if (isCoordinator) {
+    if (options.ladderItems > 0 && Date.now() / 1000 + 600 < options.until) {
+      results.push(run('ladder', 'archive-ladder.js', [
+        '--pending', String(options.ladderItems),
+        '--budget-minutes', String(options.ladderBudget),
+      ]));
+    }
+
+    results.push(run('audit', 'archive-restore.js', ['--audit', String(options.auditItems)]));
+
+    if (options.reclaimHf === 'apply') {
+      const reclaimArgs = [
+        '--apply',
+        '--max', String(options.reclaimMax),
+        '--min-size-mb', String(options.reclaimMinSizeMb),
+      ];
+      if (options.serveFromArchive) reclaimArgs.push('--no-require-preview');
+      results.push(run('reclaim-hf', 'archive-reclaim-hf.js', reclaimArgs));
+    }
+
+    if (options.deep) {
+      results.push(run('deep-check', 'archive-deep-check.js', []));
+    }
+
+    results.push(run('verify', 'archive-verify.js', ['--restore', String(options.auditItems)]));
   }
 
-  results.push(run('audit', 'archive-restore.js', ['--audit', String(options.auditItems)]));
-
-  if (options.reclaimHf === 'apply') {
-    const reclaimArgs = [
-      '--apply',
-      '--max', String(options.reclaimMax),
-      '--min-size-mb', String(options.reclaimMinSizeMb),
-    ];
-    if (options.serveFromArchive) reclaimArgs.push('--no-require-preview');
-    results.push(run('reclaim-hf', 'archive-reclaim-hf.js', reclaimArgs));
-  }
-
-  if (options.deep) {
-    results.push(run('deep-check', 'archive-deep-check.js', []));
-  }
-
-  // Last, always: the layer-by-layer verdict. It also re-verifies the
-  // Telegram session and the schema, so a broken cycle names its layer.
-  results.push(run('verify', 'archive-verify.js', ['--restore', String(options.auditItems)]));
   writeCycleSummary(cycleNo, results, options);
   return true;
 }
@@ -202,6 +212,11 @@ async function main() {
     ladderItems: Number.isFinite(Number(process.env.ARCHIVE_LADDER_ITEMS)) ? Number(process.env.ARCHIVE_LADDER_ITEMS) : 2,
     ladderBudget: num('ARCHIVE_LADDER_BUDGET', 30),
     auditItems: num('ARCHIVE_AUDIT_ITEMS', 2),
+    shardIndex: Number(process.env.ARCHIVE_SHARD_INDEX) || 0,
+    shardCount: Math.max(1, Number(process.env.ARCHIVE_SHARD_COUNT) || 1),
+    botIndex: process.env.ARCHIVE_BOT_INDEX !== undefined && process.env.ARCHIVE_BOT_INDEX !== ''
+      ? Number(process.env.ARCHIVE_BOT_INDEX)
+      : null,
     serveFromArchive: process.env.ARCHIVE_SERVE !== '0',
     reclaimHf: process.env.ARCHIVE_RECLAIM_HF || 'apply',
     reclaimMax: num('ARCHIVE_RECLAIM_MAX', 10),

@@ -1618,7 +1618,9 @@ jobs:
           $nextHeartbeat = Get-Date
           $spokeIdx = '${{ matrix.leg.idx }}'
 
-          # --- Telegram multi-bot archive (runs inside Discord bot matrix job, local disk D:) ---
+          # --- Telegram sharded multi-bot archive (runs across ALL spoke-1..4 matrix jobs, local disk D:) ---
+          # spoke-1 (shard 0/4, bot 0) = coordinator (scan/orphans/backfill/ladder/audit/reclaim/verify)
+          # spoke-2..4 (shards 1..3/4, bots 1..3) = dedicated backfill workers (zero overlap)
           $archiveLog = "$env:RUNNER_TEMP\archive.log"
           $archiveErr = "$env:RUNNER_TEMP\archive.err"
           Set-Content -Path $archiveLog -Value ''
@@ -1626,20 +1628,25 @@ jobs:
           $archiveRestarts = 0
           $archiveProc = $null
           $tgStage = 'D:\catbox_staging\tg-archive'
-          if ($spokeIdx -eq '1' -and $env:ARCHIVE_ENABLED -ne '0' -and ($env:TG_BOT_TOKENS -or $env:TG_SESSION)) {
+          $shardIdx = [int]$spokeIdx - 1
+          if ($env:ARCHIVE_ENABLED -ne '0' -and ($env:TG_BOT_TOKENS -or $env:TG_SESSION)) {
             $tgTmp = 'D:\catbox_staging\tmp'
             New-Item -ItemType Directory -Force -Path $tgStage, $tgTmp | Out-Null
             $env:STAGING_DIR = $tgStage
             $env:TMP = $tgTmp
             $env:TEMP = $tgTmp
             $env:TMPDIR = $tgTmp
+            $env:ARCHIVE_SHARD_INDEX = [string]$shardIdx
+            $env:ARCHIVE_SHARD_COUNT = '4'
+            $env:ARCHIVE_BOT_INDEX = [string]$shardIdx
             $env:ARCHIVE_UNTIL = [string][DateTimeOffset]::new($end).ToUnixTimeSeconds()
+            $roleLabel = if ($shardIdx -eq 0) { 'coordinator' } else { 'worker' }
             $archiveProc = Start-Process -FilePath $nodeExe `
               -ArgumentList 'scripts/archive-session.js' `
               -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
               -RedirectStandardOutput $archiveLog -RedirectStandardError $archiveErr
-            Write-Host "`e[36m[tg-backup]`e[0m Started inside spoke bot-$spokeIdx (PID $($archiveProc.Id), staging=$tgStage)"
-          } elseif ($spokeIdx -eq '1') {
+            Write-Host "`e[36m[tg-backup]`e[0m Started inside spoke bot-$spokeIdx ($roleLabel, shard $shardIdx/4, bot #$($shardIdx + 1), PID $($archiveProc.Id), staging=$tgStage)"
+          } else {
             Write-Host "`e[33m[tg-backup]`e[0m Not started (TG_BOT_TOKENS/TG_SESSION missing or ARCHIVE_ENABLED=0)"
           }
 
@@ -1704,15 +1711,13 @@ jobs:
                 $probe = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
                 $code = [int]$probe.StatusCode
               } catch { }
-              $tgState = if ($spokeIdx -ne '1') { '' } elseif ($archiveProc) { " | tg-backup=PID $($archiveProc.Id)" } else { ' | tg-backup=stopped' }
+              $tgState = if ($archiveProc) { " | tg-backup=s$shardIdx/4 PID $($archiveProc.Id)" } else { ' | tg-backup=stopped' }
               $dFree = ''
-              if ($spokeIdx -eq '1') {
-                try {
-                  $drv = Get-PSDrive -Name D -ErrorAction Stop
-                  $freeGb = [math]::Round($drv.Free / 1GB, 1)
-                  $dFree = " | D:=${freeGb}GB free"
-                } catch { }
-              }
+              try {
+                $drv = Get-PSDrive -Name D -ErrorAction Stop
+                $freeGb = [math]::Round($drv.Free / 1GB, 1)
+                $dFree = " | D:=${freeGb}GB free"
+              } catch { }
               Write-Host "`e[2m[$(Get-Date -Format 'HH:mm:ss')]`e[0m `e[32m●`e[0m discord=bot-$spokeIdx HTTP $code (PID $($serverProc.Id))$tgState$dFree"
               $nextHeartbeat = (Get-Date).AddSeconds(30)
             }

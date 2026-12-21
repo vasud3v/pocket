@@ -21,10 +21,18 @@
 // that dies mid-backfill resumes in the same channel instead of creating a new one
 // every six hours.
 
+const crypto = require('crypto');
 const { planParts } = require('./partPlan');
 
 const CHANNEL_SCOPE = 'tg:channel';
 const DEFAULT_BUDGET = 50 * 1024 * 1024 * 1024; // 50 GiB per run unless told otherwise
+
+function shardIndexFor(key, shardCount) {
+  const n = Math.max(1, Number(shardCount) || 1);
+  if (n === 1) return 0;
+  const digest = crypto.createHash('sha256').update(String(key || '')).digest();
+  return digest.readUInt32BE(0) % n;
+}
 
 async function loadChannel(db) {
   const cursor = await db.archiveGetCursor(CHANNEL_SCOPE);
@@ -65,6 +73,7 @@ async function processSource({
   getChannel = null,
   setChannel = null,
   withChannelLock = null,
+  saveChannelFn = null,
 }) {
   // Staging happens INSIDE the try: a CDN 403 or an expired HuggingFace signature
   // is the most likely failure in a real backfill, and it must become a recorded
@@ -74,12 +83,13 @@ async function processSource({
   let releaseInFlight = null;
   const runLocked = withChannelLock || (fn => fn());
   const readChannel = () => (getChannel ? getChannel() : channel);
+  const saveTarget = saveChannelFn || (async next => saveChannel(db, next));
   const commitChannel = async updater => runLocked(async () => {
     const next = await updater(readChannel());
     if (next) {
       if (setChannel) setChannel(next);
       channel = next;
-      await saveChannel(db, next);
+      await saveTarget(next);
       if (onChannel) await onChannel(next);
     }
     return next;
@@ -294,6 +304,9 @@ async function backfill({ db, client, stager, options = {} }) {
   const maxItems = Number(options.maxItems) || 50;
   const maxBytes = Number(options.maxBytes) || DEFAULT_BUDGET;
   const concurrency = Math.max(1, Math.min(Number(options.concurrency) || 1, 8));
+  const shardCount = Math.max(1, Number(options.shardCount) || 1);
+  const shardIndex = shardCount > 1 ? ((Number(options.shardIndex) || 0) % shardCount + shardCount) % shardCount : 0;
+  const readOnlyChannel = Boolean(options.readOnlyChannel) || shardIndex > 0;
   const shouldStop = typeof options.shouldStop === 'function' ? options.shouldStop : () => false;
   const logger = options.logger || console;
   const budget = { remaining: maxBytes };
@@ -307,30 +320,49 @@ async function backfill({ db, client, stager, options = {} }) {
     parts: 0,
     items: 0,
     concurrency,
+    shardIndex,
+    shardCount,
   };
 
   let channel = await loadChannel(db);
+  if (!channel && readOnlyChannel) {
+    logger.log?.(`[backfill] shard ${shardIndex}/${shardCount}: no tg:channel cursor yet — waiting for coordinator (spoke-1)`);
+    summary.channel = null;
+    summary.budgetRemaining = budget.remaining;
+    return summary;
+  }
+  const cursorScope = shardCount > 1 && shardIndex > 0 ? `${CHANNEL_SCOPE}:shard-${shardIndex}` : CHANNEL_SCOPE;
+  const saveChannelScoped = async next => db.upsertArchiveCursor(cursorScope, JSON.stringify(next));
   const withChannelLock = createMutex();
   const inFlightBlobs = new Map();
 
-  // Deduplicate candidate sources by source.name so two workers never process
-  // the exact same source row concurrently.
+  // Deduplicate candidate sources by source.name AND filter deterministically
+  // to this matrix job's shard so spoke-1..4 never collide on the same file.
   const seenNames = new Set();
   const sources = [];
   const pushSource = row => {
     if (!row || !row.name) return;
     if (seenNames.has(row.name)) return;
+    const shardKey = row.blob_id || row.name;
+    if (shardCount > 1 && shardIndexFor(shardKey, shardCount) !== shardIndex) return;
     seenNames.add(row.name);
     sources.push(row);
   };
 
-  const unresolved = await db.archiveUnresolvedSources(Math.min(maxItems, 50));
-  for (const source of unresolved) pushSource(source);
+  // Pull a wider page when sharded so each shard still fills up to maxItems.
+  const scanLimit = Math.min(Math.max(maxItems * shardCount, maxItems), 200);
+  const unresolved = await db.archiveUnresolvedSources(scanLimit);
+  for (const source of unresolved) {
+    if (sources.length >= maxItems) break;
+    pushSource(source);
+  }
 
   if (sources.length < maxItems) {
-    const pending = await db.archivePendingBlobs(Math.min(maxItems - sources.length, 50));
+    const pending = await db.archivePendingBlobs(scanLimit);
     for (const blob of pending) {
+      if (sources.length >= maxItems) break;
       if (!blob.blob_id) continue;
+      if (shardCount > 1 && shardIndexFor(blob.blob_id, shardCount) !== shardIndex) continue;
       const blobSources = await db.archiveSourcesFor(blob.blob_id);
       const usable = blobSources.find(row => row.storage);
       if (!usable) {
@@ -367,6 +399,7 @@ async function backfill({ db, client, stager, options = {} }) {
         getChannel: () => channel,
         setChannel: next => { channel = next; },
         withChannelLock,
+        saveChannelFn: saveChannelScoped,
       });
       summary.items += 1;
       const bucket = result.outcome === 'skipped-budget'
@@ -394,4 +427,4 @@ async function backfill({ db, client, stager, options = {} }) {
   return summary;
 }
 
-module.exports = { backfill, processSource, loadChannel, saveChannel, createMutex, CHANNEL_SCOPE, DEFAULT_BUDGET, planParts };
+module.exports = { backfill, processSource, loadChannel, saveChannel, createMutex, shardIndexFor, CHANNEL_SCOPE, DEFAULT_BUDGET, planParts };

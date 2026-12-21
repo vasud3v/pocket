@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const { backfill, processSource, loadChannel, saveChannel } = require('../src/archive/backfill');
+const { backfill, processSource, loadChannel, saveChannel, shardIndexFor } = require('../src/archive/backfill');
 const { createArchiveClient } = require('../src/archive/tg');
 
 const MB = 1024 * 1024;
@@ -382,6 +382,59 @@ test('parallel backfill respects atomic budget reservation and shouldStop', asyn
   await db.archiveUpsertSource({ name: 'stop-1', storage: 'discord', sourceRef: { channelId: '1', messageId: '99' } });
   const stopped = await backfill({ db, client, stager, options: { maxItems: 5, concurrency: 2, shouldStop: () => true, logger: silence } });
   assert.equal(stopped.items, 0);
+
+  await cleanup(db, dir);
+});
+
+test('4-way deterministic sharding partitions sources with zero overlap and full coverage', async () => {
+  const { db, dir } = freshDb();
+  const names = [];
+  for (let i = 1; i <= 20; i += 1) {
+    const name = `shard-item-${i}`;
+    names.push(name);
+    await db.archiveUpsertSource({ name, storage: 'discord', sourceRef: { channelId: '1', messageId: String(i) } });
+  }
+  // Seed shared tg:channel cursor as coordinator (spoke-1) would.
+  await saveChannel(db, { id: '-1005738532075', accessHash: 'hash', shard: 0, msgHighWater: 0, bytes: 0, state: 'open' });
+
+  const uploadedByShard = new Map();
+  const seenOverall = new Set();
+  for (let s = 0; s < 4; s += 1) {
+    const driver = fakeDriver();
+    const sentNames = [];
+    const origSend = driver.sendDocument.bind(driver);
+    driver.sendDocument = async args => {
+      sentNames.push(args.fileName);
+      return origSend(args);
+    };
+    const client = createArchiveClient({ driver, premium: false, concurrency: 1, logger: silence, stagingDir: path.join(dir, `slices-${s}`) });
+    const stager = {
+      async stage(src) {
+        const bytes = Buffer.from(`content-${src.name}-${'k'.repeat(512)}`);
+        const filePath = path.join(dir, `sh-${src.name}.bin`);
+        fs.writeFileSync(filePath, bytes);
+        return { filePath, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+      },
+    };
+    const res = await backfill({ db, client, stager, options: { maxItems: 50, shardIndex: s, shardCount: 4, concurrency: 2, logger: silence } });
+    assert.equal(res.shardIndex, s);
+    assert.equal(res.shardCount, 4);
+    for (const name of names) {
+      if (shardIndexFor(name, 4) === s) {
+        assert.equal(seenOverall.has(name), false, `${name} assigned to only one shard`);
+        seenOverall.add(name);
+      }
+    }
+    uploadedByShard.set(s, res.uploaded);
+  }
+  assert.equal(seenOverall.size, names.length, 'union of shards covers 100% of items');
+  const totalUploaded = [...uploadedByShard.values()].reduce((a, b) => a + b, 0);
+  assert.equal(totalUploaded, names.length, 'every item uploaded exactly once across all 4 shards');
+
+  // Worker shards wrote their own cursors without touching coordinator tg:channel.
+  assert.ok(await db.archiveGetCursor('tg:channel:shard-1'));
+  assert.ok(await db.archiveGetCursor('tg:channel:shard-2'));
+  assert.ok(await db.archiveGetCursor('tg:channel:shard-3'));
 
   await cleanup(db, dir);
 });

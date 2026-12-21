@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { backfill, loadChannel } = require('../src/archive/backfill');
-const { createArchiveClient, createArchiveDriverFromEnv } = require('../src/archive/tg');
+const { createArchiveClient, createArchiveDriverFromEnv, parseBotTokens } = require('../src/archive/tg');
 const { createStager } = require('../src/archive/stager');
 const { formatBytes } = require('../src/archive/inventory');
 
@@ -33,13 +33,26 @@ function parseSize(raw, fallback) {
 }
 
 function parseArgs(argv) {
-  const args = { maxItems: 20, maxBytes: null, dryRun: false, json: false };
+  const args = {
+    maxItems: 20,
+    maxBytes: null,
+    shardIndex: Number(process.env.ARCHIVE_SHARD_INDEX) || 0,
+    shardCount: Math.max(1, Number(process.env.ARCHIVE_SHARD_COUNT) || 1),
+    botIndex: process.env.ARCHIVE_BOT_INDEX !== undefined && process.env.ARCHIVE_BOT_INDEX !== ''
+      ? Number(process.env.ARCHIVE_BOT_INDEX)
+      : null,
+    dryRun: false,
+    json: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--dry-run') args.dryRun = true;
     else if (arg === '--json') args.json = true;
     else if (arg === '--max-items') args.maxItems = Math.max(1, parseInt(argv[++i], 10) || 20);
     else if (arg === '--max-bytes') args.maxBytes = parseSize(argv[++i], null);
+    else if (arg === '--shard-index') args.shardIndex = Math.max(0, parseInt(argv[++i], 10) || 0);
+    else if (arg === '--shard-count') args.shardCount = Math.max(1, parseInt(argv[++i], 10) || 1);
+    else if (arg === '--bot-index') args.botIndex = Math.max(0, parseInt(argv[++i], 10) || 0);
     else if (arg === '--help' || arg === '-h') args.help = true;
   }
   return args;
@@ -76,7 +89,16 @@ async function main() {
     return;
   }
 
-  const driver = await createArchiveDriverFromEnv({ logger: console });
+  // Optional dedicated bot pin per matrix job (spoke-1 -> bot 0, spoke-2 -> bot 1, etc.)
+  let driverEnv = process.env;
+  if (args.botIndex !== null && Number.isFinite(args.botIndex)) {
+    const allTokens = parseBotTokens(process.env.TG_BOT_TOKENS);
+    if (allTokens.length) {
+      const picked = allTokens[args.botIndex % allTokens.length];
+      driverEnv = { ...process.env, TG_BOT_TOKENS: picked };
+    }
+  }
+  const driver = await createArchiveDriverFromEnv({ env: driverEnv, logger: console });
   const stagingDir = process.env.STAGING_DIR || path.join(require('os').tmpdir(), 'mparch');
   const me = await driver.self();
   const envConcurrency = Number(process.env.ARCHIVE_CONCURRENCY);
@@ -103,7 +125,7 @@ async function main() {
   process.once('SIGINT', () => { stopping = true; console.log('[backfill] SIGINT — finishing in-flight uploads...'); });
   process.once('SIGTERM', () => { stopping = true; console.log('[backfill] SIGTERM — finishing in-flight uploads...'); });
 
-  console.log(`account: ${me.displayName} — ${me.premium ? 'premium' : 'free'} | workers: ${concurrency}${driver.isPool ? ` (pool=${driver.poolSize})` : ''} | staging: ${stagingDir}`);
+  console.log(`account: ${me.displayName} — ${me.premium ? 'premium' : 'free'} | shard: ${args.shardIndex}/${args.shardCount} | workers: ${concurrency}${driver.isPool ? ` (pool=${driver.poolSize})` : ''} | staging: ${stagingDir}`);
 
   const summary = await backfill({
     db, client, stager,
@@ -111,6 +133,8 @@ async function main() {
       maxItems: args.maxItems,
       maxBytes: args.maxBytes,
       concurrency,
+      shardIndex: args.shardIndex,
+      shardCount: args.shardCount,
       shouldStop: () => stopping,
       logger: console,
       onItem: (result, running) => {
