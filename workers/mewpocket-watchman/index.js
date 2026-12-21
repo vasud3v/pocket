@@ -58,12 +58,6 @@ const DEFAULTS = {
   WORKFLOW_HUB: 'catbox-fleet.yml',
   REPO_SUPABASE: 'apunlegendhai010-cell/catbox-fleet',
   WORKFLOW_SUPABASE: 'catbox-fleet.yml',
-  // The Telegram cold archive runs on the same repo as the hub. It is a
-  // continuous self-chaining session, so the watchman only dispatches when no
-  // archive run is active/queued (a broken chain, a crashed runner, or an
-  // operator who ran a one-off session without chain=1).
-  REPO_ARCHIVE: 'apunlegendhai010-cell/catbox-fleet',
-  WORKFLOW_ARCHIVE: 'catbox-archive.yml',
   REF: 'main',
   MIN_DISPATCH_INTERVAL_MS: '600000', // 10 min between dispatch attempts per service
   GH_BACKOFF_MS: '3600000',           // back off GitHub after auth/rate-limit errors
@@ -460,25 +454,9 @@ async function tick(env) {
   else if (!supabaseAvailable) report.actions.push('api: supabase unavailable — not dispatching');
   else pendingLegs.push({ name: 'api', leg: FLEET_LEGS.hub });
 
-  // Telegram cold archive: a continuous chain of sessions. While the chain is
-  // healthy there is always an active/queued archive run and this is a no-op.
-  // If the chain breaks (runner death, manual one-off with chain=0, cancelled
-  // run) the watchman starts a fresh continuous chain. It needs the metadata
-  // backend, so wait until Supabase is available.
-  if (supabaseAvailable) {
-    report.actions.push(await ensureService(env, cfgOut, 'archive', cfgOut.REPO_ARCHIVE, cfgOut.WORKFLOW_ARCHIVE, true, {
-      inputs: { chain: '1' },
-      minIdleMs: 150000,
-      failBackoffMs: 30 * 60_000,
-      // The archive concurrency group serializes sessions (cancel-in-progress:
-      // false), so a queued run is the chain waiting its turn, not a ghost.
-      // Ghosting it after 30 min dispatched a duplicate every tick on
-      // 2026-12-20 while a long upload kept the runner busy.
-      staleQueuedMs: Number.POSITIVE_INFINITY,
-    }));
-  } else {
-    report.actions.push('archive: supabase unavailable — not dispatching');
-  }
+  // The Telegram cold archive is no longer a workflow of its own: it runs
+  // inside the hub leg (scripts/archive-session.js), so it starts with the
+  // hub above and needs no dispatch here. Nothing to do for it.
 
   // Spoke fleet: pure capacity recovery, only when the hub AND its metadata
   // backend are healthy. While Supabase restarts, the hub answers /api/nodes
@@ -678,7 +656,7 @@ export default {
       return new Response(JSON.stringify(report, null, 2), { headers: JSON_HEADERS });
     }
     if (url.pathname === '/__watchman/status' && request.method === 'GET') {
-      const names = ['api', 'supabase', 'archive', ...cfg(env).spokeNodes.map(n => `spoke:${n}`)];
+      const names = ['api', 'supabase', ...cfg(env).spokeNodes.map(n => `spoke:${n}`)];
       const states = {};
       for (const name of names) states[name] = await getState(env, name);
       return new Response(JSON.stringify({ at: new Date().toISOString(), states }, null, 2), { headers: JSON_HEADERS });

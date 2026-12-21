@@ -900,6 +900,21 @@ jobs:
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
+        # Telegram cold archive: rides along in this job (scripts/archive-session.js)
+        # instead of its own workflow — no extra runner, no self-chain to break.
+        TG_API_ID: '${{ secrets.HUB_TG_API_ID }}'
+        TG_API_HASH: '${{ secrets.HUB_TG_API_HASH }}'
+        TG_SESSION: '${{ secrets.HUB_TG_SESSION }}'
+        CATBOX_CHANNEL_2: '${{ vars.HUB_CATBOX_CHANNEL_2 }}'
+        CATBOX_CHANNEL_3: '${{ vars.HUB_CATBOX_CHANNEL_3 }}'
+        CATBOX_CHANNEL_4: '${{ vars.HUB_CATBOX_CHANNEL_4 }}'
+        CATBOX_CHANNEL_5: '${{ vars.HUB_CATBOX_CHANNEL_5 }}'
+        ARCHIVE_MAX_ITEMS: '${{ vars.HUB_ARCHIVE_MAX_ITEMS || ''40'' }}'
+        ARCHIVE_MAX_BYTES: '${{ vars.HUB_ARCHIVE_MAX_BYTES || ''400gb'' }}'
+        ARCHIVE_LADDER_ITEMS: '${{ vars.HUB_ARCHIVE_LADDER_ITEMS || ''2'' }}'
+        ARCHIVE_LADDER_BUDGET: '${{ vars.HUB_ARCHIVE_LADDER_BUDGET || ''30'' }}'
+        ARCHIVE_AUDIT_ITEMS: '${{ vars.HUB_ARCHIVE_AUDIT_ITEMS || ''2'' }}'
+        ARCHIVE_RECLAIM_HF: '${{ vars.HUB_ARCHIVE_RECLAIM_HF || ''dry-run'' }}'
         HF_MAX_OBJECT_SIZE: '${{ vars.HUB_HF_MAX_OBJECT_SIZE || ''2gb'' }}'
         HF_PART_SIZE: '${{ vars.HUB_HF_PART_SIZE || ''32mb'' }}'
         HF_ACCOUNT_QUOTA: '${{ vars.HUB_HF_ACCOUNT_QUOTA || ''250gb'' }}'
@@ -1028,6 +1043,30 @@ jobs:
           $end = (Get-Date).AddMinutes(330)
           $serverLines = 0
           $probeFailures = 0
+
+          # --- Telegram cold archive -------------------------------------
+          # Same runner, same session: the archive needs the metadata backend
+          # this leg already waited for, and nothing else. It loops until the
+          # session ends (scripts/archive-session.js), logs here as [archive],
+          # and is killed in the finally block below.
+          $archiveLog = "$env:RUNNER_TEMP\archive.log"
+          $archiveErr = "$env:RUNNER_TEMP\archive.err"
+          Set-Content -Path $archiveLog -Value ''
+          Set-Content -Path $archiveErr -Value ''
+          $archiveLines = 0
+          $archiveRestarts = 0
+          $archiveProc = $null
+          if ($env:ARCHIVE_ENABLED -ne '0' -and $env:TG_SESSION) {
+            $env:ARCHIVE_UNTIL = [string][DateTimeOffset]::new($end).ToUnixTimeSeconds()
+            $archiveProc = Start-Process -FilePath $nodeExe `
+              -ArgumentList 'scripts/archive-session.js' `
+              -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
+              -RedirectStandardOutput $archiveLog -RedirectStandardError $archiveErr
+            Write-Host "Telegram archive running in background of this job (PID $($archiveProc.Id))."
+          } else {
+            Write-Host 'Telegram archive not started (TG_SESSION missing or ARCHIVE_ENABLED=0).'
+          }
+
           while ((Get-Date) -lt $end) {
             if ($serverProc.HasExited) {
               Write-Error "::error::Control plane exited unexpectedly (exit code $($serverProc.ExitCode))"
@@ -1096,12 +1135,41 @@ jobs:
               $probeFailures = 0
               Start-Sleep -Seconds 10
             }
+            if ($archiveProc) {
+              $all = @(Get-Content $archiveLog -ErrorAction SilentlyContinue)
+              if ($all.Count -lt $archiveLines) { $archiveLines = 0 }
+              if ($all.Count -gt $archiveLines) {
+                $all[$archiveLines..($all.Count - 1)] | ForEach-Object { Write-Host "[archive] $_" }
+                $archiveLines = $all.Count
+              }
+              if ($archiveProc.HasExited) {
+                $tail = @(Get-Content $archiveErr -ErrorAction SilentlyContinue -Tail 10)
+                if ($tail.Count) { $tail | ForEach-Object { Write-Host "[archive:err] $_" } }
+                $archiveRestarts++
+                if ($archiveRestarts -le 6 -and (Get-Date) -lt $end) {
+                  Write-Warning "Archive process exited (code $($archiveProc.ExitCode)); restarting in 60s ($archiveRestarts/6)"
+                  Start-Sleep -Seconds 60
+                  $archiveLines = 0
+                  $archiveProc = Start-Process -FilePath $nodeExe `
+                    -ArgumentList 'scripts/archive-session.js' `
+                    -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
+                    -RedirectStandardOutput $archiveLog -RedirectStandardError $archiveErr
+                } else {
+                  Write-Warning "Archive process stopped (exit $($archiveProc.ExitCode)); not restarting it."
+                  $archiveProc = $null
+                }
+              }
+            }
             Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Catbox alive (PID $($serverProc.Id)) - HTTP $code"
             Start-Sleep -Seconds 30
           }
 
           'SESSION_COMPLETE=true' | Out-File -FilePath $env:GITHUB_ENV -Append
         } finally {
+          # /T kills the archive runner AND the node script it is running.
+          if ($archiveProc -and -not $archiveProc.HasExited) {
+            & taskkill /PID $archiveProc.Id /T /F 2>$null | Out-Null
+          }
           foreach ($proc in $tunnelProcs) {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
