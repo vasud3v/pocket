@@ -42,10 +42,11 @@ function telegramCredentials() {
   const local = fs.existsSync('.tg-login.json') ? JSON.parse(fs.readFileSync('.tg-login.json', 'utf8')) : {};
   const apiId = process.env.TG_API_ID || local.apiId;
   const apiHash = process.env.TG_API_HASH || local.apiHash;
+  const botTokens = process.env.TG_BOT_TOKENS || '';
   const session = process.env.TG_SESSION
     || (fs.existsSync('.tg-session') ? fs.readFileSync('.tg-session', 'utf8').trim() : '');
-  if (!apiId || !apiHash || !session) throw new Error('no Telegram credentials');
-  return { apiId, apiHash, session };
+  if (!apiId || !apiHash || (!botTokens && !session)) throw new Error('no Telegram credentials');
+  return { apiId, apiHash, botTokens, session };
 }
 
 // Two candidate classes:
@@ -95,11 +96,15 @@ async function main() {
     return;
   }
 
-  const { createMtcuteDriver, createArchiveClient } = require('../src/archive/tg');
+  const { createMtcuteDriver, createBotPoolDriver, parseBotTokens, createArchiveClient } = require('../src/archive/tg');
   const { verifyBlob } = require('../src/archive/restore');
   const pool = require('../src/storage').getStorage().hfPool && require('../src/storage').getStorage().hfPool();
 
-  const driver = await createMtcuteDriver(telegramCredentials());
+  const creds = telegramCredentials();
+  const botTokens = parseBotTokens(creds.botTokens);
+  const driver = botTokens.length
+    ? await createBotPoolDriver({ apiId: creds.apiId, apiHash: creds.apiHash, botTokens, session: creds.session })
+    : await createMtcuteDriver(creds);
   let freed = 0;
   let reclaimed = 0;
   try {

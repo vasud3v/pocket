@@ -18,8 +18,10 @@ const {
   clearFloodWait,
   getFloodWaitRemainingSeconds,
   getActiveStreamCount,
+  hasArchiveCredentials,
   TG_ALIGN,
 } = require('../src/archive/telegramSource');
+const { parseBotTokens, createBotPoolDriver } = require('../src/archive/tg');
 
 function mockReq({ method = 'GET', headers = {} } = {}) {
   return { method, headers };
@@ -265,4 +267,63 @@ test('serveFromArchive enforces concurrency cap and cleans up on client disconne
   await p1.catch(() => {});
   assert.equal(destroyCount >= 1, true);
   assert.equal(getActiveStreamCount(), 0);
+});
+
+test('hasArchiveCredentials accepts TG_BOT_TOKENS or TG_SESSION', () => {
+  assert.equal(hasArchiveCredentials({ TG_API_ID: '1', TG_API_HASH: 'h', TG_BOT_TOKENS: '123:abc' }), true);
+  assert.equal(hasArchiveCredentials({ TG_API_ID: '1', TG_API_HASH: 'h', TG_SESSION: 'sess' }), true);
+  assert.equal(hasArchiveCredentials({ TG_API_ID: '1', TG_API_HASH: 'h' }), false);
+});
+
+test('parseBotTokens parses comma/newline/space separated tokens and filters noise', () => {
+  const tok1 = '111111:AAAAAAAAAAAAAAAAAAAAAA';
+  const tok2 = '222222:BBBBBBBBBBBBBBBBBBBBBB';
+  assert.deepEqual(parseBotTokens(` ${tok1},\n${tok2}  not-a-token `), [tok1, tok2]);
+  assert.deepEqual(parseBotTokens(''), []);
+});
+
+test('createBotPoolDriver round-robins and rotates past FLOOD_WAIT and dead tokens', async () => {
+  const tok1 = '111111:AAAAAAAAAAAAAAAAAAAAAA';
+  const tok2 = '222222:BBBBBBBBBBBBBBBBBBBBBB';
+  const tok3 = '333333:CCCCCCCCCCCCCCCCCCCCCC';
+  const calls = [];
+  const pool = await createBotPoolDriver({
+    apiId: 1,
+    apiHash: 'hash',
+    botTokens: [tok1, tok2, tok3],
+    logger: { warn: () => {} },
+    driverFactory: async ({ botToken }) => {
+      const id = botToken.split(':')[0];
+      return {
+        self: async () => ({ id, displayName: `bot-${id}`, premium: true }),
+        downloadNodeStream: async () => {
+          calls.push(id);
+          if (id === '111111') throw new Error('420 FLOOD_WAIT_30');
+          if (id === '222222') throw new Error('401 TOKEN_INVALID');
+          return Readable.from([Buffer.from(`from-${id}`)]);
+        },
+        close: async () => {},
+      };
+    },
+  });
+  assert.equal(pool.isPool, true);
+  assert.equal(pool.poolSize, 3);
+  const me = await pool.self();
+  assert.equal(me.premium, false, 'bots are always free tier (2 GB max per part)');
+
+  // self() used bot 1 (111111) and advanced round-robin cursor to bot 2 (222222).
+  // Bot 2 is dead -> rotates to bot 3 (333333) which succeeds.
+  const stream = await pool.downloadNodeStream({ channel: { id: '1' }, messageId: 1 });
+  const data = await collect(stream);
+  assert.equal(data.toString(), 'from-333333');
+  assert.deepEqual(calls, ['222222', '333333']);
+  assert.equal(pool.getHealthyCount(), 2, 'bot 2 disabled, bots 1 and 3 still healthy');
+
+  // Next call starts at bot 1 (111111) which hits FLOOD_WAIT -> rotates to bot 3 (333333).
+  calls.length = 0;
+  const stream2 = await pool.downloadNodeStream({ channel: { id: '1' }, messageId: 1 });
+  assert.equal((await collect(stream2)).toString(), 'from-333333');
+  assert.deepEqual(calls, ['111111', '333333']);
+  assert.equal(pool.getHealthyCount(), 1, 'bot 1 cooling down, bot 2 dead, only bot 3 healthy');
+  await pool.close();
 });

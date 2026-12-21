@@ -87,7 +87,7 @@ function preflight() {
     ['SUPABASE_SERVICE_ROLE_KEY', process.env.SUPABASE_SERVICE_ROLE_KEY],
     ['TG_API_ID', process.env.TG_API_ID],
     ['TG_API_HASH', process.env.TG_API_HASH],
-    ['TG_SESSION', process.env.TG_SESSION],
+    ['TG_BOT_TOKENS or TG_SESSION', process.env.TG_BOT_TOKENS || process.env.TG_SESSION],
   ].filter(([, value]) => !value);
   if (missing.length) {
     log(`not configured yet (missing ${missing.map(([name]) => name).join(', ')}) — retrying in 5 min`);

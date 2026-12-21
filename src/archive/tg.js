@@ -480,7 +480,8 @@ function loadMtcute() {
 async function createMtcuteDriver(options = {}) {
   const apiId = Number(options.apiId || process.env.TG_API_ID);
   const apiHash = String(options.apiHash || process.env.TG_API_HASH || '');
-  const session = String(options.session || process.env.TG_SESSION || '');
+  const botToken = String(options.botToken || '').trim();
+  const session = botToken ? '' : String(options.session || process.env.TG_SESSION || '');
   if (!apiId || !apiHash) throw new Error('createMtcuteDriver: TG_API_ID and TG_API_HASH are required');
 
   const { node, client: mtcute } = loadMtcute();
@@ -496,7 +497,7 @@ async function createMtcuteDriver(options = {}) {
       }),
     },
   });
-  await tg.start({ session: session || undefined });
+  await tg.start(botToken ? { botToken } : { session: session || undefined });
 
   // Raw MTProto wants the *bare* channel id (5710977721), not the -100… form a
   // client-facing chat id uses. Getting this wrong is CHANNEL_INVALID, and the
@@ -593,6 +594,7 @@ async function createMtcuteDriver(options = {}) {
   }
 
   const driver = {
+    isBot: Boolean(botToken),
     // The raw mtcute client, for diagnostics and probes only. Everything the
     // archive needs goes through the methods below.
     raw: tg,
@@ -698,6 +700,18 @@ async function createMtcuteDriver(options = {}) {
     async resolveChannel(channel) {
       const id = String(channel.id);
       if (peerCache.has(id)) return peerCache.get(id);
+      // Bot accounts cannot call iterDialogs(); they address channels using the
+      // stored accessHash (or getChat if the bot is already a channel admin).
+      if (botToken) {
+        if (typeof tg.getChat === 'function') {
+          try {
+            const chat = await tg.getChat(id.startsWith('-100') ? Number(id) : Number(`-100${bareChannelId(id)}`));
+            const inputPeer = chat && chat.inputPeer;
+            if (inputPeer) { peerCache.set(id, inputPeer); return inputPeer; }
+          } catch { /* fall through */ }
+        }
+        return null;
+      }
       for await (const dialog of tg.iterDialogs({ limit: 300 })) {
         const chat = dialog && (dialog.chat || dialog.peer);
         const chatId = chat && (chat.id !== undefined ? String(chat.id) : null);
@@ -722,8 +736,166 @@ async function createMtcuteDriver(options = {}) {
   return driver;
 }
 
+function parseBotTokens(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.map(t => String(t || '').trim()).filter(Boolean);
+  return String(raw)
+    .split(/[\s,;]+/)
+    .map(t => t.trim())
+    .filter(t => /^\d+:[\w-]{20,}$/.test(t));
+}
+
+function parseFloodSeconds(error) {
+  if (!error) return 0;
+  const direct = Number(error.seconds || error.retryAfter || 0);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const match = /FLOOD_(?:PREMIUM_)?WAIT_(\d+)/i.exec(String(error.message || error));
+  return match ? Number(match[1]) : 0;
+}
+
+/**
+ * Multi-bot MTProto pool driver.
+ *
+ * Distributes uploads and streaming downloads across multiple BotFather tokens
+ * added as admins to the private archive channel(s). Each bot gets its own
+ * FLOOD_WAIT cooldown so one rate-limited or revoked bot never takes down the
+ * whole archive or risks a personal user account.
+ *
+ * Bots support up to 2 GB per message over MTProto (the 50 MB cap only applies
+ * to the HTTP Bot API). If a user session is also provided, it is reserved for
+ * channel creation (`createChannel`) which bots cannot perform.
+ */
+async function createBotPoolDriver({
+  apiId = process.env.TG_API_ID,
+  apiHash = process.env.TG_API_HASH,
+  botTokens = [],
+  session = '',
+  driverFactory = null,
+  logger = console,
+} = {}) {
+  const tokens = parseBotTokens(botTokens);
+  if (!tokens.length) throw new Error('createBotPoolDriver: at least one bot token is required');
+
+  const makeDriver = driverFactory || (opts => createMtcuteDriver(opts));
+  const entries = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    try {
+      const driver = await makeDriver({ apiId, apiHash, botToken: tokens[i], logger });
+      entries.push({ index: i, driver, floodUntilMs: 0, dead: false });
+    } catch (error) {
+      logger.warn?.(`[tg-pool] bot #${i + 1} failed to start: ${error.message}`);
+    }
+  }
+  if (!entries.length) throw new Error('createBotPoolDriver: no bot clients could start');
+
+  let userDriver = null;
+  let userDriverPromise = null;
+  async function getUserDriver() {
+    if (!session) return null;
+    if (userDriver) return userDriver;
+    if (!userDriverPromise) {
+      userDriverPromise = makeDriver({ apiId, apiHash, session, logger })
+        .then(d => { userDriver = d; return d; })
+        .catch(err => { userDriverPromise = null; throw err; });
+    }
+    return userDriverPromise;
+  }
+
+  let cursor = 0;
+  function pickHealthy(exclude = new Set()) {
+    const now = Date.now();
+    for (let i = 0; i < entries.length; i += 1) {
+      const idx = (cursor + i) % entries.length;
+      const entry = entries[idx];
+      if (exclude.has(idx) || entry.dead || entry.floodUntilMs > now) continue;
+      cursor = (idx + 1) % entries.length;
+      return entry;
+    }
+    return null;
+  }
+
+  function soonestCooldownError() {
+    const now = Date.now();
+    const cooling = entries.filter(e => !e.dead && e.floodUntilMs > now);
+    if (!cooling.length) return new Error('all Telegram pool bots are unavailable');
+    const waitSec = Math.max(1, Math.ceil((Math.min(...cooling.map(e => e.floodUntilMs)) - now) / 1000));
+    const err = new Error(`FLOOD_WAIT_${waitSec} (all ${cooling.length} pool bots cooling down)`);
+    err.seconds = waitSec;
+    return err;
+  }
+
+  async function withPool(fn) {
+    const tried = new Set();
+    let lastError = null;
+    while (tried.size < entries.length) {
+      const entry = pickHealthy(tried);
+      if (!entry) break;
+      tried.add(entry.index);
+      try {
+        return await fn(entry.driver, entry);
+      } catch (error) {
+        lastError = error;
+        const waitSec = parseFloodSeconds(error);
+        if (waitSec > 0) {
+          entry.floodUntilMs = Date.now() + (waitSec + 2) * 1000;
+          logger.warn?.(`[tg-pool] bot #${entry.index + 1} hit FLOOD_WAIT_${waitSec}, rotating`);
+          continue;
+        }
+        if (/AUTH_KEY_UNREGISTERED|USER_DEACTIVATED|TOKEN_INVALID|ACCESS_TOKEN/i.test(String(error.message || error))) {
+          entry.dead = true;
+          logger.warn?.(`[tg-pool] bot #${entry.index + 1} token dead, disabling`);
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw lastError || soonestCooldownError();
+  }
+
+  return {
+    isPool: true,
+    poolSize: entries.length,
+    getHealthyCount: () => {
+      const now = Date.now();
+      return entries.filter(e => !e.dead && e.floodUntilMs <= now).length;
+    },
+    async self() {
+      // Bots are free tier (2 GB max per part), never Premium (4 GB).
+      return withPool(async d => {
+        const me = await d.self();
+        return { ...me, premium: false, poolSize: entries.length };
+      });
+    },
+    async createChannel(args) {
+      const admin = await getUserDriver();
+      if (!admin) {
+        throw new Error('createBotPoolDriver: bots cannot create channels — set TG_SESSION or pass an existing channel cursor');
+      }
+      return admin.createChannel(args);
+    },
+    sendDocument: args => withPool(d => d.sendDocument(args)),
+    resolveAccessHash: args => withPool(d => d.resolveAccessHash(args)),
+    downloadDocument: args => withPool(d => d.downloadDocument(args)),
+    downloadNodeStream: args => withPool(d => d.downloadNodeStream(args)),
+    resolveChannel: async args => {
+      const found = await withPool(d => d.resolveChannel(args)).catch(() => null);
+      if (found) return found;
+      const admin = await getUserDriver().catch(() => null);
+      return admin ? admin.resolveChannel(args) : null;
+    },
+    deleteMessages: args => withPool(d => d.deleteMessages(args)),
+    async exportSession() { return ''; },
+    async close() {
+      await Promise.allSettled([
+        ...entries.map(e => (typeof e.driver.close === 'function' ? e.driver.close() : null)),
+        userDriver && typeof userDriver.close === 'function' ? userDriver.close() : null,
+      ]);
+    },
+  };
+}
+
 module.exports = {
-  createArchiveClient, createMtcuteDriver, loadMtcute,
+  createArchiveClient, createMtcuteDriver, createBotPoolDriver, parseBotTokens, loadMtcute,
   sha256File, slicePart, concatParts, uploadFileThrottled,
   DEFAULT_CHANNEL_MESSAGE_LIMIT, DEFAULT_CONCURRENCY,
   BIG_FILE_MIN_SIZE, MAX_UPLOAD_CHUNK, DEFAULT_UPLOAD_CHUNKS_IN_FLIGHT,

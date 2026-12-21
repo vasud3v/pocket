@@ -194,8 +194,13 @@ jobs:
       run: |
         cd "$GITHUB_WORKSPACE/supabase"
         cd "$SUPABASE_DIR"
-        bash utils/prune-caches.sh || true
-        bash utils/cloudflare-backup.sh prune || true
+        # Fire and forget: pruning talks to the GitHub cache and Cloudflare
+        # APIs and took ~30s of startup time on the critical path (measured
+        # 06:17:13 -> 06:17:44 on run 50741555953). Both prune only entries
+        # from older runs, so running them while the containers come up is safe.
+        (bash utils/prune-caches.sh > "$RUNNER_TEMP/prune-caches.log" 2>&1 || true) &
+        (bash utils/cloudflare-backup.sh prune > "$RUNNER_TEMP/prune-cf.log" 2>&1 || true) &
+        echo "cache pruning started in the background"
       if: matrix.leg.role == 'supabase'
     - name: Start containers + restore DB
       env:
@@ -920,6 +925,7 @@ jobs:
         # instead of its own workflow — no extra runner, no self-chain to break.
         TG_API_ID: '${{ secrets.HUB_TG_API_ID }}'
         TG_API_HASH: '${{ secrets.HUB_TG_API_HASH }}'
+        TG_BOT_TOKENS: '${{ secrets.HUB_TG_BOT_TOKENS }}'
         TG_SESSION: '${{ secrets.HUB_TG_SESSION }}'
         CATBOX_CHANNEL_2: '${{ vars.HUB_CATBOX_CHANNEL_2 }}'
         CATBOX_CHANNEL_3: '${{ vars.HUB_CATBOX_CHANNEL_3 }}'
@@ -1075,7 +1081,7 @@ jobs:
           $archiveLines = 0
           $archiveRestarts = 0
           $archiveProc = $null
-          if ($env:ARCHIVE_ENABLED -ne '0' -and $env:TG_SESSION) {
+          if ($env:ARCHIVE_ENABLED -ne '0' -and ($env:TG_BOT_TOKENS -or $env:TG_SESSION)) {
             $env:ARCHIVE_UNTIL = [string][DateTimeOffset]::new($end).ToUnixTimeSeconds()
             $archiveProc = Start-Process -FilePath $nodeExe `
               -ArgumentList 'scripts/archive-session.js' `

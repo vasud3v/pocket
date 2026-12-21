@@ -28,7 +28,7 @@ let floodUntilMs = 0;
 let activeStreams = 0;
 
 function hasArchiveCredentials(env = process.env) {
-  return Boolean(env.TG_API_ID && env.TG_API_HASH && env.TG_SESSION);
+  return Boolean(env.TG_API_ID && env.TG_API_HASH && (env.TG_BOT_TOKENS || env.TG_SESSION));
 }
 
 function maxConcurrentStreams(env = process.env) {
@@ -68,7 +68,16 @@ async function getSharedDriver(options = {}) {
   if (!options.driverFactory && !hasArchiveCredentials()) return null;
   if (!sharedDriverPromise) {
     const factory = options.driverFactory || (async () => {
-      const { createMtcuteDriver } = require('./tg');
+      const { createMtcuteDriver, createBotPoolDriver, parseBotTokens } = require('./tg');
+      const botTokens = parseBotTokens(process.env.TG_BOT_TOKENS);
+      if (botTokens.length) {
+        return createBotPoolDriver({
+          apiId: process.env.TG_API_ID,
+          apiHash: process.env.TG_API_HASH,
+          botTokens,
+          session: process.env.TG_SESSION || '',
+        });
+      }
       return createMtcuteDriver({
         apiId: process.env.TG_API_ID,
         apiHash: process.env.TG_API_HASH,
