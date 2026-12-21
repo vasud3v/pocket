@@ -485,10 +485,14 @@ async function createMtcuteDriver(options = {}) {
   if (!apiId || !apiHash) throw new Error('createMtcuteDriver: TG_API_ID and TG_API_HASH are required');
 
   const { node, client: mtcute } = loadMtcute();
-  const { Long } = require('@mtcute/core');
+  const { Long, MemoryStorage } = require('@mtcute/core');
   const tg = new node.TelegramClient({
     apiId,
     apiHash,
+    // Ephemeral runners and our pool always pass TG_SESSION or botToken directly;
+    // MemoryStorage avoids @mtcute/node's default better-sqlite3 native binding,
+    // which fails to load when npm skips install scripts (Node 24 / allowScripts).
+    storage: new MemoryStorage(),
     // mtcute parks short floods itself; we handle the long ones in flood.js.
     network: {
       middlewares: mtcute.networkMiddlewares.basic({
