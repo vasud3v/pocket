@@ -1592,11 +1592,20 @@ jobs:
           }
 
           Write-Host '======================================='
-          Write-Host "       CATBOX SPOKE bot-1 READY"
+          Write-Host "       CATBOX SPOKE bot-${{ matrix.leg.idx }} READY"
           Write-Host '======================================='
           Write-Host "  Session : #$env:GITHUB_RUN_NUMBER"
           Write-Host "  Tunnel  : $url"
           Write-Host '======================================='
+
+          if ($env:GITHUB_STEP_SUMMARY) {
+            @(
+              "### Spoke ``bot-${{ matrix.leg.idx }}`` Ready"
+              "- **TryCloudflare Tunnel:** [Open Spoke Tunnel]($url)"
+              "- **URL:** $url"
+              ""
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
 
           # Hold the session open. 330 min, below the 360 min job cap so a
           # healthy run always reaches SESSION_COMPLETE.
