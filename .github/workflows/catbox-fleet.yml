@@ -1603,19 +1603,22 @@ jobs:
           # healthy run always reaches SESSION_COMPLETE.
           $end = (Get-Date).AddMinutes(330)
           $serverPos = 0
+          $serverErrPos = 0
           $tunnelPos = 0
+          $archivePos = 0
+          $archiveErrPos = 0
+          $nextHeartbeat = Get-Date
+          $spokeIdx = '${{ matrix.leg.idx }}'
 
           # --- Telegram multi-bot archive (runs inside Discord bot matrix job, local disk D:) ---
           $archiveLog = "$env:RUNNER_TEMP\archive.log"
           $archiveErr = "$env:RUNNER_TEMP\archive.err"
           Set-Content -Path $archiveLog -Value ''
           Set-Content -Path $archiveErr -Value ''
-          $archiveLines = 0
           $archiveRestarts = 0
           $archiveProc = $null
-          $spokeIdx = '${{ matrix.leg.idx }}'
+          $tgStage = 'D:\catbox_staging\tg-archive'
           if ($spokeIdx -eq '1' -and $env:ARCHIVE_ENABLED -ne '0' -and ($env:TG_BOT_TOKENS -or $env:TG_SESSION)) {
-            $tgStage = 'D:\catbox_staging\tg-archive'
             $tgTmp = 'D:\catbox_staging\tmp'
             New-Item -ItemType Directory -Force -Path $tgStage, $tgTmp | Out-Null
             $env:STAGING_DIR = $tgStage
@@ -1627,14 +1630,14 @@ jobs:
               -ArgumentList 'scripts/archive-session.js' `
               -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
               -RedirectStandardOutput $archiveLog -RedirectStandardError $archiveErr
-            Write-Host "Telegram multi-bot archive running inside spoke bot-$spokeIdx (PID $($archiveProc.Id), staging=$tgStage)."
+            Write-Host "`e[36m[tg-backup]`e[0m Started inside spoke bot-$spokeIdx (PID $($archiveProc.Id), staging=$tgStage)"
           } elseif ($spokeIdx -eq '1') {
-            Write-Host 'Telegram archive not started (TG_BOT_TOKENS/TG_SESSION missing or ARCHIVE_ENABLED=0).'
+            Write-Host "`e[33m[tg-backup]`e[0m Not started (TG_BOT_TOKENS/TG_SESSION missing or ARCHIVE_ENABLED=0)"
           }
 
           while ((Get-Date) -lt $end) {
             if ($serverProc.HasExited) {
-              Write-Host "::error::Spoke exited unexpectedly (exit code $($serverProc.ExitCode))"
+              Write-Host "::error::Spoke bot-$spokeIdx exited unexpectedly (exit code $($serverProc.ExitCode))"
               Show-Logs @($serverLog, $serverErr) 200
               exit 1
             }
@@ -1643,47 +1646,69 @@ jobs:
               Show-Logs @($tunnelLog, $tunnelErr) 200
               exit 1
             }
+            # Stream Discord bot stdout + stderr live via byte offset (never drops lines).
             $chunk = Read-LogChunk $serverLog $serverPos
             $serverPos = $chunk.Offset
-            if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host $_ } }
+            if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host "`e[34m[discord:bot-$spokeIdx]`e[0m $_" } }
+            $chunk = Read-LogChunk $serverErr $serverErrPos
+            $serverErrPos = $chunk.Offset
+            if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host "`e[31m[discord:err]`e[0m $_" } }
             $chunk = Read-LogChunk $tunnelLog $tunnelPos
             $tunnelPos = $chunk.Offset
-            if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host $_ } }
+            if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host "`e[2m[tunnel]`e[0m $_" } }
+
+            # Stream Telegram backup stdout + stderr live via byte offset (fixes 500-line tail freeze).
             if ($archiveProc) {
-              $all = @(Get-LogTail $archiveLog 500)
-              if ($all.Count -lt $archiveLines) { $archiveLines = 0 }
-              if ($all.Count -gt $archiveLines) {
-                $all[$archiveLines..($all.Count - 1)] | ForEach-Object {
+              $chunk = Read-LogChunk $archiveLog $archivePos
+              $archivePos = $chunk.Offset
+              if ($chunk.Text) {
+                $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object {
                   if ($_ -match '^::(group|endgroup|warning|error|notice)') { Write-Host $_ }
-                  else { Write-Host "[archive] $_" }
+                  else { Write-Host "`e[36m[tg-backup]`e[0m $_" }
                 }
-                $archiveLines = $all.Count
               }
+              $chunk = Read-LogChunk $archiveErr $archiveErrPos
+              $archiveErrPos = $chunk.Offset
+              if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host "`e[31m[tg-backup:err]`e[0m $_" } }
               if ($archiveProc.HasExited) {
-                $tail = @(Get-LogTail $archiveErr 10)
-                if ($tail.Count) { $tail | ForEach-Object { Write-Host "[archive:err] $_" } }
                 $archiveRestarts++
                 if ($archiveRestarts -le 6 -and (Get-Date) -lt $end) {
-                  Write-Warning "Archive process exited (code $($archiveProc.ExitCode)); restarting in 60s ($archiveRestarts/6)"
+                  Write-Warning "Telegram backup exited (code $($archiveProc.ExitCode)); restarting in 60s ($archiveRestarts/6)"
                   Start-Sleep -Seconds 60
-                  $archiveLines = 0
+                  $archivePos = 0
+                  $archiveErrPos = 0
+                  Set-Content -Path $archiveLog -Value ''
+                  Set-Content -Path $archiveErr -Value ''
                   $archiveProc = Start-Process -FilePath $nodeExe `
                     -ArgumentList 'scripts/archive-session.js' `
                     -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
                     -RedirectStandardOutput $archiveLog -RedirectStandardError $archiveErr
                 } else {
-                  Write-Warning "Archive process stopped (exit $($archiveProc.ExitCode)); not restarting it."
+                  Write-Warning "Telegram backup stopped (exit $($archiveProc.ExitCode)); not restarting it."
                   $archiveProc = $null
                 }
               }
             }
-            $code = 0
-            try {
-              $probe = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
-              $code = [int]$probe.StatusCode
-            } catch { }
-            Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Spoke bot-1 alive (PID $($serverProc.Id)) - HTTP $code"
-            Start-Sleep -Seconds 30
+
+            if ((Get-Date) -ge $nextHeartbeat) {
+              $code = 0
+              try {
+                $probe = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
+                $code = [int]$probe.StatusCode
+              } catch { }
+              $tgState = if ($spokeIdx -ne '1') { '' } elseif ($archiveProc) { " | tg-backup=PID $($archiveProc.Id)" } else { ' | tg-backup=stopped' }
+              $dFree = ''
+              if ($spokeIdx -eq '1') {
+                try {
+                  $drv = Get-PSDrive -Name D -ErrorAction Stop
+                  $freeGb = [math]::Round($drv.Free / 1GB, 1)
+                  $dFree = " | D:=${freeGb}GB free"
+                } catch { }
+              }
+              Write-Host "`e[2m[$(Get-Date -Format 'HH:mm:ss')]`e[0m `e[32m●`e[0m discord=bot-$spokeIdx HTTP $code (PID $($serverProc.Id))$tgState$dFree"
+              $nextHeartbeat = (Get-Date).AddSeconds(30)
+            }
+            Start-Sleep -Seconds 5
           }
           'SESSION_COMPLETE=true' | Out-File -FilePath $env:GITHUB_ENV -Append
         } finally {
