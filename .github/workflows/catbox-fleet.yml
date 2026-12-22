@@ -1035,6 +1035,10 @@ jobs:
         $env:DATA_DIR = '.\data'
         $env:FILE_DELIVERY = 'proxy'
         $env:DISCORD_BOT_ID = 'primary'
+        # Encodes belong to the GPU conversion worker (docs/gpu-conversion-node.md):
+        # the runner only writes the durable row. Set the repo variable
+        # DERIVATIVE_OFFLOAD to 0 to convert here again (e.g. while no worker is online).
+        $env:DERIVATIVE_OFFLOAD = '${{ vars.DERIVATIVE_OFFLOAD || '1' }}'
 
         $nodeExe = (Get-Command node).Source
         $cloudflared = "$env:RUNNER_TEMP\cloudflared.exe"
@@ -1571,6 +1575,10 @@ jobs:
         $env:DISCORD_BOT_ID = 'bot' + ([int]'${{ matrix.leg.idx }}' + 1)
         $env:MAX_FILE_SIZE = '20mb'
         $env:TRUST_PROXY = '1'
+        # Encodes belong to the GPU conversion worker (docs/gpu-conversion-node.md):
+        # write the durable row here, do not burn runner minutes on x264.
+        # Repo variable DERIVATIVE_OFFLOAD=0 converts locally again.
+        $env:DERIVATIVE_OFFLOAD = '${{ vars.DERIVATIVE_OFFLOAD || '1' }}'
 
         $tunnelLog = "$env:RUNNER_TEMP\tunnel.log"
         $tunnelErr = "$env:RUNNER_TEMP\tunnel.err"
