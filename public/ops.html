@@ -25,6 +25,26 @@
     .status-up { color: #6ee7a8; } .status-down { color: #f87171; }
     #cdn-status .status-up, #cdn-status .status-down { font-size: 13px; }
     footer { margin-top: 20px; color: #66748a; font-size: 12px; }
+    /* Live logs tab */
+    .log-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+    .log-controls input, .log-controls select, .log-controls button {
+      background: #11151c; color: #dce4ee; border: 1px solid #2b3442; border-radius: 6px;
+      padding: 6px 8px; font: inherit; font-size: 12px;
+    }
+    .log-controls input[type="password"] { width: 21em; }
+    .log-controls input[type="text"] { width: 11em; }
+    #logstream {
+      height: 340px; overflow-y: auto; background: #0d1117; border: 1px solid #2b3442;
+      border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.55;
+    }
+    .log-row { display: flex; gap: 8px; padding: 1px 0; white-space: pre-wrap; word-break: break-word; }
+    .log-t { color: #66748a; flex: none; }
+    .log-src { color: #7dd3fc; flex: none; }
+    .log-node { color: #a78bfa; flex: none; }
+    .lv-error .log-msg { color: #f87171; }
+    .lv-warn .log-msg { color: #fbbf24; }
+    .lv-debug .log-msg { color: #8d9bb0; }
+    .log-empty { color: #66748a; }
     @media (max-width: 600px) {
       body { padding: 14px; }
       .grid { grid-template-columns: 1fr; }
@@ -44,6 +64,26 @@
     <div class="card"><div class="label">Upload queue</div><div class="value" id="queue">—</div></div>
     <div class="card"><div class="label">Journal backlog</div><div class="value" id="journal">—</div></div>
     <div class="card"><div class="label">Edge</div><div class="value" id="cdn-status" style="font-size:14px;line-height:1.7">Single origin — Cloudflare edge Worker</div></div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="label">Live logs</div>
+    <p class="sub" style="margin:6px 0 0">Streams every subsystem log — hub and all spokes — from <code>/api/logs</code>. Admin userhash only; it is kept in this browser's localStorage and sent only to this origin.</p>
+    <div class="log-controls">
+      <input type="password" id="loghash" placeholder="admin userhash" autocomplete="off">
+      <button id="logconnect">Connect</button>
+      <button id="logpause" disabled>Pause</button>
+      <select id="loglevel">
+        <option value="">all levels</option>
+        <option value="info">info and above</option>
+        <option value="warn">warn and above</option>
+        <option value="error">errors only</option>
+      </select>
+      <select id="lognode"><option value="">all nodes</option></select>
+      <input type="text" id="logq" placeholder="text filter">
+      <span id="logstatus" class="label" style="margin-left:auto">disconnected</span>
+    </div>
+    <div id="logstream"><div class="log-empty">Enter an admin userhash and press Connect.</div></div>
   </div>
 
   <div class="card" style="margin-top:12px">
@@ -117,6 +157,173 @@
 
     refresh();
     setInterval(refresh, 5000);
+
+    /* ---------------- live logs ----------------
+       One window onto /api/logs: SSE while it holds, polling fallback when a
+       proxy kills the stream. The userhash lives in localStorage only. */
+    const HASH_KEY = 'opsLogUserhash';
+    const MAX_DOM_ROWS = 500;
+    const log = {
+      es: null, poll: null, cursor: 0, paused: false, backlog: [],
+      hash: '', filterLevel: '', filterQ: '', filterNode: '', connected: false,
+    };
+    const lstatus = document.getElementById('logstatus');
+    const streamEl = document.getElementById('logstream');
+
+    function setLogStatus(text, live) {
+      lstatus.textContent = text;
+      lstatus.style.color = live ? '#6ee7a8' : '#8d9bb0';
+    }
+
+    function nearBottom() {
+      return streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight < 60;
+    }
+
+    function renderRow(e) {
+      const stick = nearBottom();
+      const row = document.createElement('div');
+      row.className = `log-row lv-${e.level}`;
+      const time = new Date(e.ts).toLocaleTimeString('en-GB', { hour12: false });
+      row.innerHTML =
+        `<span class="log-t">${esc(time)}</span>` +
+        (e.node && e.node !== 'hub' ? `<span class="log-node">${esc(e.node)}</span>` : '') +
+        (e.src ? `<span class="log-src">[${esc(e.src)}]</span>` : '<span class="log-src"></span>') +
+        `<span class="log-msg">${esc(e.msg)}</span>`;
+      streamEl.appendChild(row);
+      while (streamEl.children.length > MAX_DOM_ROWS) streamEl.removeChild(streamEl.firstChild);
+      if (stick) streamEl.scrollTop = streamEl.scrollHeight;
+    }
+
+    function accept(entry) {
+      if (log.paused) {
+        log.backlog.push(entry);
+        if (log.backlog.length > MAX_DOM_ROWS) log.backlog.shift();
+        return;
+      }
+      renderRow(entry);
+    }
+
+    function see(entry) {
+      log.cursor = Math.max(log.cursor, Number(entry.seq) || 0);
+      accept(entry);
+    }
+
+    function flushBacklog() {
+      log.backlog.splice(0).forEach(renderRow);
+      streamEl.scrollTop = streamEl.scrollHeight;
+    }
+
+    function query(extra = {}) {
+      const p = new URLSearchParams({ userhash: log.hash, limit: '400' });
+      if (log.filterLevel) p.set('level', log.filterLevel);
+      if (log.filterQ) p.set('q', log.filterQ);
+      if (log.filterNode) p.set('node', log.filterNode);
+      for (const [k, v] of Object.entries(extra)) if (v) p.set(k, v);
+      return `/api/logs?${p}`;
+    }
+
+    function startPolling() {
+      stopStreams();
+      setLogStatus('polling every 3s', true);
+      log.poll = setInterval(async () => {
+        try {
+          const r = await fetch(query({ since: log.cursor }), { cache: 'no-store' });
+          if (r.status === 401 || r.status === 403) { disconnect(); setLogStatus('rejected: check userhash/role', false); return; }
+          const d = await r.json();
+          (d.entries || []).forEach(see);
+        } catch { /* transient — the next tick retries */ }
+      }, 3000);
+    }
+
+    function startStream() {
+      stopStreams();
+      log.es = new EventSource(query({ since: log.cursor, stream: '1' }));
+      log.es.onopen = () => setLogStatus('live (SSE)', true);
+      log.es.onmessage = ev => {
+        try { see(JSON.parse(ev.data)); } catch { /* keepalive/comment */ }
+      };
+      // Two failed connections in a row means this network path will not
+      // hold an event stream (some proxies buffer SSE); fall back to polling.
+      let failures = 0;
+      log.es.onerror = () => {
+        if (log.es && log.es.readyState === EventSource.CLOSED) {
+          failures += 1;
+          if (failures >= 2) { startPolling(); return; }
+        }
+        setLogStatus('reconnecting…', false);
+      };
+    }
+
+    function stopStreams() {
+      if (log.es) { log.es.close(); log.es = null; }
+      if (log.poll) { clearInterval(log.poll); log.poll = null; }
+    }
+
+    function disconnect() {
+      stopStreams();
+      log.connected = false;
+      document.getElementById('logpause').disabled = true;
+      document.getElementById('logconnect').textContent = 'Connect';
+      setLogStatus('disconnected', false);
+    }
+
+    async function connect() {
+      const hashInput = document.getElementById('loghash');
+      if (hashInput.value.trim()) {
+        log.hash = hashInput.value.trim();
+        try { localStorage.setItem(HASH_KEY, log.hash); } catch { /* private mode */ }
+        hashInput.value = '';
+      }
+      if (!log.hash) { setLogStatus('enter a userhash first', false); return; }
+      log.filterLevel = document.getElementById('loglevel').value;
+      log.filterQ = document.getElementById('logq').value.trim();
+      log.filterNode = document.getElementById('lognode').value;
+      log.cursor = 0;
+      log.backlog = [];
+      streamEl.innerHTML = '<div class="log-empty">Connecting…</div>';
+      document.getElementById('logpause').disabled = false;
+      document.getElementById('logconnect').textContent = 'Reconnect';
+      try {
+        // One snapshot first: it both validates the hash/role and backfills
+        // history, then the stream takes over from the returned cursor.
+        const r = await fetch(query(), { cache: 'no-store' });
+        if (!r.ok) {
+          setLogStatus(r.status === 401 ? 'invalid userhash' : r.status === 403 ? 'admin role required' : `HTTP ${r.status}`, false);
+          return;
+        }
+        const d = await r.json();
+        streamEl.innerHTML = '';
+        (d.entries || []).forEach(see);
+        log.cursor = d.cursor || log.cursor;
+        log.connected = true;
+        // Node filter options come from what the feed has actually seen.
+        const nodes = [...new Set((d.entries || []).map(e => e.node).filter(n => n && n !== 'hub'))];
+        const nodeSel = document.getElementById('lognode');
+        const current = nodeSel.value;
+        nodeSel.innerHTML = '<option value="">all nodes</option>' +
+          nodes.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+        nodeSel.value = nodes.includes(current) ? current : '';
+        startStream();
+      } catch (err) {
+        setLogStatus(`connect failed: ${err.message}`, false);
+      }
+    }
+
+    document.getElementById('logconnect').addEventListener('click', connect);
+    document.getElementById('loghash').addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+    document.getElementById('logq').addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+    document.getElementById('loglevel').addEventListener('change', () => { if (log.connected) connect(); });
+    document.getElementById('lognode').addEventListener('change', () => { if (log.connected) connect(); });
+    const pauseBtn = document.getElementById('logpause');
+    pauseBtn.addEventListener('click', () => {
+      log.paused = !log.paused;
+      pauseBtn.textContent = log.paused ? `Resume (${log.backlog.length})` : 'Pause';
+      if (!log.paused) flushBacklog();
+    });
+    try {
+      const saved = localStorage.getItem(HASH_KEY);
+      if (saved) { log.hash = saved; setLogStatus('saved hash found — press Connect', false); }
+    } catch { /* localStorage unavailable */ }
   </script>
 </body>
 </html>

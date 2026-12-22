@@ -259,8 +259,12 @@ function pickEncoder(listed, usable) {
 // failed!). The probe is an actual one-frame encode.
 function probeEncoder(ffmpegPath, encoder) {
   return new Promise(resolve => {
+    // 256x256, not 64x64: NVENC rejects frames below its minimum dimension
+    // (the 64px probe failed on a real RTX 4050 while real encodes worked,
+    // which silently demoted the GPU to QSV). Every hardware encoder accepts
+    // this size.
     const args = ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
-      '-i', 'color=c=black:s=64x64:d=0.1', '-frames:v', '1', '-c:v', encoder, '-f', 'null', '-'];
+      '-i', 'color=c=black:s=256x256:d=0.1', '-frames:v', '1', '-c:v', encoder, '-f', 'null', '-'];
     const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     child.on('error', () => resolve(false));
     child.on('close', code => resolve(code === 0));

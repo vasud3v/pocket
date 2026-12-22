@@ -4,6 +4,10 @@
 
 require('./bootstrap');
 
+// Install the live-log hook before anything else logs, so boot-time warnings
+// from config/loading are captured too (see src/logFeed.js).
+require('./src/logFeed').hook();
+
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -408,6 +412,54 @@ app.get('/api/progress', (req, res) => {
   res.json({ ok: true, jobs: derivativeProgress.snapshot(names) });
 });
 
+// The one log route: live system logs for the whole fleet, for operator
+// accounts. Auth is the account userhash (query, X-Userhash header or body);
+// hub entries carry node:"hub", spoke entries arrive via heartbeats tagged
+// with their node id, so one endpoint shows everything.
+//
+//   GET /api/logs?userhash=...                    last 200 entries + cursor
+//   GET /api/logs?userhash=...&since=<seq>        poll for what is new
+//   GET /api/logs?userhash=...&stream=1           SSE live tail
+//   filters: level=warn|error|debug, src=derivative, node=spoke-1, q=text
+//
+// System logs expose internals, so this is admin-role only, and wrong hashes
+// go through the shared brute-force limiter like every other credential.
+const logFeed = require('./src/logFeed');
+const LOG_IDENTITY = 'logs-userhash';
+function userhashFromLogRequest(req) {
+  return String(req.get('X-Userhash') || req.query.userhash
+    || (req.body && req.body.userhash) || '').trim();
+}
+app.get('/api/logs', asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = req.ip || 'unknown';
+  const gate = bruteForce.check(ip, LOG_IDENTITY);
+  if (gate.blocked) {
+    res.setHeader('Retry-After', Math.ceil(gate.retryAfterMs / 1000));
+    return res.status(429).type('text/plain').send('Too many attempts. Try again later.');
+  }
+  const user = await db.findUserByHash(userhashFromLogRequest(req));
+  if (!user) {
+    bruteForce.fail(ip, LOG_IDENTITY);
+    return res.status(401).type('text/plain').send('A valid userhash is required.');
+  }
+  if (user.role !== 'admin') {
+    bruteForce.fail(ip, LOG_IDENTITY);
+    return res.status(403).type('text/plain').send('System logs are limited to admin accounts.');
+  }
+  bruteForce.clear(ip, LOG_IDENTITY);
+  const filter = { level: req.query.level, src: req.query.src, node: req.query.node, q: req.query.q };
+  if (req.query.stream === '1') {
+    logFeed.subscribe(res, filter, Number(req.query.since) || 0);
+    return;
+  }
+  const page = logFeed.recent({
+    since: req.query.since, limit: req.query.limit,
+    level: filter.level, src: filter.src, node: filter.node, q: filter.q,
+  });
+  res.json({ ok: true, node: config.nodeMode ? config.nodeId : 'hub', ...page, stats: logFeed.stats() });
+}));
+
 app.get('/api/metrics', asyncRoute(async (req, res) => {
   let jobs = null;
   if (db.getDb && db.getDb()) {
@@ -544,6 +596,9 @@ app.post('/internal/nodes/heartbeat', express.json({ limit: '16kb' }), asyncRout
     stagedFiles: Number(b.staged_files) || 0,
     status: b.status || 'up',
   });
+  // Spoke logs ride the heartbeat so the hub's /api/logs shows the whole
+  // fleet, not just the hub process.
+  if (Array.isArray(b.logs) && b.logs.length) logFeed.ingest(String(b.node_id), b.logs);
   // A heartbeat may introduce a new spoke or change its load. Make the cached
   // registry reflect it on the very next routing decision / metrics read.
   registryCache = null;

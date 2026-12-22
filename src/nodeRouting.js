@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { Readable } = require('stream');
 const { config } = require('./config');
 const { sanitizeOriginalName } = require('./util');
+const logFeed = require('./logFeed');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -112,6 +113,9 @@ async function heartbeatOnce(stats) {
     return { ok: false, status: 0, body: 'NODE_UPLOAD_SECRET not set' };
   }
   const load = typeof stats === 'function' ? stats() : (stats || {});
+  // Recent log lines ride every heartbeat (capped), so the hub's /api/logs
+  // route is one window onto the whole fleet.
+  const logs = logFeed.drainForHeartbeat();
   const payload = {
     node_id: config.nodeId,
     hostname: require('os').hostname(),
@@ -122,6 +126,7 @@ async function heartbeatOnce(stats) {
     draining: false,
     staged_bytes: Number(load.stagedBytes) || 0,
     staged_files: Number(load.stagedFiles) || 0,
+    logs,
   };
   let response;
   try {
