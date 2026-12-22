@@ -28,9 +28,13 @@ jobs:
     name: 'session (${{ matrix.leg.grp }})'
     runs-on: '${{ matrix.leg.os }}'
     timeout-minutes: 360
+    # One fleet session at a time per repo: every leg of every dispatch
+    # shares this single group, so a second run QUEUES (pending) instead of
+    # running alongside the active one. cancel-in-progress stays false —
+    # a new dispatch never kills a live session; it waits its turn.
     concurrency:
-      group: 'session-${{ matrix.leg.grp }}'
-      cancel-in-progress: true
+      group: 'mewpocket-fleet-session'
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       max-parallel: 7
