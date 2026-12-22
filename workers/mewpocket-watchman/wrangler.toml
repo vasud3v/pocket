@@ -20,9 +20,9 @@ id = "811ec97ab5df4e4fa65323cc5dc925d1"
 [vars]
 API_URL = "https://api.mew-pocket.de5.net/api/config"
 SUPABASE_HEALTH_URL = "https://supabase.mew-pocket.de5.net/auth/v1/health"
-REPO_HUB = "apunlegendhai010-cell/catbox-fleet"
+REPO_HUB = "apunlegendhai015/catbox-fleet"
 WORKFLOW_HUB = "catbox-fleet.yml"
-REPO_SUPABASE = "apunlegendhai010-cell/catbox-fleet"
+REPO_SUPABASE = "apunlegendhai015/catbox-fleet"
 WORKFLOW_SUPABASE = "catbox-fleet.yml"
 # The Telegram cold archive runs inside the hub leg now (scripts/archive-session.js),
 # not as its own workflow, so there is no archive dispatch target here.
@@ -37,7 +37,7 @@ SPOKE_MIN_HEALTHY = "4"
 SPOKE_NODES = "bot-1,bot-2,bot-3,bot-4"
 # registry node id -> fleet matrix leg
 SPOKE_NODE_LEG_MAP = "bot-1:spoke-1,bot-2:spoke-2,bot-3:spoke-3,bot-4:spoke-4"
-REPO_SPOKES = "apunlegendhai010-cell/catbox-fleet"
+REPO_SPOKES = "apunlegendhai015/catbox-fleet"
 WORKFLOW_SPOKES = "catbox-fleet.yml"
 # Origin for the /supabase/<token>/... relay. GitHub runner IPs are challenged
 # by the public zone's bot protection; Worker egress is not.

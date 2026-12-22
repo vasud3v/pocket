@@ -54,9 +54,9 @@ const DEFAULTS = {
   SUPABASE_HEALTH_URL: 'https://supabase.mew-pocket.de5.net/auth/v1/health',
   // Consolidated fleet: every service is a leg of catbox-fleet.yml, selected
   // via the `roles` dispatch input ("supabase", "hub", "spoke-1".."spoke-5").
-  REPO_HUB: 'apunlegendhai010-cell/catbox-fleet',
+  REPO_HUB: 'apunlegendhai015/catbox-fleet',
   WORKFLOW_HUB: 'catbox-fleet.yml',
-  REPO_SUPABASE: 'apunlegendhai010-cell/catbox-fleet',
+  REPO_SUPABASE: 'apunlegendhai015/catbox-fleet',
   WORKFLOW_SUPABASE: 'catbox-fleet.yml',
   REF: 'main',
   MIN_DISPATCH_INTERVAL_MS: '600000', // 10 min between dispatch attempts per service
@@ -66,7 +66,7 @@ const DEFAULTS = {
   SPOKE_NODES: 'bot-1,bot-2,bot-3,bot-4',
   // registry node id -> fleet matrix leg
   SPOKE_NODE_LEG_MAP: 'bot-1:spoke-1,bot-2:spoke-2,bot-3:spoke-3,bot-4:spoke-4',
-  REPO_SPOKES: 'apunlegendhai010-cell/catbox-fleet',
+  REPO_SPOKES: 'apunlegendhai015/catbox-fleet',
   WORKFLOW_SPOKES: 'catbox-fleet.yml',
 };
 
