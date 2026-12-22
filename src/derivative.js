@@ -153,7 +153,15 @@ function buildFfmpegArgs(kind, input, output, {
 } = {}) {
   if (kind === 'image') return ['-y', '-i', input, '-q:v', '3', output];
   const args = [];
-  if (hwaccel) args.push('-hwaccel', 'd3d11va');
+  if (hwaccel) {
+    // The decode accelerator must match the encoder family. NVENC frames come
+    // from CUDA; handing it d3d11va-decoded frames made every hardware attempt
+    // die with "nothing was written" and silently fall back to libx264 — the
+    // GPU sat idle while the CPU did the encode. QSV wants its own session;
+    // AMF is happy with d3d11va.
+    const decode = /nvenc$/.test(encoder) ? 'cuda' : encoder === 'h264_qsv' ? 'qsv' : 'd3d11va';
+    args.push('-hwaccel', decode);
+  }
   args.push('-y', '-i', input);
   if (encoder === 'remux') {
     // Bitstream copy: no decode/encode at all, just a container change.
@@ -1392,6 +1400,17 @@ function pump() {
 function enqueueDerive(job) {
   const droppable = Boolean(job && job.plan && job.plan.container === 'mp4');
   const key = jobKey(job);
+  // Offload mode (DERIVATIVE_OFFLOAD=1 on ephemeral runners): the durable row
+  // below is the handoff — a GPU conversion worker leases it from the shared
+  // queue. This process deliberately keeps the bytes out of its own pool, so
+  // a 4-vCPU runner never burns session minutes on an x264 pass it is the
+  // wrong machine for. The row is what makes the work survive either way.
+  if (config.derivativeOffload) {
+    Promise.resolve()
+      .then(() => db.enqueueConversion({ name: job.name || key, plan: job.plan, size: job.size }))
+      .catch(() => {});
+    return true;
+  }
   // The boot sweep can race a live upload of the same file: one object, one job.
   if (key && inFlight.has(key)) return true;
   if (droppable && !canEnqueue(queueDepth(), maxPending())) {

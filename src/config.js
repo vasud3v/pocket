@@ -153,6 +153,14 @@ const config = {
   // The hub forwards uploads to the least-loaded healthy spoke and falls back
   // to its own bots when no spoke is available.
   nodeMode: process.env.NODE_MODE === 'node',
+  // A GPU conversion worker (NODE_MODE=worker, entry: worker.js) runs the
+  // durable conversion queue against real storage without any public surface.
+  workerMode: process.env.NODE_MODE === 'worker',
+  // Set on ephemeral runners that should leave encoding to a GPU worker:
+  // the durable row is still written, but nothing is queued in-process and
+  // the recovery sweep does not steal rows back (see enqueueDerive and the
+  // boot sweep in server.js).
+  derivativeOffload: process.env.DERIVATIVE_OFFLOAD === '1',
   nodeId: process.env.NODE_ID || 'local',
   controlPlaneUrl: process.env.CONTROL_PLANE_URL || null,
   nodePublicUrl: process.env.NODE_PUBLIC_URL || null,

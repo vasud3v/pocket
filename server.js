@@ -1635,6 +1635,10 @@ if (!config.nodeMode) {
   let resuming = false;
   const resumeTick = async () => {
     if (resuming) return;
+    // Offload mode: pending rows belong to the GPU conversion worker. This
+    // process claiming them would drag the encode back onto the runner the
+    // offload flag exists to protect.
+    if (config.derivativeOffload) return;
     resuming = true;
     try {
       await require('./src/derivative').resumePending(5);

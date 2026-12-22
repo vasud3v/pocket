@@ -104,8 +104,11 @@ async function forwardUpload(node, req) {
 }
 
 // Spoke side: tell the hub where to send uploads for this session.
+// A conversion worker (NODE_MODE=worker) has no public URL on purpose: it
+// sends web_url empty, which makes it visible in /api/nodes and /api/logs
+// while the router's web_url requirement keeps upload traffic away from it.
 async function heartbeatOnce(stats) {
-  if (!config.controlPlaneUrl || !config.nodePublicUrl) {
+  if (!config.controlPlaneUrl || (!config.nodePublicUrl && !config.workerMode)) {
     return { ok: false, status: 0, body: 'control plane or node URL not configured' };
   }
   const secret = process.env.NODE_UPLOAD_SECRET;
@@ -119,7 +122,7 @@ async function heartbeatOnce(stats) {
   const payload = {
     node_id: config.nodeId,
     hostname: require('os').hostname(),
-    web_url: config.nodePublicUrl,
+    web_url: config.nodePublicUrl || '',
     status: 'up',
     pending: Number(load.pending) || 0,
     active: Number(load.active) || 0,
