@@ -55,15 +55,16 @@ jobs:
         # session at a time per repo, and a new dispatch queues its turn.
         set -e
         wf='MewPocket fleet session'
+        me="$GITHUB_RUN_ID"
         for i in $(seq 1 240); do
           older=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" \
-            --jq --arg me "$GITHUB_RUN_ID" '
+            --jq "
             [.workflow_runs[]
-              | select(.name == "MewPocket fleet session")
-              | select(.id != ($me | tonumber))
-              | select((.status == "in_progress") or (.status == "queued") or (.status == "pending"))
-              | select(.id < ($me | tonumber))]
-            | length')
+              | select(.name == \"MewPocket fleet session\")
+              | select(.id != ${me})
+              | select((.status == \"in_progress\") or (.status == \"queued\") or (.status == \"pending\"))
+              | select(.id < ${me})]
+            | length")
           if [ "$older" = "0" ]; then
             echo "gate passed: this is the oldest active fleet run"
             exit 0
