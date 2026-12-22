@@ -24,8 +24,6 @@ REPO_HUB = "apunlegendhai015/catbox-fleet"
 WORKFLOW_HUB = "catbox-fleet.yml"
 REPO_SUPABASE = "apunlegendhai015/catbox-fleet"
 WORKFLOW_SUPABASE = "catbox-fleet.yml"
-# The Telegram cold archive runs inside the hub leg now (scripts/archive-session.js),
-# not as its own workflow, so there is no archive dispatch target here.
 REF = "main"
 # Per-service minimum delay between dispatch attempts (flap protection).
 MIN_DISPATCH_INTERVAL_MS = "600000"

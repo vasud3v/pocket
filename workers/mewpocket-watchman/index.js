@@ -303,8 +303,8 @@ async function ensureService(env, cfgOut, name, repo, workflow, forceCondition =
   }
 
   // A workflow that dies seconds after it starts is broken, not idle: without
-  // this the watchman re-dispatched the archive every 10 minutes forever
-  // (2026-12-21, invalid TG session + challenged Supabase = 1m30s failures).
+  // this the watchman re-dispatched a broken workflow every 10 minutes forever
+  // (2026-12-21, a broken session + challenged Supabase = 1m30s failures).
   // Wait out failBackoffMs before spending another run on the same breakage.
   if (options.failBackoffMs && runs.lastConclusion === 'failure'
       && runs.lastCompletedAt && now - runs.lastCompletedAt < options.failBackoffMs) {
@@ -453,10 +453,6 @@ async function tick(env) {
   else if (apiRes.up) report.actions.push('api: healthy — nothing to do');
   else if (!supabaseAvailable) report.actions.push('api: supabase unavailable — not dispatching');
   else pendingLegs.push({ name: 'api', leg: FLEET_LEGS.hub });
-
-  // The Telegram cold archive is no longer a workflow of its own: it runs
-  // inside the hub leg (scripts/archive-session.js), so it starts with the
-  // hub above and needs no dispatch here. Nothing to do for it.
 
   // Spoke fleet: pure capacity recovery, only when the hub AND its metadata
   // backend are healthy. While Supabase restarts, the hub answers /api/nodes

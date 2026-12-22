@@ -68,7 +68,7 @@ async function request(method, resource, { query, body, prefer } = {}) {
   if (process.env.SUPABASE_TRANSPORT === 'curl' && !curlKnownBad) {
     // The relay is a Worker in front of a tunnel: a request can occasionally
     // hang until --max-time and leave curl with no response (seen on
-    // 2026-12-21, archive scan died on one 20s timeout out of ~200 queries).
+    // 2026-12-21, one 20s timeout out of ~200 queries killed a session job).
     // Retry the transport-level failure before giving up on the request.
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
@@ -128,6 +128,25 @@ function aliveFilter(now = Date.now()) {
 
 async function rawSelect(table, queryString) {
   return request('GET', table, { query: queryString });
+}
+
+// PostgREST caps every response at `max-rows` (1000 by default), silently
+// truncating a plain GET. Stats and name lists must see every row, so page
+// through the table with limit/offset until a short page arrives.
+async function rawSelectAll(table, queryString = '', { pageSize = 1000 } = {}) {
+  const size = Math.max(1, Math.min(1000, Number(pageSize) || 1000));
+  const stripped = String(queryString || '')
+    .split('&')
+    .filter(part => part && !/^(limit|offset)=/.test(part));
+  const rows = [];
+  for (let offset = 0; ; offset += size) {
+    const pageQuery = [...stripped, `limit=${size}`, `offset=${offset}`].join('&');
+    const batch = await rawSelect(table, pageQuery);
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    rows.push(...batch);
+    if (batch.length < size) break;
+  }
+  return rows;
 }
 
 /* ---------------- users ---------------- */
@@ -863,177 +882,11 @@ async function adminUpdate(table, key, value, patchData) {
   return Array.isArray(rows) && rows.length > 0;
 }
 
-/* ---------------------- Telegram cold archive ---------------------- */
-// Same contract as the SQLite adapter in src/db.js. The archive only ever moves
-// forward (upsert + patch), so no lock or transaction is needed: two concurrent
-// writers would write the same values.
-
-const ARCHIVE_BLOB_PATCHABLE = new Set(['state', 'attempts', 'last_error', 'parts', 'part_size', 'encrypted', 'ladder_state', 'verified_at']);
-
-async function archiveUpsertBlob({ blobId, size, mime = 'application/octet-stream', state = 'pending' }) {
-  await upsert('archive_blobs', {
-    blob_id: blobId, size: Number(size) || 0, mime, state, created_at: Date.now(),
-  });
-  return archiveGetBlob(blobId);
-}
-
-const archiveGetBlob = blobId => first('archive_blobs', { blob_id: `eq.${blobId}`, limit: 1 });
-
-async function archiveUpsertSource({ name, blobId, storage, sourceRef = null, reachable = 1 }) {
-  // PostgREST cannot express COALESCE in a merge, so a crawl that has no blob id
-  // simply omits the column: merge-duplicates leaves an existing link intact and a
-  // new row still defaults to null.
-  const row = {
-    name,
-    storage,
-    source_ref: sourceRef ? JSON.stringify(sourceRef) : null,
-    // Postgres column is boolean; callers pass 0/1 for SQLite parity.
-    reachable: Boolean(reachable),
-    scanned_at: Date.now(),
-  };
-  if (blobId) row.blob_id = blobId;
-  await upsert('archive_sources', row);
-  return archiveGetSource(name);
-}
-
-const archiveGetSource = name => first('archive_sources', { name: `eq.${name}`, limit: 1 });
-
-async function archiveSetSourceReachable(name, reachable) {
-  const rows = await patch('archive_sources', { name: `eq.${name}` }, { reachable: Boolean(reachable) });
-  return Array.isArray(rows) ? rows.length : 0;
-}
-
-const archiveSourcesFor = blobId => select('archive_sources', { blob_id: `eq.${blobId}`, order: 'name.asc' });
-
-async function archiveSetBlobState(blobId, state, patchData = {}) {
-  const row = {};
-  for (const [key, value] of Object.entries(patchData || {})) {
-    if (!ARCHIVE_BLOB_PATCHABLE.has(key)) continue;
-    row[key] = key === 'encrypted' ? Boolean(value) : value;
-  }
-  if (state) row.state = state;
-  if (!Object.keys(row).length) return archiveGetBlob(blobId);
-  await patch('archive_blobs', { blob_id: `eq.${blobId}` }, row);
-  return archiveGetBlob(blobId);
-}
-
-async function archiveRecordPart({ blobId, partNo, channelId, messageId, accessHash = null, size = 0, sha256 = null }) {
-  await upsert('archive_parts', {
-    blob_id: blobId,
-    part_no: Number(partNo),
-    channel_id: String(channelId),
-    message_id: Number(messageId),
-    access_hash: accessHash ? String(accessHash) : null,
-    size: Number(size) || 0,
-    sha256,
-    created_at: Date.now(),
-  });
-  return archivePartsFor(blobId);
-}
-
-async function archiveDeleteParts(blobId) {
-  const rows = await remove('archive_parts', { blob_id: `eq.${blobId}` });
-  return Array.isArray(rows) ? rows.length : 0;
-}
-
-async function archiveDeleteSource(name) {
-  const rows = await remove('archive_sources', { name: `eq.${name}` });
-  return Array.isArray(rows) ? rows.length : 0;
-}
-
-async function archiveDeleteBlob(blobId) {
-  await remove('archive_parts', { blob_id: `eq.${blobId}` });
-  await remove('archive_renditions', { blob_id: `eq.${blobId}` });
-  const rows = await remove('archive_blobs', { blob_id: `eq.${blobId}` });
-  return Array.isArray(rows) ? rows.length : 0;
-}
-
-const archivePartsFor = blobId => select('archive_parts', { blob_id: `eq.${blobId}`, order: 'part_no.asc' });
-
-function archivePendingBlobs(limit = 10) {
-  const bounded = Math.max(1, Math.min(200, Number(limit) || 10));
-  return select('archive_blobs', {
-    state: 'in.(pending,failed)', order: 'size.asc', limit: bounded,
-  });
-}
-
-function archiveVerifiedBlobs(limit = 10) {
-  const bounded = Math.max(1, Math.min(200, Number(limit) || 10));
-  return select('archive_blobs', {
-    state: 'eq.verified', order: 'verified_at.desc', limit: bounded, select: 'blob_id,size,verified_at',
-  });
-}
-
-async function archiveUpsertRendition({ blobId, height, codec = 'h264', container = 'mp4', size = 0, partBlob = null, hls = 0 }) {
-  await upsert('archive_renditions', {
-    blob_id: blobId,
-    height: Number(height),
-    codec: String(codec),
-    container: String(container),
-    size: Number(size) || 0,
-    part_blob: partBlob || null,
-    hls: Boolean(hls),
-  });
-  return archiveRenditionsFor(blobId);
-}
-
-const archiveRenditionsFor = blobId => select('archive_renditions', { blob_id: `eq.${blobId}`, order: 'height.desc' });
-
-// Sources whose bytes have not been hashed yet (orphan crawl, pre-sha256 rows).
-function archiveUnresolvedSources(limit = 10) {
-  const bounded = Math.max(1, Math.min(200, Number(limit) || 10));
-  // reachable=0 is a provider-confirmed miss (deleted message, removed object);
-  // retrying those every session starves the queue.
-  return select('archive_sources', {
-    blob_id: 'is.null', reachable: 'eq.true', order: 'scanned_at.asc', limit: bounded,
-  });
-}
-
-// Names of sources the provider already confirmed gone (reachable = 0). The
-// scanner uses this to stop re-asserting reachable = 1 on every cycle for
-// sources that 404 - otherwise a dead derivative row is re-queued forever.
-async function archiveUnreachableSourceNames() {
-  const rows = await rawSelect('archive_sources', 'select=name&reachable=eq.false');
-  return (rows || []).map(row => row.name);
-}
-
-async function archiveStats() {
-  // PostgREST cannot GROUP BY, so we count per state and sum client-side. The
-  // archive has few states and this runs rarely (status endpoint, reports).
-  const states = ['pending', 'staging', 'uploading', 'stored', 'verified', 'failed', 'quarantine'];
-  const byState = [];
-  for (const state of states) {
-    const rows = await rawSelect('archive_blobs', `select=size&state=eq.${encodeURIComponent(state)}`);
-    if (!rows.length) continue;
-    byState.push({ state, files: rows.length, bytes: rows.reduce((sum, row) => sum + (Number(row.size) || 0), 0) });
-  }
-  const parts = await rawSelect('archive_parts', 'select=size');
-  const sources = await rawSelect('archive_sources', 'select=reachable');
-  return {
-    byState,
-    parts: { parts: parts.length, bytes: parts.reduce((sum, row) => sum + (Number(row.size) || 0), 0) },
-    sources: { total: sources.length, reachable: sources.filter(row => row.reachable).length },
-  };
-}
-
-async function upsertArchiveCursor(scope, cursor) {
-  await upsert('archive_cursors', { scope, cursor: String(cursor), updated_at: Date.now() });
-  return archiveGetCursor(scope);
-}
-
-const archiveGetCursor = scope => first('archive_cursors', { scope: `eq.${scope}`, limit: 1 });
-
 module.exports = {
   getDb: () => null,
   closeDb: async () => {},
-  archiveUpsertBlob, archiveGetBlob, archiveUpsertSource, archiveGetSource, archiveSourcesFor,
-  archiveSetBlobState, archiveRecordPart, archivePartsFor, archiveDeleteParts, archiveDeleteSource, archiveDeleteBlob, archivePendingBlobs, archiveStats,
-  archiveUnresolvedSources, archiveUpsertRendition, archiveRenditionsFor, archiveVerifiedBlobs, archiveSetSourceReachable,
-  archiveUnreachableSourceNames,
-  // Generic read used by the archive preflight and stats: PostgREST only, so it
-  // has no SQLite counterpart and shipped without an export the first time.
-  rawSelect,
-  upsertArchiveCursor, archiveGetCursor,
+  // Generic PostgREST-only reads with no SQLite counterpart.
+  rawSelect, rawSelectAll,
   createUser, findUserByName, findUserByEmail, findUserByHash, findUserById, setUserRole, setPassword,
   createSession, getSession, destroySession,
   createApiToken, apiTokensByUser, findApiTokenByHash, touchApiToken, deleteApiToken, deleteApiTokensForUser,

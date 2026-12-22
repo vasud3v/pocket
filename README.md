@@ -10,9 +10,6 @@ repo, one dispatch, 7 matrix legs.
   fleet run per JOB and re-dispatches only dead legs.
 - `.github/workflows/catbox-db-admin.yml`, `purge-cdn.yml`, `deploy-pages.yml`
   — manual ops workflows (secrets prefixed `HUB_`).
-- The Telegram cold archive runs INSIDE the hub leg (`scripts/archive-session.js`,
-  started by the hub keepalive step). It needs no workflow, runner or chain of
-  its own: it loops while the hub session lives and logs as `[archive]`.
 - `/` — bot codebase (hub + spokes share one checkout).
 - `/supabase/` — self-hosted Supabase stack (ex Supabase-Actions repo root).
 

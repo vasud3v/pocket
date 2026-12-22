@@ -25,13 +25,6 @@ Deployed at: `https://mewpocket-watchman.mewpocketbackend.workers.dev`
    display title covers that node, so reviving one dead spoke is never blocked
    by the other spokes' healthy sessions. Uploads fall back to hub-local bots
    meanwhile, so this is capacity recovery, not outage repair.
-5. **Telegram cold archive idle** (no `catbox-archive.yml` run active/queued
-   while Supabase is up) → dispatch `catbox-archive.yml` with `chain=1`, so a
-   broken session chain (crashed runner, cancelled run, manual one-off) heals
-   itself and automatic backups resume within a few minutes. For the archive
-   workflow a queued run counts as active regardless of age: its concurrency
-   group serializes sessions, so a long queue wait is the chain waiting its
-   turn, and dispatching a duplicate would only queue behind it.
 
 ## Guarantees and limits
 

@@ -167,3 +167,4 @@ test('adminQuery wraps exact filters and rejects unknown tables', async () => {
   assert.equal(new URL(url).searchParams.get('and'), '(user_id.eq.1)');
   await assert.rejects(() => db.adminQuery('password_reset_tokens', {}), /Unsupported admin table/);
 });
+

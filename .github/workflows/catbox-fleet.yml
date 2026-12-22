@@ -950,25 +950,10 @@ jobs:
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
-        # Telegram cold archive: rides along in this job (scripts/archive-session.js)
-        # instead of its own workflow — no extra runner, no self-chain to break.
-        TG_API_ID: '${{ secrets.HUB_TG_API_ID }}'
-        TG_API_HASH: '${{ secrets.HUB_TG_API_HASH }}'
-        TG_BOT_TOKENS: '${{ secrets.HUB_TG_BOT_TOKENS }}'
-        TG_SESSION: '${{ secrets.HUB_TG_SESSION }}'
         CATBOX_CHANNEL_2: '${{ vars.HUB_CATBOX_CHANNEL_2 }}'
         CATBOX_CHANNEL_3: '${{ vars.HUB_CATBOX_CHANNEL_3 }}'
         CATBOX_CHANNEL_4: '${{ vars.HUB_CATBOX_CHANNEL_4 }}'
         CATBOX_CHANNEL_5: '${{ vars.HUB_CATBOX_CHANNEL_5 }}'
-        ARCHIVE_MAX_ITEMS: '${{ vars.HUB_ARCHIVE_MAX_ITEMS || ''40'' }}'
-        ARCHIVE_MAX_BYTES: '${{ vars.HUB_ARCHIVE_MAX_BYTES || ''400gb'' }}'
-        ARCHIVE_LADDER_ITEMS: '${{ vars.HUB_ARCHIVE_LADDER_ITEMS || ''2'' }}'
-        ARCHIVE_LADDER_BUDGET: '${{ vars.HUB_ARCHIVE_LADDER_BUDGET || ''30'' }}'
-        ARCHIVE_AUDIT_ITEMS: '${{ vars.HUB_ARCHIVE_AUDIT_ITEMS || ''2'' }}'
-        ARCHIVE_SERVE: '${{ vars.HUB_ARCHIVE_SERVE || ''1'' }}'
-        ARCHIVE_RECLAIM_HF: '${{ vars.HUB_ARCHIVE_RECLAIM_HF || ''apply'' }}'
-        ARCHIVE_RECLAIM_MAX: '${{ vars.HUB_ARCHIVE_RECLAIM_MAX || ''10'' }}'
-        ARCHIVE_RECLAIM_MIN_SIZE_MB: '${{ vars.HUB_ARCHIVE_RECLAIM_MIN_SIZE_MB || ''0'' }}'
         HF_MAX_OBJECT_SIZE: '${{ vars.HUB_HF_MAX_OBJECT_SIZE || ''2gb'' }}'
         HF_PART_SIZE: '${{ vars.HUB_HF_PART_SIZE || ''32mb'' }}'
         HF_ACCOUNT_QUOTA: '${{ vars.HUB_HF_ACCOUNT_QUOTA || ''250gb'' }}'
@@ -1144,10 +1129,6 @@ jobs:
           $end = (Get-Date).AddMinutes(330)
           $serverLines = 0
           $probeFailures = 0
-
-          # Telegram cold archive worker runs inside the Discord bot matrix job
-          # (spoke) using local disk D: so the hub stays dedicated to serving.
-          # Hub keeps TG_* + ARCHIVE_SERVE=1 to stream verified files on demand.
 
           while ((Get-Date) -lt $end) {
             if ($serverProc.HasExited) {
@@ -1435,9 +1416,8 @@ jobs:
 
         # Prefer the direct metadata origin when this runner can reach it (same
         # logic as the hub). The relay Worker shares the Cloudflare free-plan
-        # request pool with the public site, so spoke metadata writes and the
-        # archive worker's preflight get throttled there (429 / CF 1027)
-        # mid-session. The direct origin is only used when the zone does not
+        # request pool with the public site, so spoke metadata writes get
+        # throttled there (429 / CF 1027) mid-session. The direct origin is only used when the zone does not
         # challenge this runner's IP; otherwise keep the configured relay URL.
         $relayUrl = $env:SUPABASE_URL
         $directUrl = 'https://supabase.mew-pocket.de5.net'
@@ -1485,8 +1465,8 @@ jobs:
         "@ | Set-Content -Path .env -Encoding utf8
 
         "DISCORD_BOTS=$botsJson" | Out-File -FilePath $env:GITHUB_ENV -Append
-        # Export the chosen metadata URL so the keep-alive step (and the archive
-        # worker it spawns) inherits it instead of the raw relay secret.
+        # Export the chosen metadata URL so the keep-alive step inherits it
+        # instead of the raw relay secret.
         "SUPABASE_URL=$env:SUPABASE_URL" | Out-File -FilePath $env:GITHUB_ENV -Append
         "DISCORD_BOT_ID=$botId" | Out-File -FilePath $env:GITHUB_ENV -Append
         Write-Host 'Runtime configuration written for one Discord bot (token masked in logs).'
@@ -1541,39 +1521,12 @@ jobs:
         UPLOAD_MAX_PER_MIN: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''40'' }}'
         DISCORD_REQUEST_CONCURRENCY: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''8'' }}'
         DISCORD_MAX_CONCURRENCY: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''16'' }}'
-        # Telegram multi-bot archive worker reuses this Discord bot matrix job
-        # (no extra matrix leg) and stages all temp files on local disk D:.
-        # Hugging Face creds are required so archive-orphans, archive-backfill,
-        # and archive-reclaim-hf can stage and delete HF objects from spoke-1.
         HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
         HF_MAX_OBJECT_SIZE: '${{ vars.HUB_HF_MAX_OBJECT_SIZE || ''2gb'' }}'
         HF_PART_SIZE: '${{ vars.HUB_HF_PART_SIZE || ''32mb'' }}'
         HF_ACCOUNT_QUOTA: '${{ vars.HUB_HF_ACCOUNT_QUOTA || ''250gb'' }}'
         HF_BUCKET_VISIBILITY: '${{ vars.HUB_HF_BUCKET_VISIBILITY || ''public'' }}'
         HF_PRIVATE_DELIVERY: '${{ vars.HUB_HF_PRIVATE_DELIVERY || ''proxy'' }}'
-        HUB_PRIMARY_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
-        HUB_BOT2_TOKEN: '${{ secrets.HUB_DISCORD_BOT_2_TOKEN }}'
-        HUB_BOT3_TOKEN: '${{ secrets.HUB_DISCORD_BOT_3_TOKEN }}'
-        HUB_BOT4_TOKEN: '${{ secrets.HUB_DISCORD_BOT_4_TOKEN }}'
-        HUB_BOT5_TOKEN: '${{ secrets.HUB_DISCORD_BOT_5_TOKEN }}'
-        HUB_DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
-        CATBOX_CHANNEL_2: '${{ vars.HUB_CATBOX_CHANNEL_2 }}'
-        CATBOX_CHANNEL_3: '${{ vars.HUB_CATBOX_CHANNEL_3 }}'
-        CATBOX_CHANNEL_4: '${{ vars.HUB_CATBOX_CHANNEL_4 }}'
-        CATBOX_CHANNEL_5: '${{ vars.HUB_CATBOX_CHANNEL_5 }}'
-        TG_API_ID: '${{ secrets.HUB_TG_API_ID }}'
-        TG_API_HASH: '${{ secrets.HUB_TG_API_HASH }}'
-        TG_BOT_TOKENS: '${{ secrets.HUB_TG_BOT_TOKENS }}'
-        TG_SESSION: '${{ secrets.HUB_TG_SESSION }}'
-        ARCHIVE_MAX_ITEMS: '${{ vars.HUB_ARCHIVE_MAX_ITEMS || ''40'' }}'
-        ARCHIVE_MAX_BYTES: '${{ vars.HUB_ARCHIVE_MAX_BYTES || ''400gb'' }}'
-        ARCHIVE_LADDER_ITEMS: '${{ vars.HUB_ARCHIVE_LADDER_ITEMS || ''2'' }}'
-        ARCHIVE_LADDER_BUDGET: '${{ vars.HUB_ARCHIVE_LADDER_BUDGET || ''30'' }}'
-        ARCHIVE_AUDIT_ITEMS: '${{ vars.HUB_ARCHIVE_AUDIT_ITEMS || ''2'' }}'
-        ARCHIVE_SERVE: '${{ vars.HUB_ARCHIVE_SERVE || ''1'' }}'
-        ARCHIVE_RECLAIM_HF: '${{ vars.HUB_ARCHIVE_RECLAIM_HF || ''apply'' }}'
-        ARCHIVE_RECLAIM_MAX: '${{ vars.HUB_ARCHIVE_RECLAIM_MAX || ''10'' }}'
-        ARCHIVE_RECLAIM_MIN_SIZE_MB: '${{ vars.HUB_ARCHIVE_RECLAIM_MIN_SIZE_MB || ''0'' }}'
       run: |
         # The app reads process.env directly (no dotenv loader). Set the
         # non-secret values here; secrets arrive via this step's env block.
@@ -1783,56 +1736,8 @@ jobs:
           $serverPos = 0
           $serverErrPos = 0
           $tunnelPos = 0
-          $archivePos = 0
-          $archiveErrPos = 0
           $nextHeartbeat = Get-Date
           $spokeIdx = '${{ matrix.leg.idx }}'
-
-          # --- Telegram sharded multi-bot archive (runs across ALL spoke-1..4 matrix jobs, local disk D:) ---
-          # spoke-1 (shard 0/4, bot 0) = coordinator (scan/orphans/backfill/ladder/audit/reclaim/verify)
-          # spoke-2..4 (shards 1..3/4, bots 1..3) = dedicated backfill workers (zero overlap)
-          $archiveLog = "$env:RUNNER_TEMP\archive.log"
-          $archiveErr = "$env:RUNNER_TEMP\archive.err"
-          Set-Content -Path $archiveLog -Value ''
-          Set-Content -Path $archiveErr -Value ''
-          $archiveRestarts = 0
-          $archiveProc = $null
-          $tgStage = 'D:\catbox_staging\tg-archive'
-          $shardIdx = [int]$spokeIdx - 1
-          if ($env:ARCHIVE_ENABLED -ne '0' -and ($env:TG_BOT_TOKENS -or $env:TG_SESSION)) {
-            $tgTmp = 'D:\catbox_staging\tmp'
-            New-Item -ItemType Directory -Force -Path $tgStage, $tgTmp | Out-Null
-            $env:STAGING_DIR = $tgStage
-            $env:TMP = $tgTmp
-            $env:TEMP = $tgTmp
-            $env:TMPDIR = $tgTmp
-            $env:ARCHIVE_SHARD_INDEX = [string]$shardIdx
-            $env:ARCHIVE_SHARD_COUNT = '4'
-            $env:ARCHIVE_BOT_INDEX = [string]$shardIdx
-            $env:ARCHIVE_UNTIL = [string][DateTimeOffset]::new($end).ToUnixTimeSeconds()
-            # Give the Telegram archive worker ALL 5 Discord bot tokens so it can
-            # stage/download files stored under primary, bot2, bot3, bot4, or bot5
-            # without "Unknown Discord bot id" (spoke server.js is already running).
-            $hubCh = if ($env:HUB_DISCORD_CHANNEL_ID) { $env:HUB_DISCORD_CHANNEL_ID } else { $env:DISCORD_CHANNEL_ID }
-            $tgFleet = @(
-              @{ id = 'primary'; token = $env:HUB_PRIMARY_TOKEN; channelId = $hubCh },
-              @{ id = 'bot2'; token = $env:HUB_BOT2_TOKEN; channelId = if ($env:CATBOX_CHANNEL_2) { $env:CATBOX_CHANNEL_2 } else { $hubCh } },
-              @{ id = 'bot3'; token = $env:HUB_BOT3_TOKEN; channelId = if ($env:CATBOX_CHANNEL_3) { $env:CATBOX_CHANNEL_3 } else { $hubCh } },
-              @{ id = 'bot4'; token = $env:HUB_BOT4_TOKEN; channelId = if ($env:CATBOX_CHANNEL_4) { $env:CATBOX_CHANNEL_4 } else { $hubCh } },
-              @{ id = 'bot5'; token = $env:HUB_BOT5_TOKEN; channelId = if ($env:CATBOX_CHANNEL_5) { $env:CATBOX_CHANNEL_5 } else { $hubCh } }
-            ) | Where-Object { $_.token }
-            if ($tgFleet.Count -gt 0) {
-              $env:DISCORD_BOTS = ($tgFleet | ConvertTo-Json -Compress -Depth 5)
-            }
-            $roleLabel = if ($shardIdx -eq 0) { 'coordinator' } else { 'worker' }
-            $archiveProc = Start-Process -FilePath $nodeExe `
-              -ArgumentList 'scripts/archive-session.js' `
-              -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
-              -RedirectStandardOutput $archiveLog -RedirectStandardError $archiveErr
-            Write-Host "`e[36m[tg-backup]`e[0m Started inside spoke bot-$spokeIdx ($roleLabel, shard $shardIdx/4, bot #$($shardIdx + 1), PID $($archiveProc.Id), staging=$tgStage)"
-          } else {
-            Write-Host "`e[33m[tg-backup]`e[0m Not started (TG_BOT_TOKENS/TG_SESSION missing or ARCHIVE_ENABLED=0)"
-          }
 
           while ((Get-Date) -lt $end) {
             if ($serverProc.HasExited) {
@@ -1856,62 +1761,25 @@ jobs:
             $tunnelPos = $chunk.Offset
             if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host "`e[2m[tunnel]`e[0m $_" } }
 
-            # Stream Telegram backup stdout + stderr live via byte offset (fixes 500-line tail freeze).
-            if ($archiveProc) {
-              $chunk = Read-LogChunk $archiveLog $archivePos
-              $archivePos = $chunk.Offset
-              if ($chunk.Text) {
-                $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object {
-                  if ($_ -match '^::(group|endgroup|warning|error|notice)') { Write-Host $_ }
-                  else { Write-Host "`e[36m[tg-backup]`e[0m $_" }
-                }
-              }
-              $chunk = Read-LogChunk $archiveErr $archiveErrPos
-              $archiveErrPos = $chunk.Offset
-              if ($chunk.Text) { $chunk.Text -split "`r?`n" | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host "`e[31m[tg-backup:err]`e[0m $_" } }
-              if ($archiveProc.HasExited) {
-                $archiveRestarts++
-                if ($archiveRestarts -le 6 -and (Get-Date) -lt $end) {
-                  Write-Warning "Telegram backup exited (code $($archiveProc.ExitCode)); restarting in 60s ($archiveRestarts/6)"
-                  Start-Sleep -Seconds 60
-                  $archivePos = 0
-                  $archiveErrPos = 0
-                  Set-Content -Path $archiveLog -Value ''
-                  Set-Content -Path $archiveErr -Value ''
-                  $archiveProc = Start-Process -FilePath $nodeExe `
-                    -ArgumentList 'scripts/archive-session.js' `
-                    -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru `
-                    -RedirectStandardOutput $archiveLog -RedirectStandardError $archiveErr
-                } else {
-                  Write-Warning "Telegram backup stopped (exit $($archiveProc.ExitCode)); not restarting it."
-                  $archiveProc = $null
-                }
-              }
-            }
-
             if ((Get-Date) -ge $nextHeartbeat) {
               $code = 0
               try {
                 $probe = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
                 $code = [int]$probe.StatusCode
               } catch { }
-              $tgState = if ($archiveProc) { " | tg-backup=s$shardIdx/4 PID $($archiveProc.Id)" } else { ' | tg-backup=stopped' }
               $dFree = ''
               try {
                 $drv = Get-PSDrive -Name D -ErrorAction Stop
                 $freeGb = [math]::Round($drv.Free / 1GB, 1)
                 $dFree = " | D:=${freeGb}GB free"
               } catch { }
-              Write-Host "`e[2m[$(Get-Date -Format 'HH:mm:ss')]`e[0m `e[32m●`e[0m discord=bot-$spokeIdx HTTP $code (PID $($serverProc.Id))$tgState$dFree"
+              Write-Host "`e[2m[$(Get-Date -Format 'HH:mm:ss')]`e[0m `e[32m●`e[0m discord=bot-$spokeIdx HTTP $code (PID $($serverProc.Id))$dFree"
               $nextHeartbeat = (Get-Date).AddSeconds(30)
             }
             Start-Sleep -Seconds 5
           }
           'SESSION_COMPLETE=true' | Out-File -FilePath $env:GITHUB_ENV -Append
         } finally {
-          if ($archiveProc -and -not $archiveProc.HasExited) {
-            & taskkill /PID $archiveProc.Id /T /F 2>$null | Out-Null
-          }
           Stop-Process -Id $tunnelProc.Id -Force -ErrorAction SilentlyContinue
           Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
         }
