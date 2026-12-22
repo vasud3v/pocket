@@ -14,7 +14,7 @@
  *      already starting), so the hub's 5-retry chain budget is never burned
  *      on futile starts against a dead metadata backend.
  *   4. When the hub is up but the spoke matrix is not heartbeating, it revives
- *      each dead spoke node (one matrix job per node in catbox-spokes.yml;
+ *      each dead spoke node (one matrix job per node in catbox-fleet.yml;
  *      uploads fall back to hub-local bots meanwhile, so this is capacity
  *      recovery, not an outage fix).
  *
@@ -53,10 +53,10 @@ const DEFAULTS = {
   API_URL: 'https://api.mew-pocket.de5.net/api/config',
   SUPABASE_HEALTH_URL: 'https://supabase.mew-pocket.de5.net/auth/v1/health',
   // Consolidated fleet: every service is a leg of catbox-fleet.yml, selected
-  // via the `roles` dispatch input ("supabase", "hub", "spoke-1".."spoke-5").
-  REPO_HUB: 'apunlegendhai015/catbox-fleet',
+  // via the `legs` dispatch input (a JSON array of {grp, role, idx, os}).
+  REPO_HUB: 'vasud3v/pocket',
   WORKFLOW_HUB: 'catbox-fleet.yml',
-  REPO_SUPABASE: 'apunlegendhai015/catbox-fleet',
+  REPO_SUPABASE: 'vasud3v/pocket',
   WORKFLOW_SUPABASE: 'catbox-fleet.yml',
   REF: 'main',
   MIN_DISPATCH_INTERVAL_MS: '600000', // 10 min between dispatch attempts per service
@@ -66,7 +66,7 @@ const DEFAULTS = {
   SPOKE_NODES: 'bot-1,bot-2,bot-3,bot-4',
   // registry node id -> fleet matrix leg
   SPOKE_NODE_LEG_MAP: 'bot-1:spoke-1,bot-2:spoke-2,bot-3:spoke-3,bot-4:spoke-4',
-  REPO_SPOKES: 'apunlegendhai015/catbox-fleet',
+  REPO_SPOKES: 'vasud3v/pocket',
   WORKFLOW_SPOKES: 'catbox-fleet.yml',
 };
 
@@ -150,10 +150,10 @@ async function ghFetch(env, path, init = {}) {
   return { status: response.status, body, headers: response.headers };
 }
 
-// A matrix run's display title is `Catbox spokes (bot-1,bot-2)` or
-// `Catbox spokes (all)` (see run-name in catbox-spokes.yml). A run counts as
-// active for a node when its title covers that node; this keeps recovery of
-// one dead spoke from being blocked by the other spokes' healthy sessions.
+// Legacy title matcher for the pre-fleet workflows (a run's display title was
+// `Catbox spokes (bot-1,bot-2)` or `(all)`). Fleet legs are matched per JOB by
+// activeLeg (`session (<leg>)`) instead; this stays only for callers that
+// still pass a matchTitle.
 function runCoversNode(title, nodeId) {
   const t = String(title || '');
   if (/\(all\)/i.test(t)) return true;
@@ -479,11 +479,11 @@ async function tick(env) {
     if (healthy < 0) {
       report.actions.push('spokes: node registry unavailable — not dispatching');
     } else if (healthy < Number(cfgOut.SPOKE_MIN_HEALTHY)) {
-      // Revive only the nodes that are actually down, each as its own matrix
-      // run with `bots=<node>`; healthy members are left alone. Per-node job
-      // concurrency in catbox-spokes.yml serializes any residual duplicate,
-      // and activeRuns matches the run title so a queued/starting session for
-      // this node is not dispatched twice.
+      // Revive only the nodes that are actually down; healthy members are
+      // left alone. The queued legs are dispatched together as one
+      // catbox-fleet.yml run (per-leg concurrency serializes any residual
+      // duplicate), and activeLeg matches the leg's job so a queued/starting
+      // session for this node is not dispatched twice.
       for (const nodeId of cfgOut.spokeNodes) {
         if (nodeUp(findNode(nodeId))) {
           report.actions.push(`spoke:${nodeId}: healthy — nothing to do`);
