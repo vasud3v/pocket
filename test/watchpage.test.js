@@ -4,14 +4,15 @@
 // non-HTML clients, media-range fetches, and ?stream=1 keep raw delivery.
 
 const test = require('node:test');
+const { freePort } = require('./freePort');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = 3197;
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 0; // assigned a free ephemeral port in before() (see test/freePort.js)
+let BASE = '';
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-watch-'));
 const PROJECT = path.join(__dirname, '..');
 
@@ -34,6 +35,8 @@ async function waitForServer() {
 const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 test.before(async () => {
+  PORT = await freePort();
+  BASE = `http://127.0.0.1:${PORT}`;
   server = spawn(process.execPath, ['server.js'], {
     cwd: PROJECT,
     env: {

@@ -8,6 +8,7 @@
 // the response headers the browser and the edge cache depend on.
 
 const test = require('node:test');
+const { freePort } = require('./freePort');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -17,8 +18,8 @@ const { spawn } = require('node:child_process');
 const mediaCache = require('../src/mediaCache');
 const cache = require('../src/cache');
 
-const PORT = 3196;
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 0; // assigned a free ephemeral port in before() (see test/freePort.js)
+let BASE = '';
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-mediacache-'));
 const PROJECT = path.join(__dirname, '..');
 
@@ -138,6 +139,8 @@ async function waitForServer() {
 }
 
 test.before(async () => {
+  PORT = await freePort();
+  BASE = `http://127.0.0.1:${PORT}`;
   server = spawn(process.execPath, ['server.js'], {
     cwd: PROJECT,
     env: {

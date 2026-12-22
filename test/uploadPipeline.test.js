@@ -5,6 +5,7 @@
 // That makes "which bytes do we actually have" the contract that matters:
 // holes must never be treated as progress, and a hole must block completion.
 const test = require('node:test');
+const { freePort } = require('./freePort');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
@@ -15,8 +16,8 @@ const path = require('node:path');
 require('../bootstrap'); // this checkout lives inside a folder named node_modules
 const { addRange, contiguousBytes } = require('../src/uploadSessions');
 
-const PORT = 3199;
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 0; // assigned a free ephemeral port in before() (see test/freePort.js)
+let BASE = '';
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-pipeline-'));
 const PROJECT = path.join(__dirname, '..');
 
@@ -24,6 +25,8 @@ let server;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test.before(async () => {
+  PORT = await freePort();
+  BASE = `http://127.0.0.1:${PORT}`;
   server = spawn(process.execPath, ['server.js'], {
     cwd: PROJECT,
     env: {

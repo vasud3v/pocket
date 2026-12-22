@@ -9,6 +9,7 @@
 // download redirect is signed, scoped to the object, and actually serves bytes.
 
 const test = require('node:test');
+const { freePort } = require('./freePort');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
@@ -16,10 +17,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = 3186;
-const BUCKET_PORT = 3187;
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUCKET = `http://127.0.0.1:${BUCKET_PORT}`;
+let PORT = 0; // assigned a free ephemeral port in before() (see test/freePort.js)
+let BUCKET_PORT = 0; // free port, assigned in before()
+let BASE = '';
+let BUCKET = '';
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-hf-private-'));
 const PROJECT = path.join(__dirname, '..');
 const SIZE = 26 * 1024 * 1024;
@@ -126,6 +127,10 @@ async function waitForServer() {
 }
 
 test.before(async () => {
+  PORT = await freePort();
+  BASE = `http://127.0.0.1:${PORT}`;
+  BUCKET_PORT = await freePort();
+  BUCKET = `http://127.0.0.1:${BUCKET_PORT}`;
   bucket = await startBucket();
   const accounts = [{
     id: 'private-account',

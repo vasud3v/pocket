@@ -5,6 +5,7 @@
 // disturbing the long-running api.test.js suite.
 
 const test = require('node:test');
+const { freePort } = require('./freePort');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -12,8 +13,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = 3181;
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 0; // assigned a free ephemeral port in before() (see test/freePort.js)
+let BASE = '';
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-improvements-'));
 const PROJECT = path.join(__dirname, '..');
 let server;
@@ -32,6 +33,8 @@ async function waitForServer() {
 }
 
 test.before(async () => {
+  PORT = await freePort();
+  BASE = `http://127.0.0.1:${PORT}`;
   server = spawn(process.execPath, ['server.js'], {
     cwd: PROJECT,
     env: {

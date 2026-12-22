@@ -5,14 +5,15 @@
 // developer's real uploads or database.
 
 const test = require('node:test');
+const { freePort } = require('./freePort');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = 3179;
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 0; // assigned a free ephemeral port in before() (see test/freePort.js)
+let BASE = '';
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-test-'));
 const PROJECT = path.join(__dirname, '..');
 const { config } = require('../src/config');
@@ -33,6 +34,8 @@ async function waitForServer() {
 }
 
 test.before(async () => {
+  PORT = await freePort();
+  BASE = `http://127.0.0.1:${PORT}`;
   server = spawn(process.execPath, ['server.js'], {
     cwd: PROJECT,
     env: { ...process.env, PORT: String(PORT), DATA_DIR, DISCORD_TRANSPORT: 'mock', NODE_UPLOAD_SECRET: 'test-secret', ADMIN_TOKEN: 'test-admin-token', URLUPLOAD_ALLOW_PRIVATE: '1', UPLOAD_MAX_PER_MIN: '500' },

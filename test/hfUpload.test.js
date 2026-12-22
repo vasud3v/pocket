@@ -7,6 +7,7 @@
 // no Hugging Face account and no network access.
 
 const test = require('node:test');
+const { freePort } = require('./freePort');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
@@ -14,10 +15,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = 3182;
-const BUCKET_PORT = 3183;
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUCKET = `http://127.0.0.1:${BUCKET_PORT}`;
+let PORT = 0; // assigned a free ephemeral port in before() (see test/freePort.js)
+let BUCKET_PORT = 0; // free port, assigned in before()
+let BASE = '';
+let BUCKET = '';
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-hf-'));
 const PROJECT = path.join(__dirname, '..');
 const TWENTY_SIX_MB = 26 * 1024 * 1024;
@@ -112,6 +113,10 @@ function initBody(size, extra = {}) {
 }
 
 test.before(async () => {
+  PORT = await freePort();
+  BASE = `http://127.0.0.1:${PORT}`;
+  BUCKET_PORT = await freePort();
+  BUCKET = `http://127.0.0.1:${BUCKET_PORT}`;
   bucket = await startBucket();
   const accounts = [{
     id: 'test-account',
@@ -300,7 +305,8 @@ test('starts a multipart upload with signed part URLs', async () => {
   assert.equal(session.size, TWENTY_SIX_MB);
   assert.equal(session.partCount, Math.ceil(TWENTY_SIX_MB / session.partSize));
   assert.equal(session.parts.length, session.partCount);
-  assert.match(session.parts[0].url, /^http:\/\/127\.0\.0\.1:3183\/mewpocket\/f\/[a-f0-9]{2}\/[a-f0-9]{2}\//);
+  // The bucket port is ephemeral now, so the origin is built from it.
+  assert.match(session.parts[0].url, new RegExp(`^http://127\\.0\\.0\\.1:${BUCKET_PORT}/mewpocket/f/[a-f0-9]{2}/[a-f0-9]{2}/`));
   assert.match(session.parts[0].url, /X-Amz-Signature=[a-f0-9]{64}/);
 });
 

@@ -8,6 +8,7 @@
 // signature for real, so this test fails if the signing is wrong.
 
 const test = require('node:test');
+const { freePort } = require('./freePort');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const http = require('node:http');
@@ -16,10 +17,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = 3188;
-const BUCKET_PORT = 3189;
-const BASE = `http://127.0.0.1:${PORT}`;
-const BUCKET = `http://127.0.0.1:${BUCKET_PORT}`;
+let PORT = 0; // assigned a free ephemeral port in before() (see test/freePort.js)
+let BUCKET_PORT = 0; // free port, assigned in before()
+let BASE = '';
+let BUCKET = '';
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-hf-proxy-'));
 const PROJECT = path.join(__dirname, '..');
 const SIZE = 9 * 1024 * 1024;
@@ -180,6 +181,10 @@ async function waitForServer() {
 }
 
 test.before(async () => {
+  PORT = await freePort();
+  BASE = `http://127.0.0.1:${PORT}`;
+  BUCKET_PORT = await freePort();
+  BUCKET = `http://127.0.0.1:${BUCKET_PORT}`;
   bucket = await startBucket();
   const accounts = [{
     id: 'private-proxy',
