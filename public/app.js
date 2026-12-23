@@ -1659,8 +1659,8 @@
     const modalVideo = file?.hlsUrl
       ? `<video class="plyr-player" controls playsinline preload="auto" data-hls="${esc(file.hlsUrl)}" data-mwp-file="${esc(file.name || '')}">${modalSources}</video>`
       : (Array.isArray(file?.renditions) && file.renditions.length > 1
-        ? `<video class="plyr-player" controls playsinline preload="auto">${modalSources}</video>`
-        : `<video class="plyr-player" controls playsinline preload="auto" src="${esc(url)}"></video>`);
+        ? `<video class="plyr-player" controls playsinline preload="auto" data-mwp-file="${esc(file.name || '')}">${modalSources}</video>`
+        : `<video class="plyr-player" controls playsinline preload="auto" data-mwp-file="${esc(file?.name || '')}" src="${esc(url)}"></video>`);
     wrap.innerHTML = `<div class="media-modal-backdrop" data-close></div><figure class="media-modal-box" role="dialog" aria-modal="true" aria-label="${esc(title || 'Video player')}">${modalVideo}<figcaption><span>${esc(title || '')}</span><button type="button" class="icon-button" data-close aria-label="Close player">${icon('x', true)}</button></figcaption></figure>`;
     document.body.appendChild(wrap);
     document.body.style.overflow = 'hidden';
@@ -3101,8 +3101,8 @@
           const videoEl = file.hlsUrl
             ? `<video class="album-item-video plyr-player" controls playsinline preload="metadata" data-hls="${esc(file.hlsUrl)}" data-mwp-file="${esc(file.name || '')}">${Array.isArray(file.renditions) && file.renditions.length > 1 ? preferredRenditions(file.renditions).map(r => `<source src="${esc(r.url)}" type="video/mp4" size="${r.height}">`).join('') : `<source src="${esc(file.streamUrl || file.url)}" type="video/mp4">`}</video>`
             : (Array.isArray(file.renditions) && file.renditions.length > 1
-              ? `<video class="album-item-video plyr-player" controls playsinline preload="metadata">${preferredRenditions(file.renditions).map(r => `<source src="${esc(r.url)}" type="video/mp4" size="${r.height}">`).join('')}</video>`
-              : `<video class="album-item-video plyr-player" src="${esc(file.streamUrl || file.url)}" controls playsinline preload="metadata"></video>`);
+              ? `<video class="album-item-video plyr-player" controls playsinline preload="metadata" data-mwp-file="${esc(file.name || '')}">${preferredRenditions(file.renditions).map(r => `<source src="${esc(r.url)}" type="video/mp4" size="${r.height}">`).join('')}</video>`
+              : `<video class="album-item-video plyr-player" data-mwp-file="${esc(file.name || '')}" src="${esc(file.streamUrl || file.url)}" controls playsinline preload="metadata"></video>`);
           stageMarkup = `<div class="album-item-stage is-video">${selectControl}<span class="album-item-badge" data-duration-badge>${esc(knownDur ? formatDuration(knownDur) : ext)}</span>${videoEl}</div>`;
         } else if (kind === 'image') {
           stageMarkup = `<div class="album-item-stage is-image">${selectControl}${badgeMarkup}<button class="album-item-preview" type="button" data-preview-file="${esc(file.name)}" aria-label="Preview ${esc(file.originalName)}"><img class="album-item-img" src="${esc(file.url)}" alt="${esc(file.originalName)}" loading="lazy"><span class="album-item-expand" aria-hidden="true">${icon('expand', true)}</span></button></div>`;

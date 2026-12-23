@@ -1356,6 +1356,8 @@
 
     // ---- Server storyboards ----
     function storyNameFor(source) {
+      const explicit = video && video.getAttribute ? (video.getAttribute('data-mwp-file') || '').trim() : '';
+      if (explicit) return explicit;
       if (!source) return '';
       try {
         const url = new URL(source, location.href);
