@@ -2436,8 +2436,10 @@
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
       const total = Number(f.size) || 0;
+      const trayId = `alb-${Date.now()}-${i}`;
       const started = performance.now();
       let lastReport = 0;
+      updateTrayItem(trayId, { name: f.name, pct: 0, label: '0%' });
       const reportProgress = (sentOrPct, maybeTotal) => {
         const now = performance.now();
         if (now - lastReport < 120 && sentOrPct < (maybeTotal || total || 100)) return;
@@ -2450,6 +2452,7 @@
         const remSec = bps > 0 && total > sent ? Math.ceil((total - sent) / bps) : 0;
         const eta = remSec > 0 ? (remSec >= 60 ? `${Math.floor(remSec / 60)}m ${remSec % 60}s` : `${remSec}s`) : '';
         const tail = [speed, eta ? `ETA ${eta}` : ''].filter(Boolean).join(' · ');
+        updateTrayItem(trayId, { name: f.name, pct, label: `${pct}%${speed ? ` · ${speed}` : ''}` });
         if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: ${pct}%${tail ? ` (${tail})` : ''}`);
       };
       if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: 0% (${f.name})`);
@@ -2466,6 +2469,7 @@
         }
         throw err;
       } finally {
+        updateTrayItem(trayId, null);
         activeUploadCount = Math.max(0, activeUploadCount - 1);
       }
       const raw = String((result && (result.url || result.name)) || result || '').trim();
@@ -3785,19 +3789,89 @@
   }
 
   const pageTitles = { home: 'Simple file sharing', litterbox: 'Temporary uploads', faq: 'Frequently asked questions', tools: 'Upload and sharing tools', legal: 'Terms and privacy', contact: 'Contact', login: 'Sign in', register: 'Create an account', forgot: 'Can’t sign in?', library: 'My files', albums: 'Albums', settings: 'Settings', album: 'Shared album', notfound: 'Page not found' };
-  document.title = `${pageTitles[page] || 'File sharing'} · MewPocket`;
+  // Persistent floating upload tray (lives outside #app so SPA route changes keep it intact).
+  let uploadTrayEl = null;
+  const activeTrayItems = new Map();
+  function renderUploadTray() {
+    if (!document.body) return;
+    if (!activeTrayItems.size) {
+      if (uploadTrayEl) { uploadTrayEl.remove(); uploadTrayEl = null; }
+      return;
+    }
+    if (!uploadTrayEl) {
+      uploadTrayEl = document.createElement('div');
+      uploadTrayEl.id = 'mwp-upload-tray';
+      uploadTrayEl.setAttribute('role', 'status');
+      uploadTrayEl.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9998;width:min(340px,calc(100vw - 32px));background:#141418;color:#f8fafc;border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:12px;box-shadow:0 16px 40px rgba(0,0,0,.55);font:500 12.5px/1.4 system-ui,-apple-system,sans-serif;';
+      document.body.appendChild(uploadTrayEl);
+    }
+    const rows = Array.from(activeTrayItems.values()).map(it => {
+      const pct = Math.max(0, Math.min(100, Number(it.pct) || 0));
+      return `<div style="margin-top:8px"><div style="display:flex;justify-content:space-between;gap:8px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.name)}</span><span style="flex:none;color:#cbd5e1">${esc(it.label || `${pct}%`)}</span></div><div style="height:4px;border-radius:999px;background:rgba(255,255,255,.14);margin-top:5px;overflow:hidden"><div style="height:100%;width:${pct}%;background:#ffffff;transition:width .15s ease"></div></div></div>`;
+    }).join('');
+    uploadTrayEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;font-weight:700"><span>Uploading ${activeTrayItems.size} file${activeTrayItems.size === 1 ? '' : 's'}…</span><span style="color:#94a3b8;font-weight:500;font-size:11px">safe to browse</span></div>${rows}`;
+  }
+  function updateTrayItem(id, data) {
+    if (data === null) activeTrayItems.delete(id);
+    else activeTrayItems.set(id, data);
+    renderUploadTray();
+  }
+  function resolvePageName(pathname) {
+    const clean = String(pathname || '/').replace(/\/+$/, '') || '/';
+    if (clean === '/') return { page: 'home', isLitterbox: false };
+    if (clean === '/litterbox.php') return { page: 'litterbox', isLitterbox: true };
+    if (clean === '/faq.php') return { page: 'faq', isLitterbox: false };
+    if (clean === '/tools.php') return { page: 'tools', isLitterbox: false };
+    if (clean === '/legal.php') return { page: 'legal', isLitterbox: false };
+    if (clean === '/contact.php') return { page: 'contact', isLitterbox: false };
+    if (clean === '/user/login.php') return { page: 'login', isLitterbox: false };
+    if (clean === '/user/register.php') return { page: 'register', isLitterbox: false };
+    if (clean === '/user/forgot.php' || clean === '/user/reset_password.php') return { page: 'forgot', isLitterbox: false };
+    if (clean === '/user/index.php') return { page: 'library', isLitterbox: false };
+    if (clean === '/user/albums.php') return { page: 'albums', isLitterbox: false };
+    if (clean === '/user/settings.php') return { page: 'settings', isLitterbox: false };
+    if (/^\/a\/[^/]+$/.test(clean)) return { page: 'album', isLitterbox: false };
+    return { page: 'notfound', isLitterbox: false };
+  }
   const descriptions = { home: 'Upload and share files. Small files need no account; larger uploads need one.', litterbox: 'Upload a file and choose when its temporary sharing link expires.', faq: 'Answers about uploads, file links, account libraries, albums, and privacy.', tools: 'Upload files, create temporary links, and organize files into albums.', legal: 'Read how file links, storage, account data, and temporary file expiry work.', contact: 'Contact the site operator or report a file or broken link.' };
   const description = document.querySelector('meta[name="description"]');
-  if (description && descriptions[page]) description.content = descriptions[page];
+  function renderCurrentRoute(targetPage = page, targetLitterbox = isLitterbox) {
+    document.title = `${pageTitles[targetPage] || 'File sharing'} · MewPocket`;
+    if (description && descriptions[targetPage]) description.content = descriptions[targetPage];
+    if (targetPage === 'home' || targetPage === 'litterbox') { app.innerHTML = homeMarkup(targetLitterbox); initHomeLayout(); initUpload(); }
+    else if (targetPage in pages) { app.innerHTML = renderStaticPage(pages[targetPage]); mountArtworks('page'); if (targetPage === 'contact') initContact(); if (targetPage === 'tools') initToolsPage(); }
+    else if (targetPage === 'login' || targetPage === 'register' || targetPage === 'forgot') { app.innerHTML = authMarkup(targetPage); mountArtworks('page'); initAuth(); }
+    else if (targetPage === 'library') { app.innerHTML = renderLibrary(); mountArtworks('page'); initLibrary(); }
+    else if (targetPage === 'albums') { app.innerHTML = renderAlbums(); mountArtworks('page'); initAlbums(); }
+    else if (targetPage === 'settings') { app.innerHTML = renderSettings(); mountArtworks('page'); initSettings(); }
+    else if (targetPage === 'album') { initAlbum().then(() => mountArtworks('page')).catch(() => mountArtworks('page')); }
+    else { app.innerHTML = `${header()}<main id="main" class="wrap page-404"><span class="eyebrow">404 ? NOT FOUND</span><h1>Nothing here just yet.</h1><p class="muted">The page may have moved. Your files are safe.</p><a class="button button-primary" href="/">Back to the upload page ${icon('arrow', true)}</a></main>${footer()}`; mountArtworks('page'); }
+    syncRenderedTheme();
+  }
+  renderCurrentRoute(page, isLitterbox);
 
-  if (page === 'home' || page === 'litterbox') { app.innerHTML = homeMarkup(isLitterbox); initHomeLayout(); initUpload(); }
-  else if (page in pages) { app.innerHTML = renderStaticPage(pages[page]); mountArtworks('page'); if (page === 'contact') initContact(); if (page === 'tools') initToolsPage(); }
-  else if (page === 'login' || page === 'register' || page === 'forgot') { app.innerHTML = authMarkup(page); mountArtworks('page'); initAuth(); }
-  else if (page === 'library') { app.innerHTML = renderLibrary(); mountArtworks('page'); initLibrary(); }
-  else if (page === 'albums') { app.innerHTML = renderAlbums(); mountArtworks('page'); initAlbums(); }
-  else if (page === 'settings') { app.innerHTML = renderSettings(); mountArtworks('page'); initSettings(); }
-  else if (page === 'album') { initAlbum().then(() => mountArtworks('page')).catch(() => mountArtworks('page')); }
-  else { app.innerHTML = `${header()}<main id="main" class="wrap page-404"><span class="eyebrow">404 ? NOT FOUND</span><h1>Nothing here just yet.</h1><p class="muted">The page may have moved. Your files are safe.</p><a class="button button-primary" href="/">Back to the upload page ${icon('arrow', true)}</a></main>${footer()}`; mountArtworks('page'); }
+  // Keep active uploads alive when navigating between MewPocket pages.
+  document.addEventListener('click', event => {
+    if (activeUploadCount <= 0) return;
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest('a[href]');
+    if (!link || link.target === '_blank' || link.hasAttribute('download')) return;
+    let url;
+    try { url = new URL(link.href, location.origin); } catch { return; }
+    if (url.origin !== location.origin) return;
+    if (/^\/(files|i|api|internal|ops|admin)\b/.test(url.pathname)) return;
+    const next = resolvePageName(url.pathname);
+    if (next.page === 'notfound') return;
+    event.preventDefault();
+    history.pushState(null, '', url.pathname + url.search + url.hash);
+    window.scrollTo(0, 0);
+    renderCurrentRoute(next.page, next.isLitterbox);
+  });
+  window.addEventListener('popstate', () => {
+    if (activeUploadCount <= 0) return;
+    const next = resolvePageName(location.pathname);
+    renderCurrentRoute(next.page, next.isLitterbox);
+  });
 
   // A view change is a new page: stale scroll position from the previous
   // view made pages land mid-scroll (scroll restoration carried the old
