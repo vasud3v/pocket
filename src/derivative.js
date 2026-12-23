@@ -1111,14 +1111,18 @@ async function deriveOnce(job) {
       key: primary.key || previewKey, mime: plan.previewMime, size: primarySize, url: primary.url,
     }];
     // Reclaim the original after a lossless remux OR after a completed encode
-    // whose preview is stored and verified (primarySize > 0). Metadata is
-    // updated before the original is removed so links never 404.
+    // whose preview is stored at a DISTINCT object key (never drop an adopted
+    // object_key that IS the top rendition!). Metadata is updated before the
+    // original is removed so links never 404.
     // Set KEEP_ORIGINAL_AFTER_ENCODE=1 to opt out and keep raw originals.
     const audioCopied = !probe || !probe.audioCodecs || probe.audioCodecs.length === 0
       || probe.audioCodecs.every(c => c === 'aac' || c === 'mp3');
     const keepOriginalAfterEncode = process.env.KEEP_ORIGINAL_AFTER_ENCODE === '1';
-    const dropOriginal = (mode === 'remux' && audioCopied)
-      || (mode === 'encode' && !keepOriginalAfterEncode && primarySize > 0);
+    const distinctPreviewKey = Boolean(primary.key || previewKey) && (primary.key || previewKey) !== key;
+    const dropOriginal = distinctPreviewKey && (
+      (mode === 'remux' && audioCopied)
+      || (mode === 'encode' && !keepOriginalAfterEncode && primarySize > 0)
+    );
     let totalSize = primarySize;
     const locals = new Map();
     locals.set(renditions[0].key, output);

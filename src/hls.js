@@ -259,6 +259,10 @@ async function packageVariant({ inputPath, mediaKey, name, height, width, durati
 // derivative pipeline right after encoding). `locals` maps rendition key ->
 // local file path. Failures are logged and never fail the conversion.
 async function attachToRenditions({ name, renditions, locals, probe, putObject }) {
+  // Duplicate .hls.mp4 packaging doubles HF storage (47+ GiB wasted across
+  // existing videos). Opt in explicitly with HLS_STORE_DUPLICATE=1 until
+  // single-file fMP4 replaces progressive MP4 everywhere.
+  if (process.env.HLS_STORE_DUPLICATE !== '1') return 0;
   if (!name || !Array.isArray(renditions) || !locals || typeof putObject !== 'function') return 0;
   const duration = Number(probe && probe.duration) || 0;
   if (!(duration > 0) || duration > MAX_HLS_SECONDS) return 0;
