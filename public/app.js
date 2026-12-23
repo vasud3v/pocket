@@ -2409,11 +2409,28 @@
     const list = Array.from(fileList || []);
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
-      if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: ${f.name}…`);
+      const total = Number(f.size) || 0;
+      const started = performance.now();
+      let lastReport = 0;
+      const reportProgress = (sentOrPct, maybeTotal) => {
+        const now = performance.now();
+        if (now - lastReport < 120 && sentOrPct < (maybeTotal || total || 100)) return;
+        lastReport = now;
+        const sent = maybeTotal ? Number(sentOrPct) : (total > 0 && Number(sentOrPct) <= 100 ? (Number(sentOrPct) / 100) * total : Number(sentOrPct));
+        const pct = total > 0 ? Math.min(100, Math.round((sent / total) * 100)) : Math.min(100, Math.round(Number(sentOrPct) || 0));
+        const elapsedSec = Math.max(0.25, (now - started) / 1000);
+        const bps = sent / elapsedSec;
+        const speed = bps > 0 ? `${(bps / 1048576).toFixed(1)} MB/s` : '';
+        const remSec = bps > 0 && total > sent ? Math.ceil((total - sent) / bps) : 0;
+        const eta = remSec > 0 ? (remSec >= 60 ? `${Math.floor(remSec / 60)}m ${remSec % 60}s` : `${remSec}s`) : '';
+        const tail = [speed, eta ? `ETA ${eta}` : ''].filter(Boolean).join(' · ');
+        if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: ${pct}%${tail ? ` (${tail})` : ''}`);
+      };
+      if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: 0% (${f.name})`);
       const useLarge = LARGE_UPLOADS && f.size > MAX_FILE_BYTES;
       const result = useLarge
-        ? await largeUpload(f, { userhash })
-        : await chunkedUpload(f, { userhash });
+        ? await largeUpload(f, { userhash, onProgress: reportProgress })
+        : await chunkedUpload(f, { userhash, onProgress: reportProgress });
       const raw = String((result && (result.url || result.name)) || result || '').trim();
       const name = raw.split('/').pop().split('?')[0];
       if (name) uploadedNames.push(name);
