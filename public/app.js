@@ -1424,9 +1424,68 @@
   // controls stay in the markup, so a blocked/failed script still plays.
   // Attach hls.js to a video that carries data-hls (adaptive stream). The
   // progressive <source> elements stay in the markup as the fallback.
-  function attachHlsPlayer(video) {
+  // Attach a compact quality selector inside Plyr's control bar so viewers can
+  // switch between Auto / 1080p / 720p / 480p for both HLS and progressive
+  // multi-rendition videos.
+  function mountQualityControl(plyr, options, getCurrent, onChange) {
+    try {
+      const container = plyr && plyr.elements && plyr.elements.controls;
+      if (!container || !Array.isArray(options) || options.length < 2) return;
+      const existing = container.querySelector('.mwp-quality-select');
+      if (existing) existing.remove();
+      const select = document.createElement('select');
+      select.className = 'mwp-quality-select';
+      select.setAttribute('aria-label', 'Video quality');
+      select.style.cssText = 'background:rgba(17,24,39,.85);color:#f9fafb;border:1px solid rgba(255,255,255,.22);border-radius:6px;padding:2px 6px;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;margin:0 4px;height:26px;';
+      for (const opt of options) {
+        const el = document.createElement('option');
+        el.value = String(opt.value);
+        el.textContent = opt.label;
+        select.appendChild(el);
+      }
+      select.value = String(getCurrent());
+      select.addEventListener('change', () => onChange(select.value));
+      const before = container.querySelector('[data-plyr="fullscreen"]') || null;
+      container.insertBefore(select, before);
+    } catch { /* quality selector is progressive enhancement */ }
+  }
+  function attachProgressiveQuality(video, plyr) {
+    const sources = Array.from(video.querySelectorAll('source[size]'))
+      .map(s => ({ height: Number(s.getAttribute('size')) || 0, url: s.getAttribute('src') || '' }))
+      .filter(s => s.height > 0 && s.url);
+    const seen = new Set();
+    const unique = [];
+    for (const s of sources.sort((a, b) => b.height - a.height)) {
+      if (seen.has(s.height)) continue;
+      seen.add(s.height);
+      unique.push(s);
+    }
+    if (unique.length < 2) return;
+    const options = unique.map(u => ({ value: u.height, label: `${u.height}p` }));
+    const activeUrl = video.currentSrc || video.getAttribute('src') || unique[0].url;
+    const current = (unique.find(u => activeUrl && activeUrl.includes(u.url)) || unique[0]).height;
+    mountQualityControl(plyr, options, () => current, val => {
+      const picked = unique.find(u => String(u.height) === String(val));
+      if (!picked) return;
+      const t = video.currentTime || 0;
+      const rate = video.playbackRate || 1;
+      const wasPaused = video.paused;
+      video.src = picked.url;
+      video.load();
+      const restore = () => {
+        try { video.currentTime = t; } catch { /* ignore */ }
+        video.playbackRate = rate;
+        if (!wasPaused) video.play().catch(() => {});
+      };
+      video.addEventListener('loadedmetadata', restore, { once: true });
+    });
+  }
+  function attachHlsPlayer(video, plyr) {
     const master = video.getAttribute('data-hls');
-    if (!master) return;
+    if (!master) {
+      if (plyr) attachProgressiveQuality(video, plyr);
+      return;
+    }
     const Hls = window.Hls;
     if (Hls && Hls.isSupported()) {
       try {
@@ -1434,6 +1493,25 @@
         hls.loadSource(master);
         hls.attachMedia(video);
         video._mwpHls = hls;
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          const levels = (hls.levels || [])
+            .map((lvl, idx) => ({ idx, height: Number(lvl && lvl.height) || 0 }))
+            .filter(l => l.height > 0);
+          const byHeight = new Map();
+          for (const l of levels) {
+            if (!byHeight.has(l.height)) byHeight.set(l.height, l.idx);
+          }
+          const sorted = Array.from(byHeight.entries()).sort((a, b) => b[0] - a[0]);
+          if (sorted.length < 2) return;
+          const options = [
+            { value: -1, label: 'Auto' },
+            ...sorted.map(([height, idx]) => ({ value: idx, label: `${height}p` })),
+          ];
+          mountQualityControl(plyr, options, () => hls.currentLevel, val => {
+            const idx = Number(val);
+            hls.currentLevel = Number.isFinite(idx) ? idx : -1;
+          });
+        });
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (!data || !data.fatal) return;
           try { hls.destroy(); } catch { /* already gone */ }
@@ -1441,10 +1519,15 @@
           const first = video.querySelector('source');
           if (first) video.src = first.getAttribute('src');
           video.load();
+          if (plyr) attachProgressiveQuality(video, plyr);
         });
-      } catch { /* keep progressive sources */ }
+      } catch {
+        if (plyr) attachProgressiveQuality(video, plyr);
+      }
     } else if (video.canPlayType && video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = master;
+    } else if (plyr) {
+      attachProgressiveQuality(video, plyr);
     }
   }
   function initVideoPlayers(root) {
@@ -1453,7 +1536,7 @@
       video.dataset.plyr = '1';
       try {
         const compact = Boolean(video.closest('.album-file'));
-        new window.Plyr(video, {
+        const plyr = new window.Plyr(video, {
           controls: compact
             ? ['play-large', 'play', 'progress', 'current-time', 'duration', 'mute', 'settings', 'fullscreen']
             : ['play-large', 'play', 'rewind', 'fast-forward', 'progress', 'current-time', 'duration', 'mute', 'volume', 'settings', 'pip', 'fullscreen'],
@@ -1467,7 +1550,7 @@
         // Adaptive stream after Plyr is ready (see attachHlsPlayer), then the
         // shared timeline layer: buffered spans, hover frame previews, chapter
         // ticks, resume prompt, A-B loop and keyboard shortcuts (timeline.js).
-        attachHlsPlayer(video);
+        attachHlsPlayer(video, plyr);
         if (window.MewTimeline) window.MewTimeline.attach(video);
       } catch { /* keep native controls */ }
     });
