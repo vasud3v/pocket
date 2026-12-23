@@ -219,26 +219,52 @@ function getStorage() {
 
     async remove(row) {
       if (row && row.storage === 'hf') {
-        await hf.removeObject(row.account_id, row.object_key, row.size);
-        // Derivative + ladder renditions: every stored object goes, with its
-        // own size decremented from pool usage. Failures are best-effort so
-        // they never block deleting the original or its metadata row.
-        let renditions = [];
-        try { renditions = JSON.parse(row.preview_renditions || '[]'); } catch { renditions = []; }
-        if (!Array.isArray(renditions)) renditions = [];
+        const parseList = value => {
+          if (Array.isArray(value)) return value;
+          if (typeof value === 'string' && value.trim()) {
+            try {
+              const parsed = JSON.parse(value);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          }
+          return [];
+        };
+
+        const seen = new Set();
+        const tryRemove = async (key, size = 0, required = false) => {
+          const clean = key ? String(key) : '';
+          if (!clean || seen.has(clean)) return;
+          seen.add(clean);
+          try {
+            await hf.removeObject(row.account_id, clean, Number(size) || 0);
+          } catch (err) {
+            console.error(`[storage:hf] delete failed for ${row.name || '?'} (${clean}): ${err.message}`);
+            if (required) throw err;
+          }
+        };
+
+        // Always delete original object (unless already marked dropped).
+        if (row.object_key && !row.original_dropped) {
+          await tryRemove(row.object_key, row.size, true);
+        } else if (row.object_key) {
+          seen.add(String(row.object_key));
+        }
+
+        // Delete primary preview + every rendition + any legacy .hls.mp4 copy.
+        const renditions = parseList(row.preview_renditions);
         const primaryEntry = renditions.find(r => r && r.key === row.preview_key);
         if (row.preview_key) {
           const primarySize = primaryEntry ? (Number(primaryEntry.size) || 0) : (Number(row.preview_size) || 0);
-          try { await hf.removeObject(row.account_id, row.preview_key, primarySize); } catch { /* best-effort */ }
+          await tryRemove(row.preview_key, primarySize, false);
         }
         for (const r of renditions) {
           if (!r) continue;
-          if (r.hls && r.hls.key && r.hls.key !== row.object_key) {
-            try { await hf.removeObject(row.account_id, r.hls.key, Number(r.hls.size) || 0); } catch { /* best-effort */ }
-          }
-          if (!r.key || r.key === row.object_key || r.key === row.preview_key) continue;
-          try { await hf.removeObject(row.account_id, r.key, Number(r.size) || 0); } catch { /* best-effort */ }
+          if (r.hls && r.hls.key) await tryRemove(r.hls.key, r.hls.size, false);
+          if (r.key) await tryRemove(r.key, r.size, false);
         }
+
         await purgeEdgeForRow(row);
         return;
       }
@@ -246,9 +272,10 @@ function getStorage() {
       // A converted preview on this path is a second stored file; deleting the
       // row must not leave it behind. Its bot/channel/message ids travel in the
       // rendition list (see discordDerivative).
-      if (row.preview_status === 'ready' && Array.isArray(row.preview_renditions)) {
+      if (row.preview_status === 'ready' && row.preview_renditions) {
         let list = [];
-        try { list = JSON.parse(row.preview_renditions) || []; } catch { list = []; }
+        if (Array.isArray(row.preview_renditions)) list = row.preview_renditions;
+        else { try { list = JSON.parse(row.preview_renditions) || []; } catch { list = []; } }
         for (const entry of Array.isArray(list) ? list : []) {
           const handle = entry && entry.storage;
           if (!handle || !handle.message_id) continue;
