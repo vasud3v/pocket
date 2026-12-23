@@ -49,8 +49,7 @@ jobs:
           fi
 
           # Collect every leg currently active (queued/pending/in_progress)
-          # across all non-completed fleet runs, so a running supabase leg
-          # never hides a dead hub or spoke leg.
+          # across all non-completed fleet runs.
           active_runs="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$branch&per_page=20" --jq '
             [.workflow_runs[]
               | select(.status != "completed")
@@ -94,12 +93,13 @@ jobs:
               | select(((.updated_at | fromdate) - (.run_started_at | fromdate)) < ' "$fast_secs" ')]
             | length' 2>/dev/null || echo 0)"
           if [ "${fast:-0}" -ge "$CRASH_LOOP_LIMIT" ]; then
-            echo "::error::Crash loop detected: last $CRASH_LOOP_LIMIT fleet runs all failed fast. NOT re-dispatching legs:$grps. Fix the cause, then dispatch manually."
+            echo "::error::Crash loop detected: last $CRASH_LOOP_LIMIT fleet runs all failed fast. NOT re-dispatching (missing:$grps). Fix the cause, then dispatch manually."
             exit 1
           fi
 
-          # map dead leg names to fleet leg objects (safe JSON array construction)
-          json="$(printf '%s' "$ALL_LEGS" | jq -c --arg dead "$grps" '($dead | split(" ") | map(select(length > 0))) as $d | [.[] | select(.grp as $g | $d | index($g))]')"
+          # Always dispatch ONE consolidated full-fleet run so only a single
+          # MewPocket fleet session workflow run exists at a time.
           echo "Active legs: ${active_grps:-none}"
-          echo "Re-dispatching missing legs: $json"
-          gh workflow run "$WF" -f legs="$json"
+          echo "Missing legs: $grps"
+          echo "Re-dispatching single full fleet run (all default legs)."
+          gh workflow run "$WF" -f legs="$ALL_LEGS"

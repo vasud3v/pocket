@@ -1,12 +1,23 @@
 name: Fleet redeploy
 
-# Trigger only the catbox-fleet legs affected by a push to main.
-# Never restarts live Supabase unless supabase/** changed, and skips
-# redeploy altogether for docs / watchdog / redeploy-workflow-only edits.
+# Trigger ONE consolidated catbox-fleet run (all default legs) only when
+# runtime files change on main. Skips docs / watchdog / redeploy-workflow-only
+# pushes so they never restart the live fleet.
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.github/workflows/watchdog.yml'
+      - '.github/workflows/fleet-redeploy.yml'
+
+concurrency:
+  group: fleet-redeploy
+  cancel-in-progress: true
 
 permissions:
   actions: write
@@ -17,55 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Checkout changed file list
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-
-      - name: Dispatch affected MewPocket fleet legs
+      - name: Dispatch single MewPocket fleet session (all default legs)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            changed="$(git diff --name-only HEAD~1 HEAD)"
-          else
-            changed=""
-          fi
-          echo "Changed files:"
-          printf '%s\n' "$changed"
-
-          need_supabase=false
-          need_app=false
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            case "$f" in
-              supabase/*)
-                need_supabase=true
-                need_app=true
-                ;;
-              .github/workflows/watchdog.yml|.github/workflows/fleet-redeploy.yml|docs/*|*.md|LICENSE|.gitignore)
-                ;;
-              .github/workflows/catbox-fleet.yml)
-                need_app=true
-                ;;
-              *)
-                need_app=true
-                ;;
-            esac
-          done <<< "$changed"
-
-          if [ "$need_supabase" = false ] && [ "$need_app" = false ]; then
-            echo "No runtime fleet files changed; skipping redeploy."
-            exit 0
-          fi
-
-          legs='[]'
-          if [ "$need_supabase" = true ]; then
-            legs="$(printf '%s' "$legs" | jq -c '. + [{"grp":"supabase","role":"supabase","idx":0,"os":"ubuntu-latest"}]')"
-          fi
-          if [ "$need_app" = true ]; then
-            legs="$(printf '%s' "$legs" | jq -c '. + [{"grp":"hub","role":"hub","idx":0,"os":"windows-latest"},{"grp":"spoke-1","role":"spoke","idx":1,"os":"windows-latest"},{"grp":"spoke-2","role":"spoke","idx":2,"os":"windows-latest"},{"grp":"spoke-3","role":"spoke","idx":3,"os":"windows-latest"},{"grp":"spoke-4","role":"spoke","idx":4,"os":"windows-latest"}]')"
-          fi
-          echo "Dispatching legs: $legs"
-          gh workflow run catbox-fleet.yml --repo "$GITHUB_REPOSITORY" -f "legs=$legs"
+        run: gh workflow run catbox-fleet.yml --repo "$GITHUB_REPOSITORY"
