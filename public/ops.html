@@ -95,6 +95,26 @@
     </div>
   </div>
 
+  <div class="card" style="margin-top:12px">
+    <div class="label">Storage &amp; failed-job cleanup</div>
+    <p class="sub" style="margin:6px 0 8px">Live Hugging Face bucket usage (<code>/api/storage/usage</code>), reclaim status (<code>/api/reclaim</code>), and failed conversions (<code>/api/conversions/failed</code>).</p>
+    <div class="grid" id="hf-usage" style="margin-bottom:10px">
+      <div class="card" style="background:#11151c"><div class="label">HF storage</div><div class="value" style="font-size:15px">Loading…</div></div>
+    </div>
+    <div class="log-controls">
+      <input type="password" id="ops-admin-token" placeholder="ADMIN_TOKEN (for failed jobs)" autocomplete="off">
+      <button id="failed-load">Load failed encodes</button>
+      <button id="failed-retry" disabled>Retry selected</button>
+      <span id="failed-status" class="label" style="margin-left:auto">idle</span>
+    </div>
+    <div class="table-wrap">
+    <table><thead><tr>
+      <th><input type="checkbox" id="failed-all" aria-label="Select all"></th>
+      <th>File</th><th>Bucket</th><th>Size</th><th>Original name</th>
+    </tr></thead><tbody id="failed-rows"><tr><td colspan="5">Click &ldquo;Load failed encodes&rdquo; to inspect.</td></tr></tbody></table>
+    </div>
+  </div>
+
   <footer id="foot">Waiting for /api/metrics…</footer>
   </main>
 
@@ -324,6 +344,88 @@
       const saved = localStorage.getItem(HASH_KEY);
       if (saved) { log.hash = saved; setLogStatus('saved hash found — press Connect', false); }
     } catch { /* localStorage unavailable */ }
+
+    // Storage & failed-job cleanup console.
+    const fmtGiB = b => b == null ? '—' : `${(Number(b) / 1073741824).toFixed(2)} GiB`;
+    async function refreshStorageUsage() {
+      try {
+        const [uRes, rRes] = await Promise.all([
+          fetch('/api/storage/usage', { cache: 'no-store' }),
+          fetch('/api/reclaim', { cache: 'no-store' }),
+        ]);
+        const u = uRes.ok ? await uRes.json() : null;
+        const r = rRes.ok ? await rRes.json() : null;
+        const box = el('hf-usage');
+        const cards = [];
+        if (u && Array.isArray(u.accounts) && u.accounts.length) {
+          for (const a of u.accounts) {
+            cards.push(`<div class="card" style="background:#11151c"><div class="label">HF ${esc(a.id)} (${esc(a.visibility)})</div><div class="value" style="font-size:18px">${fmtGiB(a.usedBytes)} <small>/ ${fmtGiB(a.quotaBytes)}</small></div><div style="color:#8d9bb0;font-size:12px;margin-top:4px">Free: ${fmtGiB(a.freeBytes)}${a.usedPct != null ? ` · ${a.usedPct}% used` : ''}</div></div>`);
+          }
+        } else {
+          cards.push(`<div class="card" style="background:#11151c"><div class="label">HF storage</div><div class="value" style="font-size:15px">Unavailable</div></div>`);
+        }
+        if (r) {
+          cards.push(`<div class="card" style="background:#11151c"><div class="label">Reclaim</div><div class="value" style="font-size:18px">${fmtGiB(r.freedBytes)} <small>freed</small></div><div style="color:#8d9bb0;font-size:12px;margin-top:4px">Dropped: ${Number(r.dropped) || 0}${r.running ? ' · running' : ''}</div></div>`);
+        }
+        box.innerHTML = cards.join('');
+      } catch { /* ignore transient error */ }
+    }
+    refreshStorageUsage();
+    setInterval(refreshStorageUsage, 15000);
+
+    const ADMIN_KEY = 'mwp_ops_admin_token';
+    const tokenInput = el('ops-admin-token');
+    try { const t = localStorage.getItem(ADMIN_KEY); if (t) tokenInput.value = t; } catch { /* ignore */ }
+    const failedRows = el('failed-rows');
+    const failedStatus = el('failed-status');
+    const retryBtn = el('failed-retry');
+    const allBox = el('failed-all');
+    const selectedFailed = () => Array.from(failedRows.querySelectorAll('input[data-name]:checked')).map(i => i.dataset.name);
+    function syncRetryBtn() { retryBtn.disabled = selectedFailed().length === 0; }
+    allBox.addEventListener('change', () => {
+      failedRows.querySelectorAll('input[data-name]').forEach(cb => { cb.checked = allBox.checked; });
+      syncRetryBtn();
+    });
+    failedRows.addEventListener('change', syncRetryBtn);
+    async function loadFailed() {
+      const tok = tokenInput.value.trim();
+      if (tok) { try { localStorage.setItem(ADMIN_KEY, tok); } catch { /* ignore */ } }
+      failedStatus.textContent = 'loading…';
+      try {
+        const res = await fetch('/api/conversions/failed?limit=100', { headers: tok ? { 'X-Admin-Token': tok } : {}, cache: 'no-store' });
+        if (!res.ok) { failedStatus.textContent = res.status === 401 ? 'unauthorized' : `HTTP ${res.status}`; return; }
+        const data = await res.json();
+        const items = data.items || [];
+        failedStatus.textContent = `${items.length} failed`;
+        allBox.checked = false;
+        failedRows.innerHTML = items.length
+          ? items.map(it => `<tr><td><input type="checkbox" data-name="${esc(it.name)}"></td><td>${esc(it.name)}</td><td>${esc(it.account_id || '—')}</td><td>${((Number(it.size) || 0) / 1048576).toFixed(1)} MiB</td><td>${esc(it.original_name || '')}</td></tr>`).join('')
+          : '<tr><td colspan="5">No failed conversions.</td></tr>';
+        syncRetryBtn();
+      } catch (err) {
+        failedStatus.textContent = err.message;
+      }
+    }
+    el('failed-load').addEventListener('click', loadFailed);
+    retryBtn.addEventListener('click', async () => {
+      const names = selectedFailed();
+      if (!names.length) return;
+      const tok = tokenInput.value.trim();
+      failedStatus.textContent = `retrying ${names.length}…`;
+      try {
+        const res = await fetch('/api/conversions/retry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(tok ? { 'X-Admin-Token': tok } : {}) },
+          body: JSON.stringify({ names }),
+        });
+        if (!res.ok) { failedStatus.textContent = `HTTP ${res.status}`; return; }
+        const data = await res.json();
+        failedStatus.textContent = `queued ${data.retried}/${data.requested}`;
+        loadFailed();
+      } catch (err) {
+        failedStatus.textContent = err.message;
+      }
+    });
   </script>
 </body>
 </html>

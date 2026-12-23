@@ -438,6 +438,53 @@ app.post('/api/conversions/retry', express.json({ limit: '64kb' }), asyncRoute(a
   return res.json({ ok: true, retried, requested: names.length });
 }));
 
+// Authenticated file browser search, sort & filter for the owner's library.
+app.get('/api/files/search', asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const hash = String(req.query.userhash || (req.cookies && req.cookies.userhash) || '').trim();
+  const user = hash ? await db.findUserByHash(hash) : null;
+  if (!user) return res.status(401).json({ error: 'Sign in required.' });
+
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const type = String(req.query.type || '').trim().toLowerCase();
+  const storage = String(req.query.storage || '').trim().toLowerCase();
+  const status = String(req.query.status || '').trim().toLowerCase();
+  const sort = String(req.query.sort || 'newest').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 100));
+
+  let files = [];
+  try {
+    files = (typeof db.userFiles === 'function' ? await db.userFiles(user.userhash) : []) || [];
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+
+  let filtered = files.filter(f => {
+    if (q) {
+      const hay = `${f.name || ''} ${f.original_name || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (storage && String(f.storage || '').toLowerCase() !== storage) return false;
+    if (status && String(f.preview_status || '').toLowerCase() !== status) return false;
+    if (type) {
+      const mime = String(f.mime || '').toLowerCase();
+      if (type === 'video' && !mime.startsWith('video/')) return false;
+      if (type === 'image' && !mime.startsWith('image/')) return false;
+      if (type === 'audio' && !mime.startsWith('audio/')) return false;
+      if (type === 'other' && (mime.startsWith('video/') || mime.startsWith('image/') || mime.startsWith('audio/'))) return false;
+    }
+    return true;
+  });
+
+  if (sort === 'size_desc') filtered.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0));
+  else if (sort === 'size_asc') filtered.sort((a, b) => (Number(a.size) || 0) - (Number(b.size) || 0));
+  else if (sort === 'name') filtered.sort((a, b) => String(a.original_name || a.name).localeCompare(String(b.original_name || b.name)));
+  else if (sort === 'oldest') filtered.sort((a, b) => (Number(a.uploaded_at) || 0) - (Number(b.uploaded_at) || 0));
+  else filtered.sort((a, b) => (Number(b.uploaded_at) || 0) - (Number(a.uploaded_at) || 0));
+
+  return res.json({ ok: true, total: filtered.length, items: filtered.slice(0, limit) });
+}));
+
 // Seek-bar hover storyboards: JSON metadata (202 while the sheet is being
 // rendered) and the sprite sheet image itself. See src/storyboard.js.
 app.get('/api/storyboard/:name', asyncRoute(storyboard.handleMeta));

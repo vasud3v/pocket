@@ -371,6 +371,14 @@ async function findFilesByPreviewStatus(status, limit = 20) {
 
 /* ---------------- redundant originals ---------------- */
 
+async function listFailedConversions(limit = 50) {
+  const bounded = Math.max(1, Math.min(200, Number(limit) || 50));
+  return rawSelect(
+    'files',
+    `select=name,original_name,size,account_id,uploaded_at,preview_status&preview_status=eq.failed&order=uploaded_at.desc&limit=${bounded}`,
+  );
+}
+
 async function findReclaimable(limit = 10) {
   const bounded = Math.max(1, Math.min(50, Number(limit) || 10));
   return rawSelect(
@@ -893,7 +901,7 @@ module.exports = {
   recordFile, getFile, filesByOwner, deleteFilesOwnedBy, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus,
   getHeatmap, saveHeatmap,
-  findReclaimable, markReclaimChecked,
+  findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,
   saveConversionCheckpoint, getConversion, dueConversions, deleteConversion,
   expiredFiles, deleteFileRows, purgeExpiredFiles,

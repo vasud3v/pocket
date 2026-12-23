@@ -915,6 +915,17 @@ function adminUpdate(table, key, value, patch) {
 
 // Rows whose preview is ready but whose original was never settled: either the
 // session died before the cleanup ran, or the preview was adopted later.
+function listFailedConversions(limit = 50) {
+  const bounded = Math.max(1, Math.min(200, Number(limit) || 50));
+  return getDb().prepare(`
+    SELECT name, original_name, size, account_id, uploaded_at, preview_status
+    FROM files
+    WHERE preview_status = 'failed'
+    ORDER BY uploaded_at DESC
+    LIMIT ?
+  `).all(bounded);
+}
+
 function findReclaimable(limit = 10) {
   const bounded = Math.max(1, Math.min(50, Number(limit) || 10));
   return getDb().prepare(`
@@ -1031,7 +1042,7 @@ module.exports = {
   expiredFiles, deleteFileRows, purgeExpiredFiles, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus,
   getHeatmap, saveHeatmap,
-  findReclaimable, markReclaimChecked,
+  findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,
   saveConversionCheckpoint, getConversion, dueConversions, deleteConversion,
   createAlbum, getAlbum, deleteAlbum, setAlbumMeta, setAlbumOwner, albumFileNames, albumFiles,

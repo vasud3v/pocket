@@ -82,7 +82,49 @@
       };
     }
 
-    emit() { this.onUpdate(this.stats, this.items); }
+    emit() {
+      this.saveHistory();
+      this.onUpdate(this.stats, this.items);
+    }
+
+    saveHistory() {
+      if (typeof localStorage === 'undefined') return;
+      try {
+        const existing = UploadQueue.loadHistory();
+        const byId = new Map(existing.map(entry => [entry.id, entry]));
+        for (const item of this.items) {
+          byId.set(item.id, {
+            id: item.id,
+            label: item.label,
+            total: item.total,
+            sent: item.sent || 0,
+            status: item.status,
+            url: item.url || null,
+            error: item.error || null,
+            updatedAt: Date.now(),
+          });
+        }
+        const merged = Array.from(byId.values())
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+          .slice(0, 50);
+        localStorage.setItem('mwp_upload_history', JSON.stringify(merged));
+      } catch { /* private mode / quota full */ }
+    }
+
+    static loadHistory() {
+      if (typeof localStorage === 'undefined') return [];
+      try {
+        const raw = JSON.parse(localStorage.getItem('mwp_upload_history') || '[]');
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    }
+
+    static clearHistory() {
+      if (typeof localStorage === 'undefined') return;
+      try { localStorage.removeItem('mwp_upload_history'); } catch { /* ignore */ }
+    }
 
     async run() {
       if (this.running) return this.stats;
