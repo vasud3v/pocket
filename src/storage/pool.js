@@ -91,6 +91,26 @@ class HfPool {
   }
 
   async refreshUsage() {
+    const hfToken = process.env.HF_TOKEN || process.env.SUPA_HF_TOKEN || '';
+    if (hfToken && this.accounts.length) {
+      let updated = 0;
+      for (const account of this.accounts) {
+        if (!account || !account.namespace || !account.bucket) continue;
+        try {
+          const res = await fetch(
+            `https://huggingface.co/api/buckets/${encodeURIComponent(account.namespace)}/${encodeURIComponent(account.bucket)}`,
+            { headers: { Authorization: `Bearer ${hfToken}` }, signal: AbortSignal.timeout(8000) }
+          );
+          if (!res.ok) continue;
+          const info = await res.json();
+          if (info && Number.isFinite(Number(info.size))) {
+            this.usage.set(account.id, Math.max(0, Number(info.size)));
+            updated += 1;
+          }
+        } catch { /* fall back below for accounts that fail */ }
+      }
+      if (updated === this.accounts.length) return this.stats();
+    }
     if (!this.usageProvider) return this.stats();
     try {
       const rows = await this.usageProvider();
