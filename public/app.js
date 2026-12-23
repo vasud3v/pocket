@@ -1593,6 +1593,7 @@
     }
   }
   function initVideoPlayers(root) {
+    if (window.MewPlayer) { window.MewPlayer.scan(root); return; }
     if (!window.Plyr) return;
     (root || document).querySelectorAll('video.plyr-player:not([data-plyr])').forEach(video => {
       video.dataset.plyr = '1';

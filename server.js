@@ -1097,17 +1097,18 @@ function sendWatchPage(req, res, row) {
         : `<source src="${escHtml(r.url)}" type="video/mp4" size="${r.height}">`)
       .join('')
     : `<source src="${escHtml(streamUrl)}" type="video/mp4">`;
+  const watchFileAttr = ` data-mwp-file="${escHtml(row.name || '')}"`;
   const media = kind === 'video'
     ? (hlsMaster
       // Adaptive stream first; the progressive sources stay as the fallback
       // when hls.js is unavailable or every level fails.
-      ? `<video class="plyr-player" controls playsinline preload="auto"${hlsAttrs}>${sourceTags}</video>`
+      ? `<video class="plyr-player" controls playsinline preload="auto"${watchFileAttr}${hlsAttrs}>${sourceTags}</video>`
       : (renditions.length > 1
         // This page exists to play one file, so ask for the bytes immediately
         // instead of waiting for a play click: the edge chunk cache answers the
         // first range before the user reaches the button.
-        ? `<video class="plyr-player" controls playsinline preload="auto">${sourceTags}</video>`
-        : `<video class="plyr-player" controls playsinline preload="auto" src="${streamUrl}"></video>`))
+        ? `<video class="plyr-player" controls playsinline preload="auto"${watchFileAttr}>${sourceTags}</video>`
+        : `<video class="plyr-player" controls playsinline preload="auto"${watchFileAttr} src="${streamUrl}"></video>`))
     : `<img class="watch-image" src="${streamUrl}" alt="${title}">`;
   const html = `<!doctype html>
 <html lang="en">
@@ -1248,40 +1249,17 @@ ${pending ? `<script>
 })();
 if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(){});}
 document.addEventListener('DOMContentLoaded',function(){
-  if(window.Plyr)document.querySelectorAll('video.plyr-player').forEach(function(v){
-    try{new Plyr(v,{controls:['play-large','play','rewind','fast-forward','progress','current-time','duration','mute','volume','settings','pip','fullscreen'],speed:{selected:1,options:[0.5,0.75,1,1.25,1.5,2]},seekTime:10,iconUrl:'/vendor/plyr-lucide.svg?v=2',keyboard:{global:false},tooltips:{controls:true,seek:true},invertTime:false});}catch(e){}
-  });
-  // Attach the adaptive stream after Plyr has initialised: initialising Plyr
-  // on an already MSE-attached element re-requests the blob URL (harmless but
-  // noisy in the console).
-  var first=document.querySelector('video.plyr-player');
-  if(first){
-    var master=first.getAttribute('data-hls');
-    if(master){
-      var Hls=window.Hls;
-      if(Hls&&Hls.isSupported()){
-        try{
-          var hls=new Hls({maxBufferLength:30,backBufferLength:30});
-          hls.loadSource(master);
-          hls.attachMedia(first);
-          window.__mwpHls=hls;
-          hls.on(Hls.Events.ERROR,function(_,data){
-            if(!data||!data.fatal)return;
-            try{hls.destroy();}catch(e){}
-            window.__mwpHls=null;
-            var src=first.querySelector('source');
-            if(src)first.src=src.getAttribute('src');
-            first.load();
-          });
-        }catch(e){}
-      }else if(first.canPlayType('application/vnd.apple.mpegurl')){
-        first.src=master;
-      }
-    }
+  if(window.MewPlayer){
+    window.MewPlayer.scan(document);
+  }else{
+    if(window.Plyr)document.querySelectorAll('video.plyr-player').forEach(function(v){
+      try{new Plyr(v,{controls:['play-large','play','rewind','fast-forward','progress','current-time','duration','mute','volume','settings','pip','fullscreen'],speed:{selected:1,options:[0.5,0.75,1,1.25,1.5,2]},seekTime:10,iconUrl:'/vendor/plyr-lucide.svg?v=2',keyboard:{global:false},tooltips:{controls:true,seek:true},invertTime:false});}catch(e){}
+    });
+    if(window.MewTimeline)document.querySelectorAll('video.plyr-player').forEach(function(v){try{window.MewTimeline.attach(v);}catch(e){}});
   }
-  if(window.MewTimeline)document.querySelectorAll('video.plyr-player').forEach(function(v){try{window.MewTimeline.attach(v);}catch(e){}});
 });
 </script>
+<script src="/player-init.js?v=1" defer></script>
 </body>
 </html>`;
   res.setHeader('X-Content-Type-Options', 'nosniff');
