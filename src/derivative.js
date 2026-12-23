@@ -1112,15 +1112,12 @@ async function deriveOnce(job) {
     }];
     // A pure container rewrite copies the video bitstream and every audio
     // track, so the "original" is now a second copy of the same streams in a
-    // container nothing could play. After a full multi-quality encode, the
-    // transcoded renditions also replace the original — keeping the raw source
-    // doubles/triples HF storage usage. Set KEEP_ORIGINAL_AFTER_ENCODE=1 to
-    // keep raw originals after encode.
+    // container nothing could play. That is storage for nothing. A remux that
+    // had to re-encode the audio — or any lossy encode — keeps the original:
+    // those bytes are unique and untouched.
     const audioCopied = !probe || !probe.audioCodecs || probe.audioCodecs.length === 0
       || probe.audioCodecs.every(c => c === 'aac' || c === 'mp3');
-    const keepOriginalAfterEncode = process.env.KEEP_ORIGINAL_AFTER_ENCODE === '1';
-    const dropOriginal = (mode === 'remux' && audioCopied)
-      || (mode === 'encode' && !keepOriginalAfterEncode && primarySize > 0);
+    const dropOriginal = mode === 'remux' && audioCopied;
     let totalSize = primarySize;
     const locals = new Map();
     locals.set(renditions[0].key, output);
