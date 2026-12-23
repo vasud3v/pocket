@@ -1110,14 +1110,15 @@ async function deriveOnce(job) {
       height: probe && probe.height ? probe.height : null,
       key: primary.key || previewKey, mime: plan.previewMime, size: primarySize, url: primary.url,
     }];
-    // A pure container rewrite copies the video bitstream and every audio
-    // track, so the "original" is now a second copy of the same streams in a
-    // container nothing could play. That is storage for nothing. A remux that
-    // had to re-encode the audio — or any lossy encode — keeps the original:
-    // those bytes are unique and untouched.
+    // Reclaim the original after a lossless remux OR after a completed encode
+    // whose preview is stored and verified (primarySize > 0). Metadata is
+    // updated before the original is removed so links never 404.
+    // Set KEEP_ORIGINAL_AFTER_ENCODE=1 to opt out and keep raw originals.
     const audioCopied = !probe || !probe.audioCodecs || probe.audioCodecs.length === 0
       || probe.audioCodecs.every(c => c === 'aac' || c === 'mp3');
-    const dropOriginal = mode === 'remux' && audioCopied;
+    const keepOriginalAfterEncode = process.env.KEEP_ORIGINAL_AFTER_ENCODE === '1';
+    const dropOriginal = (mode === 'remux' && audioCopied)
+      || (mode === 'encode' && !keepOriginalAfterEncode && primarySize > 0);
     let totalSize = primarySize;
     const locals = new Map();
     locals.set(renditions[0].key, output);
