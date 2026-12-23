@@ -57,29 +57,41 @@ jobs:
         me="$GITHUB_RUN_ID"
         self_job="session (${SELF_GRP})"
         for i in $(seq 1 240); do
-          older_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=50" \
+          if ! older_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=50" \
             --jq "[.workflow_runs[]
               | select(.name == \"MewPocket fleet session\")
               | select(.id != ${me})
-              | select((.status == \"in_progress\") or (.status == \"queued\") or (.status == \"pending\"))
+              | select((.status == \"in_progress\") or (.status == \"queued\") or (.status == \"pending\") or (.status == \"waiting\") or (.status == \"requested\"))
               | select(.id < ${me})
-              | .id] | .[]" 2>/dev/null || true)
+              | .id] | .[]" 2>/dev/null); then
+            echo "waiting: GitHub API error checking older runs (check $i/240)"
+            sleep 30
+            continue
+          fi
           blocking=0
+          api_err=0
           for rid in $older_runs; do
-            active_same=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${rid}/jobs?per_page=20" \
+            if ! active_same=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${rid}/jobs?per_page=20" \
               --jq "[.jobs[]
                 | select(.name == \"${self_job}\")
                 | select(.status != \"completed\")]
-                | length" 2>/dev/null || echo 0)
+                | length" 2>/dev/null); then
+              api_err=1
+              continue
+            fi
             if [ "${active_same:-0}" != "0" ]; then
               blocking=$((blocking + 1))
             fi
           done
-          if [ "$blocking" = "0" ]; then
+          if [ "$blocking" = "0" ] && [ "$api_err" = "0" ]; then
             echo "gate passed: no older active run for ${self_job}"
             exit 0
           fi
-          echo "waiting: ${blocking} older run(s) still running ${self_job} (check $i/240)"
+          if [ "$api_err" != "0" ]; then
+            echo "waiting: GitHub API error checking jobs for ${self_job} (check $i/240)"
+          else
+            echo "waiting: ${blocking} older run(s) still running ${self_job} (check $i/240)"
+          fi
           sleep 30
         done
         echo "::error::timed out waiting for older ${self_job} session to finish"
