@@ -9,40 +9,40 @@
    ========================================================================== */
 
 .plyr {
-  --plyr-color-main: #e5e7eb;
-  --plyr-video-control-color: #f3f4f6;
+  --plyr-color-main: #ffffff;
+  --plyr-video-control-color: rgba(255, 255, 255, 0.92);
   --plyr-video-control-color-hover: #ffffff;
-  --plyr-video-control-background-hover: rgba(255, 255, 255, 0.1);
+  --plyr-video-control-background-hover: rgba(255, 255, 255, 0.14);
   --plyr-video-controls-background: none;
   --plyr-control-spacing: 8px;
-  --plyr-control-icon-size: 19px;
-  --plyr-control-radius: 6px;
+  --plyr-control-icon-size: 20px;
+  --plyr-control-radius: 8px;
   --plyr-font-size-base: 13px;
   --plyr-font-size-small: 12px;
   --plyr-font-size-time: 13px;
-  --plyr-font-weight-regular: 700;
-  --plyr-range-thumb-height: 11px;
-  --plyr-range-thumb-background: #d1d5db;
-  --plyr-range-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  --plyr-font-weight-regular: 600;
+  --plyr-range-thumb-height: 12px;
+  --plyr-range-thumb-background: #ffffff;
+  --plyr-range-thumb-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
   --plyr-range-track-height: 3px;
-  --plyr-range-fill-background: #e5e7eb;
+  --plyr-range-fill-background: #ffffff;
   --plyr-focus-visible-color: #ffffff;
-  --plyr-menu-background: rgba(12, 12, 15, 0.96);
-  --plyr-menu-color: #fff;
-  --plyr-menu-radius: 10px;
-  --plyr-menu-shadow: 0 18px 50px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --plyr-menu-background: rgba(14, 14, 18, 0.94);
+  --plyr-menu-color: #f8fafc;
+  --plyr-menu-radius: 12px;
+  --plyr-menu-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12);
   --plyr-menu-arrow-size: 5px;
-  --plyr-menu-arrow-color: rgba(255, 255, 255, 0.45);
+  --plyr-menu-arrow-color: rgba(255, 255, 255, 0.5);
   --plyr-menu-back-border-color: rgba(255, 255, 255, 0.12);
   --plyr-menu-back-border-shadow-color: transparent;
-  --plyr-control-toggle-checked-background: #e5e7eb;
-  --plyr-tooltip-background: rgba(12, 12, 15, 0.96);
-  --plyr-tooltip-color: #fff;
-  --plyr-tooltip-radius: 6px;
-  --plyr-tooltip-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  --plyr-control-toggle-checked-background: #ffffff;
+  --plyr-tooltip-background: rgba(14, 14, 18, 0.95);
+  --plyr-tooltip-color: #ffffff;
+  --plyr-tooltip-radius: 8px;
+  --plyr-tooltip-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
   position: relative;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: 10px;
   background: #000;
   color: #fff;
   font-family: inherit;
@@ -50,30 +50,52 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Minimal monochrome inline quality selector (matches the clean bar) */
+/* Crisp balanced control icons */
+.plyr__control svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.9;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+}
+.plyr__controls .plyr__control {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.plyr__controls .plyr__control:hover svg {
+  transform: scale(1.06);
+}
+
+/* Minimal inline quality selector capsule */
 .plyr .mwp-quality-select {
   appearance: none;
   -webkit-appearance: none;
-  background: transparent !important;
-  color: #e5e7eb !important;
-  border: 1px solid rgba(255, 255, 255, 0.22) !important;
-  border-radius: 5px !important;
-  padding: 2px 7px !important;
-  font: 600 11.5px/1.2 system-ui, -apple-system, sans-serif !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: rgba(255, 255, 255, 0.92) !important;
+  border: 1px solid rgba(255, 255, 255, 0.2) !important;
+  border-radius: 7px !important;
+  padding: 0 9px !important;
+  font: 600 12px/1 system-ui, -apple-system, sans-serif !important;
+  letter-spacing: 0.01em;
   cursor: pointer;
-  margin: 0 2px !important;
-  height: 24px !important;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  margin: 0 4px !important;
+  height: 28px !important;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 .plyr .mwp-quality-select:hover,
 .plyr .mwp-quality-select:focus-visible {
-  background: rgba(255, 255, 255, 0.14) !important;
-  border-color: rgba(255, 255, 255, 0.48) !important;
+  background: rgba(255, 255, 255, 0.18) !important;
+  border-color: rgba(255, 255, 255, 0.45) !important;
   color: #fff !important;
   outline: none;
 }
 .plyr .mwp-quality-select option {
-  background: #141418;
+  background: #121216;
   color: #fff;
 }
 
@@ -112,24 +134,25 @@
   transition: opacity 0.28s ease, transform 0.28s ease;
 }
 
-/* Controls above, thin full-width seek bar pinned below right along the bottom edge. */
+/* Controls above, sleek full-width seek bar pinned below with generous breathing room. */
 .plyr__controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
   gap: 4px;
-  padding: 28px 12px 6px;
+  padding: 40px 14px 10px;
   border-radius: 0;
   background: linear-gradient(
     180deg,
     rgba(0, 0, 0, 0) 0%,
-    rgba(0, 0, 0, 0.55) 45%,
-    rgba(0, 0, 0, 0.92) 100%
+    rgba(0, 0, 0, 0.32) 38%,
+    rgba(0, 0, 0, 0.72) 72%,
+    rgba(0, 0, 0, 0.9) 100%
   );
   color: #fff;
   text-align: left;
-  transition: opacity 0.25s ease, transform 0.25s ease;
+  transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .plyr__controls .plyr__progress__container {
@@ -137,41 +160,87 @@
   flex: 0 0 100%;
   width: 100%;
   max-width: none;
-  margin: 6px 0 0;
-  padding: 0;
+  margin: 8px 0 0;
+  padding: 4px 2px;
   box-sizing: border-box;
+  cursor: pointer;
 }
 
 .plyr__controls .plyr__volume {
   display: flex;
   flex-direction: row-reverse;
   align-items: center;
-  min-width: 96px;
-  max-width: 132px;
+  min-width: 112px;
+  max-width: 146px;
   margin-left: auto;
   margin-right: 4px;
-  gap: 6px;
+  gap: 8px;
 }
 
 .plyr__controls .plyr__volume input[type='range'] {
   flex: 1 1 auto;
-  min-width: 58px;
-  color: #d1d5db;
+  min-width: 68px;
+  color: #e5e7eb;
 }
 
 .plyr__controls .plyr__time {
-  font-weight: 700;
+  font-weight: 600;
   font-size: 13px;
-  letter-spacing: 0.01em;
-  color: #f9fafb;
+  letter-spacing: 0.015em;
+  color: #ffffff;
+}
+
+.plyr__controls .plyr__time--duration {
+  color: rgba(255, 255, 255, 0.62) !important;
 }
 
 .plyr__controls .plyr__progress input[type='range']::-webkit-slider-runnable-track {
-  background: rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.24);
   height: 3px;
+  border-radius: 999px;
+  transition: height 0.14s ease;
 }
 .plyr__controls .plyr__progress:hover input[type='range']::-webkit-slider-runnable-track {
   height: 5px;
+}
+.plyr__controls .plyr__progress input[type='range']::-webkit-slider-thumb {
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.plyr__controls .plyr__progress:hover input[type='range']::-webkit-slider-thumb,
+.plyr__controls .plyr__progress input[type='range']:focus-visible::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Fullscreen: edge-to-edge canvas with comfortable bottom bezel clearance */
+.plyr:fullscreen,
+.plyr--fullscreen-fallback {
+  border-radius: 0;
+}
+.plyr:fullscreen .plyr__controls,
+.plyr--fullscreen-fallback .plyr__controls {
+  padding: 72px 24px max(18px, env(safe-area-inset-bottom)) !important;
+}
+.plyr:fullscreen .plyr__control,
+.plyr--fullscreen-fallback .plyr__control {
+  width: 42px;
+  height: 42px;
+  min-width: 42px;
+}
+.plyr:fullscreen .plyr__control svg,
+.plyr--fullscreen-fallback .plyr__control svg {
+  width: 22px;
+  height: 22px;
+}
+.plyr:fullscreen .plyr__progress input[type='range']::-webkit-slider-runnable-track,
+.plyr--fullscreen-fallback .plyr__progress input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+}
+.plyr:fullscreen .plyr__progress:hover input[type='range']::-webkit-slider-runnable-track,
+.plyr--fullscreen-fallback .plyr__progress:hover input[type='range']::-webkit-slider-runnable-track {
+  height: 6px;
 }
 
 .plyr__controls > .plyr__controls__item {
