@@ -42,37 +42,47 @@ jobs:
       SELF_IDX: '${{ matrix.leg.idx }}'
       FLEET_INPUTS: '${{ github.event.inputs.inputs }}'
     steps:
-    - name: Fleet singleton gate (one session at a time per repo)
+    - name: Fleet singleton gate (per-leg)
       shell: bash
       env:
         GH_TOKEN: '${{ github.token }}'
       run: |
-        # GitHub keeps only the NEWEST queued job in a concurrency group, so a
-        # single shared group would make this run's own legs cancel each other.
-        # Instead each leg waits here until no OLDER run of this workflow is
-        # active or queued (run ids are creation-ordered, so the ordering is
-        # total and two waiting runs can never deadlock). Result: one fleet
-        # session at a time per repo, and a new dispatch queues its turn.
+        # Each leg already has its own concurrency group (session-${{ matrix.leg.grp }})
+        # with cancel-in-progress: true, so different legs (e.g. hub starting while
+        # supabase is already running) must never block each other.
+        # Only wait if an OLDER active run still has a non-completed job for THIS
+        # exact leg, so per-leg recovery runs immediately while duplicate leg
+        # launches never overlap.
         set -e
-        wf='MewPocket fleet session'
         me="$GITHUB_RUN_ID"
+        self_job="session (${SELF_GRP})"
         for i in $(seq 1 240); do
-          older=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" \
-            --jq "
-            [.workflow_runs[]
+          older_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=50" \
+            --jq "[.workflow_runs[]
               | select(.name == \"MewPocket fleet session\")
               | select(.id != ${me})
               | select((.status == \"in_progress\") or (.status == \"queued\") or (.status == \"pending\"))
-              | select(.id < ${me})]
-            | length")
-          if [ "$older" = "0" ]; then
-            echo "gate passed: this is the oldest active fleet run"
+              | select(.id < ${me})
+              | .id] | .[]" 2>/dev/null || true)
+          blocking=0
+          for rid in $older_runs; do
+            active_same=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${rid}/jobs?per_page=20" \
+              --jq "[.jobs[]
+                | select(.name == \"${self_job}\")
+                | select(.status != \"completed\")]
+                | length" 2>/dev/null || echo 0)
+            if [ "${active_same:-0}" != "0" ]; then
+              blocking=$((blocking + 1))
+            fi
+          done
+          if [ "$blocking" = "0" ]; then
+            echo "gate passed: no older active run for ${self_job}"
             exit 0
           fi
-          echo "waiting: $older older fleet run(s) still active/queued (check $i/240)"
+          echo "waiting: ${blocking} older run(s) still running ${self_job} (check $i/240)"
           sleep 30
         done
-        echo "::error::timed out waiting for older fleet sessions to finish"
+        echo "::error::timed out waiting for older ${self_job} session to finish"
         exit 1
     - name: Checkout repo
       uses: 'actions/checkout@v7'

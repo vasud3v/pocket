@@ -48,27 +48,38 @@ jobs:
             exit 0
           fi
 
-          status="$(gh api "repos/$repo/actions/runs/$latest" --jq .status)"
-          if [ "$status" != "completed" ]; then
-            echo "Fleet run $latest still $status; nothing to do."
-            exit 0
-          fi
+          # Collect every leg currently active (queued/pending/in_progress)
+          # across all non-completed fleet runs, so a running supabase leg
+          # never hides a dead hub or spoke leg.
+          active_runs="$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$branch&per_page=20" --jq '
+            [.workflow_runs[]
+              | select(.status != "completed")
+              | .id] | .[]' 2>/dev/null || true)"
+          active_grps=""
+          for rid in $active_runs; do
+            jobs_out="$(gh api "repos/$repo/actions/runs/$rid/jobs?per_page=20" --jq -r '
+              [.jobs[]
+                | select(.status != "completed")
+                | .name] | .[]' 2>/dev/null || true)"
+            while IFS= read -r n; do
+              [ -z "$n" ] && continue
+              grp="$(printf '%s' "$n" | sed -n 's/^session[^(]*(\(.*\))$/\1/p')"
+              [ -n "$grp" ] && active_grps="$active_grps $grp"
+            done <<< "$jobs_out"
+          done
+          active_grps="$(printf '%s\n' $active_grps | sort -u | tr '\n' ' ' | sed 's/ *$//')"
 
-          # Dead legs: jobs in the latest run whose conclusion is not success.
-          dead="$(gh api "repos/$repo/actions/runs/$latest/jobs?per_page=20" --jq -r '
-            [.jobs[]
-              | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
-              | .name] | join(" ")' 2>/dev/null || true)"
-          # job names look like: "session (supabase)" / "session (spoke-3)"
           grps=""
-          for n in $dead; do
-            grp="$(printf '%s' "$n" | sed -n 's/^session[^(]*(\(.*\))$/\1/p')"
-            [ -n "$grp" ] && grps="$grps $grp"
+          for g in $(printf '%s' "$ALL_LEGS" | jq -r '.[].grp'); do
+            case " $active_grps " in
+              *" $g "*) ;;
+              *) grps="$grps $g" ;;
+            esac
           done
           grps="$(printf '%s\n' $grps | sort -u | tr '\n' ' ' | sed 's/ *$//')"
 
           if [ -z "$grps" ]; then
-            echo "All legs in run $latest succeeded; nothing to do."
+            echo "All legs active ($active_grps); nothing to do."
             exit 0
           fi
 
@@ -87,7 +98,8 @@ jobs:
             exit 1
           fi
 
-          # map dead leg names to fleet leg objects
-          json="$(printf '%s' "$ALL_LEGS" | jq -c --argjson dead "[${grps// /,}]" '[.[] | select(.grp as $g | $dead | index($g))]')"
-          echo "Re-dispatching dead legs: $json"
+          # map dead leg names to fleet leg objects (safe JSON array construction)
+          json="$(printf '%s' "$ALL_LEGS" | jq -c --arg dead "$grps" '($dead | split(" ") | map(select(length > 0))) as $d | [.[] | select(.grp as $g | $d | index($g))]')"
+          echo "Active legs: ${active_grps:-none}"
+          echo "Re-dispatching missing legs: $json"
           gh workflow run "$WF" -f legs="$json"
