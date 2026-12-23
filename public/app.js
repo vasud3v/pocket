@@ -1756,8 +1756,12 @@
 
   function processingChip(file) {
     const state = file && file.processing;
-    const text = processingLabel(state);
-    if (!text) return '';
+    let text = processingLabel(state);
+    if (!text) {
+      const ps = String((file && (file.previewStatus || file.preview_status)) || '').toLowerCase();
+      if (ps === 'pending' || ps === 'queued' || ps === 'running') text = 'Processing…';
+      else return '';
+    }
     // "Ready to play" is a confirmation for the first half minute; after that
     // the row goes back to being an ordinary file.
     const settled = state.phase === 'done' || state.phase === 'skipped';
@@ -3196,7 +3200,7 @@
           ? `<button class="album-item-title" type="button" data-preview-file="${esc(file.name)}" title="${esc(file.originalName)}">${esc(file.originalName)}</button>`
           : `<a class="album-item-title" href="${esc(file.url)}" target="_blank" rel="noopener" title="${esc(file.originalName)}">${esc(file.originalName)}</a>`;
 
-        return `<article class="album-file album-item" data-album-file="${esc(file.name)}" data-kind="${esc(kind)}">${stageMarkup}<div class="album-item-footer"><div class="album-item-info">${titleEl}<span class="album-item-meta" data-meta>${esc(metaParts.join(' · '))}</span></div><div class="album-item-actions"><button class="album-item-btn" type="button" data-copy-file="${esc(file.url)}" aria-label="Copy link for ${esc(file.originalName)}" title="Copy link">${icon('copy', true)}</button><a class="album-item-btn" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(file.originalName)} in new tab" title="Open original">${icon('external', true)}</a>${deleteControl}</div></div></article>`;
+        return `<article class="album-file album-item" data-album-file="${esc(file.name)}" data-kind="${esc(kind)}">${stageMarkup}<div class="album-item-footer"><div class="album-item-info">${titleEl}<span class="album-item-meta" data-meta>${esc(metaParts.join(' · '))}</span>${processingChip(file)}</div><div class="album-item-actions"><button class="album-item-btn" type="button" data-copy-file="${esc(file.url)}" aria-label="Copy link for ${esc(file.originalName)}" title="Copy link">${icon('copy', true)}</button><a class="album-item-btn" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(file.originalName)} in new tab" title="Open original">${icon('external', true)}</a>${deleteControl}</div></div></article>`;
       };
 
       const renderEmptyState = (filtered = false) => {
@@ -3749,6 +3753,7 @@
 
       updateSummaryAndFilters();
       renderGallery();
+      startProcessingPoll(data.files);
       // Move focus to the album heading? Only if user navigated client-side; keep clean initial state.
     } catch (error) {
       const msg = messageForError(error, 'This album may have moved, or the link might be mistyped.');
