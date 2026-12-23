@@ -987,6 +987,31 @@ jobs:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
       if: matrix.leg.role == 'hub'
+    - name: Deploy frontend Worker to Cloudflare (optional)
+      shell: pwsh
+      if: matrix.leg.role == 'hub'
+      env:
+        CLOUDFLARE_API_TOKEN: '${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}'
+        CLOUDFLARE_ACCOUNT_ID: '1e7a665cee7bac18ddef71d622ba5654'
+      run: |
+        if (-not $env:CLOUDFLARE_API_TOKEN) {
+          Write-Host "::notice::HUB_CLOUDFLARE_API_TOKEN is not set - skipping frontend Worker deploy."
+          exit 0
+        }
+        $ErrorActionPreference = 'Continue'
+        $out = & npx -y wrangler@latest deploy 2>&1 | Tee-Object -Variable lines
+        $lines | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE -eq 0) {
+          Write-Host "Frontend Worker deployed successfully."
+          exit 0
+        }
+        $text = ($lines -join "`n")
+        if ($text -match 'No access to the specified service|Authentication error|code: 10000') {
+          Write-Host "::notice::HUB_CLOUDFLARE_API_TOKEN cannot manage Workers (needs Workers Scripts: Edit + Workers Routes: Edit). Skipping without blocking hub boot."
+          exit 0
+        }
+        Write-Host "::warning::Frontend Worker deploy exited with code $LASTEXITCODE; continuing hub startup."
+        exit 0
     - name: Start control plane and keep alive
       shell: pwsh
       env:
