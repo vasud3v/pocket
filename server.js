@@ -544,6 +544,36 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
   });
 }));
 
+// Lightweight public health/status summary for the /status view and restart banner.
+let serverDraining = false;
+process.once('SIGTERM', () => { serverDraining = true; });
+
+app.get('/api/status', asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const now = Date.now();
+  let registry = 'ok';
+  let nodes = [];
+  try {
+    nodes = await getNodeRegistry();
+  } catch {
+    registry = 'unavailable';
+  }
+  const healthy = nodes.filter(n =>
+    n.status === 'up' && !n.draining && (now - (Number(n.last_heartbeat) || 0)) <= 90_000
+  ).length;
+  res.status(serverDraining ? 503 : 200).json({
+    ok: !serverDraining && registry === 'ok',
+    draining: serverDraining,
+    uptimeSec: Math.round(process.uptime()),
+    registry,
+    nodes: {
+      total: nodes.length,
+      healthy,
+    },
+    at: new Date(now).toISOString(),
+  });
+}));
+
 // Node registry consumed by the Cloudflare Worker for least-loaded routing.
 app.get('/api/nodes', asyncRoute(async (req, res) => {
   let registered = [];

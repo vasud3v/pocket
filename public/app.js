@@ -9,6 +9,22 @@
   // passed through untouched.
   const rawFetch = window.fetch.bind(window);
   const CAPACITY = 'The service is busy right now. Please try again in a couple of minutes.';
+  let restartBanner = null;
+  function setRestartBanner(visible, retryAfterSec = 15) {
+    if (!document.body) return;
+    if (!visible) {
+      if (restartBanner) { restartBanner.remove(); restartBanner = null; }
+      return;
+    }
+    if (!restartBanner) {
+      restartBanner = document.createElement('div');
+      restartBanner.id = 'mwp-restart-banner';
+      restartBanner.setAttribute('role', 'status');
+      restartBanner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;padding:8px 14px;background:#1f2937;color:#f9fafb;font:600 13px/1.3 system-ui,sans-serif;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.25);';
+      document.body.prepend(restartBanner);
+    }
+    restartBanner.textContent = `Server is restarting — retrying automatically in ~${retryAfterSec}s…`;
+  }
   window.fetch = async (...args) => {
     const response = await rawFetch(...args);
     if (response.status === 429 && /text\/html/i.test(response.headers.get('content-type') || '')) {
@@ -17,6 +33,15 @@
         statusText: 'Too Many Requests',
         headers: { 'content-type': 'text/plain; charset=utf-8' },
       });
+    }
+    const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+    if (reqUrl.includes('/api/')) {
+      if (response.status === 503) {
+        const ra = Math.max(5, Number(response.headers.get('retry-after')) || 15);
+        setRestartBanner(true, ra);
+      } else if (response.ok) {
+        setRestartBanner(false);
+      }
     }
     return response;
   };

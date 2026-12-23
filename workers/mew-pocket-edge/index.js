@@ -358,6 +358,23 @@ async function proxyWithResilience(request, url, { media = false } = {}) {
       return new Response(stale.body, { status: 200, headers });
     }
   }
+  const wantsJson = url.pathname.startsWith('/api/')
+    || /application\/json/i.test(request.headers.get('Accept') || '');
+  if (wantsJson) {
+    return new Response(JSON.stringify({
+      error: 'hub_restarting',
+      message: 'The server is starting up. Please try again shortly.',
+      retryAfter: 15,
+    }), {
+      status: 503,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Retry-After': '15',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
   return new Response('The server is starting up. Please try again shortly.', {
     status: 503,
     headers: {
