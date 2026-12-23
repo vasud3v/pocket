@@ -1144,7 +1144,7 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-7">
-<link rel="stylesheet" href="/player.css?v=mewpocket-8">
+<link rel="stylesheet" href="/player.css?v=mewpocket-9">
 </head>
 <body class="watch-page">
 <main>
@@ -1259,7 +1259,7 @@ document.addEventListener('DOMContentLoaded',function(){
   }
 });
 </script>
-<script src="/player-init.js?v=3" defer></script>
+<script src="/player-init.js?v=4" defer></script>
 </body>
 </html>`;
   res.setHeader('X-Content-Type-Options', 'nosniff');

@@ -148,7 +148,7 @@
     try {
       const plyr = new window.Plyr(video, {
         // Exact same control bar everywhere: albums, modal, and /files/<name> watch page.
-        controls: ['play-large', 'current-time', 'duration', 'volume', 'settings', 'fullscreen', 'progress'],
+        controls: ['play-large', 'current-time', 'duration', 'mute', 'volume', 'settings', 'fullscreen', 'progress'],
         speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] },
         seekTime: 10,
         iconUrl: '/vendor/plyr-lucide.svg?v=2',

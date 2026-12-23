@@ -79,8 +79,10 @@
   color: rgba(255, 255, 255, 0.92) !important;
   border: 1px solid rgba(255, 255, 255, 0.2) !important;
   border-radius: 7px !important;
-  padding: 0 9px !important;
-  font: 600 12px/1 system-ui, -apple-system, sans-serif !important;
+  padding: 0 10px !important;
+  font: 600 12px/26px system-ui, -apple-system, sans-serif !important;
+  text-align: center;
+  vertical-align: middle;
   letter-spacing: 0.01em;
   cursor: pointer;
   margin: 0 4px !important;
@@ -170,16 +172,20 @@
   display: flex;
   flex-direction: row-reverse;
   align-items: center;
-  min-width: 112px;
-  max-width: 146px;
+  min-width: 108px;
+  max-width: 148px;
   margin-left: auto;
-  margin-right: 4px;
-  gap: 8px;
+  margin-right: 2px;
+  gap: 6px;
+}
+
+.plyr__controls .plyr__volume [data-plyr="mute"] {
+  flex: 0 0 auto;
 }
 
 .plyr__controls .plyr__volume input[type='range'] {
   flex: 1 1 auto;
-  min-width: 68px;
+  min-width: 66px;
   color: #e5e7eb;
 }
 
