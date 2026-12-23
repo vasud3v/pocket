@@ -1311,7 +1311,7 @@
   }
 
   function renderAlbums() {
-    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>Albums</h1><p>Group files you own into one shareable page. Anyone with its link can view it.</p></div><a class="button button-quiet" href="/user/index.php">My files</a></section><section class="library-card"><div class="library-head"><div><h2>Your albums</h2><p>Each album has a title, an optional note, and selected files.</p></div><button class="button button-dark button-small" id="new-album" aria-expanded="false" aria-controls="album-form-wrap">${icon('album', true)} New album</button></div><div class="bulk-bar" id="album-bulk-bar" role="region" aria-label="Bulk album actions" hidden><label class="bulk-check"><input type="checkbox" id="album-select-all"><span>Select all</span></label><span class="bulk-count" id="album-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="album-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="album-bulk-delete" type="button" disabled>Delete selected</button></div><div class="album-grid" id="album-grid" aria-live="polite"><div class="loading-state" role="status">Loading your albums…</div></div></section><section class="library-card album-form-card" id="album-form-wrap" hidden><div class="library-head"><div><h2 id="album-form-title">Create an album</h2><p>Give it a title, then select at least one file from your library.</p></div></div><form class="album-form" id="album-form"><div class="field-group"><label class="field-label" for="album-title">Album title</label><input class="field" id="album-title" name="title" maxlength="200" required></div><div class="field-group"><label class="field-label" for="album-desc">Description <span class="muted">(optional)</span></label><textarea class="field field-textarea" id="album-desc" name="desc" maxlength="2000" rows="3"></textarea><small class="field-hint">Up to 2,000 characters.</small></div><fieldset id="album-files" class="album-file-picker" tabindex="-1" aria-describedby="album-error"><legend class="field-label">Choose files</legend><div class="loading-state" role="status">Loading your files…</div></fieldset><div id="album-error" class="auth-error" role="alert" aria-live="polite"></div><div class="album-form-actions"><button class="button button-dark" type="submit">Create album ${icon('arrow', true)}</button><button class="button button-quiet" id="cancel-album" type="button">Cancel</button></div></form></section>`;
+    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>Albums</h1><p>Group files you own into one shareable page. Anyone with its link can view it.</p></div><a class="button button-quiet" href="/user/index.php">My files</a></section><section class="library-card"><div class="library-head"><div><h2>Your albums</h2><p>Each album has a title, an optional note, and selected files.</p></div><button class="button button-dark button-small" id="new-album" aria-expanded="false" aria-controls="album-form-wrap">${icon('album', true)} New album</button></div><div class="bulk-bar" id="album-bulk-bar" role="region" aria-label="Bulk album actions" hidden><label class="bulk-check"><input type="checkbox" id="album-select-all"><span>Select all</span></label><span class="bulk-count" id="album-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="album-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="album-bulk-delete" type="button" disabled>Delete selected</button></div><div class="album-grid" id="album-grid" aria-live="polite"><div class="loading-state" role="status">Loading your albums…</div></div></section><section class="library-card album-form-card" id="album-form-wrap" hidden><div class="library-head"><div><h2 id="album-form-title">Create an album</h2><p>Give it a title, then upload new files and/or select existing files from your library.</p></div></div><form class="album-form" id="album-form"><div class="field-group"><label class="field-label" for="album-title">Album title</label><input class="field" id="album-title" name="title" maxlength="200" required></div><div class="field-group"><label class="field-label" for="album-desc">Description <span class="muted">(optional)</span></label><textarea class="field field-textarea" id="album-desc" name="desc" maxlength="2000" rows="3"></textarea><small class="field-hint">Up to 2,000 characters.</small></div><div class="field-group"><label class="field-label" for="album-upload-input">Upload new files <span class="muted">(optional)</span></label><input class="field" id="album-upload-input" type="file" multiple><small class="field-hint" id="album-upload-status">Selected files will be uploaded and added directly to this album.</small></div><fieldset id="album-files" class="album-file-picker" tabindex="-1" aria-describedby="album-error"><legend class="field-label">Or choose existing files</legend><div class="loading-state" role="status">Loading your files…</div></fieldset><div id="album-error" class="auth-error" role="alert" aria-live="polite"></div><div class="album-form-actions"><button class="button button-dark" type="submit">Create album ${icon('arrow', true)}</button><button class="button button-quiet" id="cancel-album" type="button">Cancel</button></div></form></section>`;
     return shell('albums', content, 'Albums');
   }
 
@@ -2383,10 +2383,19 @@
         event.preventDefault(); const form = event.currentTarget;
         if (!form.reportValidity() || form.dataset.submitting === 'true') return;
         const selected = [...form.querySelectorAll('[name="files"]:checked')].map(input => input.value);
-        if (!selected.length) { $('#album-error').textContent = 'Choose at least one file for your album.'; $('#album-files').focus(); return; }
-        const body = new FormData(); body.append('reqtype', 'createalbum'); body.append('userhash', getCookie('userhash')); body.append('title', $('#album-title').value.trim()); body.append('desc', $('#album-desc').value.trim()); body.append('files', selected.join(' '));
-        const button = form.querySelector('button[type="submit"]'); form.dataset.submitting = 'true'; button.disabled = true; button.textContent = 'Creating album…'; $('#album-error').textContent = '';
+        const newFiles = Array.from($('#album-upload-input')?.files || []);
+        if (!selected.length && !newFiles.length) { $('#album-error').textContent = 'Upload at least one file or choose existing files for your album.'; $('#album-files').focus(); return; }
+        const button = form.querySelector('button[type="submit"]');
+        const statusEl = $('#album-upload-status');
+        form.dataset.submitting = 'true'; button.disabled = true; button.textContent = newFiles.length ? 'Uploading files…' : 'Creating album…'; $('#album-error').textContent = '';
         try {
+          if (newFiles.length) {
+            const uploadedNames = await uploadFilesForAlbum(newFiles, msg => { if (statusEl) statusEl.textContent = msg; button.textContent = msg; });
+            for (const n of uploadedNames) { if (!selected.includes(n)) selected.push(n); }
+          }
+          if (!selected.length) throw new Error('No files were uploaded successfully.');
+          button.textContent = 'Creating album…';
+          const body = new FormData(); body.append('reqtype', 'createalbum'); body.append('userhash', getCookie('userhash')); body.append('title', $('#album-title').value.trim()); body.append('desc', $('#album-desc').value.trim()); body.append('files', selected.join(' '));
           const response = await fetch('/user/api.php', { method: 'POST', body }); const result = await response.text();
           if (!response.ok) { $('#album-error').textContent = friendlyServerMessage(result, response) || 'The album could not be created. Check your details and try again.'; form.dataset.submitting = 'false'; button.disabled = false; button.innerHTML = `Create album ${icon('arrow', true)}`; return; }
           // Keep the frontend origin: /a/:short is served by this app and fetches
@@ -2397,6 +2406,25 @@
     } catch (error) { if (error.message !== 'Please sign in.') { const msg = messageForError(error, 'Could not load your albums. Please try again.'); $('#album-grid').innerHTML = `<div class="empty-state"><h3>We couldn't load your albums.</h3><p>${esc(msg)} Your albums have not been changed.</p><button class="button button-quiet" type="button" data-retry>Try again</button></div>`; $('#album-grid [data-retry]')?.addEventListener('click', () => location.reload()); } }
   }
   function getCookie(name) { return document.cookie.split('; ').find(cookie => cookie.startsWith(`${name}=`))?.split('=').slice(1).join('=') || ''; }
+  // Upload one or more files using the existing chunked/large upload pipeline
+  // and return their allocated server filenames so albums can attach them.
+  async function uploadFilesForAlbum(fileList, onStatus) {
+    const userhash = getCookie('userhash');
+    const uploadedNames = [];
+    const list = Array.from(fileList || []);
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: ${f.name}…`);
+      const useLarge = LARGE_UPLOADS && f.size > MAX_FILE_BYTES;
+      const result = useLarge
+        ? await largeUpload(f, { userhash })
+        : await chunkedUpload(f, { userhash });
+      const raw = String((result && (result.url || result.name)) || result || '').trim();
+      const name = raw.split('/').pop().split('?')[0];
+      if (name) uploadedNames.push(name);
+    }
+    return uploadedNames;
+  }
   // Deleting an album uses the plain API's deletealbum reqtype. Ownership is
   // checked server-side; on success the album, its links and the files it owns
   // (storage objects included) are removed, and the server's summary is
@@ -3162,6 +3190,7 @@
           <div class="album-hero-top">
             <a class="album-back" href="${esc(backHref)}">${icon('arrowLeft', true)}<span>${esc(backLabel)}</span></a>
             <div class="album-hero-actions">
+              ${owned ? `<input type="file" id="album-inline-upload" multiple hidden><button class="button button-primary button-small" type="button" id="album-upload-btn">${icon('upload', true)}<span>Upload files</span></button>` : ''}
               <button class="button button-primary button-small" type="button" id="album-copy-link">${icon('link', true)}<span>Copy link</span></button>
               ${owned ? `<button class="button button-quiet button-small album-delete-btn" type="button" id="delete-album">${icon('trash', true)}<span>Delete album</span></button>` : ''}
             </div>
@@ -3200,6 +3229,39 @@
 
       const pageRoot = $('.album-page');
       if (pageRoot) pageRoot.id = 'album-page';
+      const inlineUploadBtn = $('#album-upload-btn');
+      const inlineUploadInput = $('#album-inline-upload');
+      if (inlineUploadBtn && inlineUploadInput) {
+        inlineUploadBtn.onclick = () => inlineUploadInput.click();
+        inlineUploadInput.onchange = async () => {
+          const files = Array.from(inlineUploadInput.files || []);
+          if (!files.length) return;
+          inlineUploadBtn.disabled = true;
+          const labelSpan = inlineUploadBtn.querySelector('span');
+          const origLabel = labelSpan ? labelSpan.textContent : 'Upload files';
+          try {
+            const names = await uploadFilesForAlbum(files, msg => { if (labelSpan) labelSpan.textContent = msg; });
+            if (!names.length) throw new Error('No files were uploaded.');
+            if (labelSpan) labelSpan.textContent = 'Adding to album…';
+            const body = new FormData();
+            body.append('reqtype', 'addtoalbum');
+            body.append('userhash', getCookie('userhash'));
+            body.append('short', short);
+            body.append('files', names.join(' '));
+            const res = await fetch('/user/api.php', { method: 'POST', body });
+            const msg = (await res.text()).trim();
+            if (!res.ok) throw new Error(friendlyServerMessage(msg, res) || 'Could not add files to album.');
+            toast(msg || `Added ${names.length} file(s) to album.`);
+            location.reload();
+          } catch (err) {
+            toast(messageForError(err, 'Upload to album failed. Try again.'), 'error');
+          } finally {
+            inlineUploadInput.value = '';
+            inlineUploadBtn.disabled = false;
+            if (labelSpan) labelSpan.textContent = origLabel;
+          }
+        };
+      }
       const albumView = $('#album-view');
       const albumSummary = $('#album-summary');
       const toolbar = $('#album-toolbar');
