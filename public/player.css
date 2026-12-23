@@ -276,11 +276,10 @@
 
 .plyr.plyr--full-ui .plyr__control--overlaid:hover,
 .plyr.plyr--full-ui .plyr__control--overlaid:focus-visible {
-  background: linear-gradient(160deg, #f9a8d4, #f472b6);
-  border-color: transparent;
-  box-shadow: 0 18px 50px rgba(244, 114, 182, 0.38), 0 0 0 8px rgba(244, 114, 182, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  color: #2a1324;
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  color: #fff;
   transform: translate(-50%, -50%) scale(1.06);
   opacity: 1;
 }
@@ -404,7 +403,7 @@
 }
 
 .plyr__menu__container .plyr__control[role="menuitemradio"][aria-checked="true"]::before {
-  background: #f472b6;
+  background: #e5e7eb;
 }
 
 .plyr__menu__container .plyr__menu__value {
@@ -481,9 +480,9 @@
    -------------------------------------------------------------------------- */
 .mwp-tl {
   --mwp-tl-accent: #f9a8d4;
-  --mwp-tl-accent-deep: #f472b6;
-  --mwp-tl-focus: #fdd5ea;
-  --mwp-tl-ink: #140d1b;
+  --mwp-tl-accent-deep: #e5e7eb;
+  --mwp-tl-focus: #ffffff;
+  --mwp-tl-ink: #0a0a0c;
 }
 
 .mwp-tl__rail {
@@ -501,8 +500,8 @@
 }
 
 .mwp-tl__played {
-  background: linear-gradient(90deg, #f472b6, #f9a8d4);
-  box-shadow: 0 0 12px rgba(244, 114, 182, 0.45);
+  background: #e5e7eb;
+  box-shadow: none;
 }
 
 .mwp-tl__watched {
@@ -588,24 +587,23 @@
 /* --------------------------------------------------------------------------
    Compact album cards
    -------------------------------------------------------------------------- */
+/* Album cards use the exact same minimal bottom-bar player as modal & watch page */
 .album-file .plyr {
-  border-radius: 12px;
+  border-radius: 6px;
 }
 
 .album-file .plyr__controls {
-  flex-wrap: nowrap;
-  padding: 10px 4px 4px;
-  gap: 0;
+  flex-wrap: wrap;
+  padding: 20px 10px 6px;
+  gap: 4px;
 }
 
-/* Compact cards keep a single slim row: play, seek bar, time, loop, settings,
-   fullscreen. No second row, no volume slider, no duration readout. */
 .album-file .plyr__controls .plyr__progress__container {
-  order: 0;
-  flex: 1 1 40px;
-  width: auto;
-  min-width: 40px;
-  margin: 0 2px;
+  order: 99;
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 0;
+  margin: 6px 0 0;
   padding: 0;
 }
 
@@ -622,16 +620,17 @@
 
 .album-file .plyr__controls .plyr__time {
   padding: 0 2px;
-  font-size: 10.5px;
+  font-size: 12.5px;
+  font-weight: 700;
 }
 
 .album-file .plyr__controls .plyr__time--duration,
 .album-file .plyr__controls .plyr__volume {
-  display: none;
+  display: flex;
 }
 
 .album-file .plyr__controls .plyr__time + .plyr__time {
-  display: none;
+  display: block;
 }
 
 .album-file .plyr.plyr--full-ui .plyr__control--overlaid {

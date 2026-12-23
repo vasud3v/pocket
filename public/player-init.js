@@ -146,11 +146,9 @@
     if (!video || video.dataset.plyr === '1' || !window.Plyr) return null;
     video.dataset.plyr = '1';
     try {
-      const compact = Boolean(opts && opts.compact !== undefined ? opts.compact : video.closest('.album-file'));
       const plyr = new window.Plyr(video, {
-        controls: compact
-          ? ['play-large', 'current-time', 'duration', 'mute', 'settings', 'fullscreen', 'progress']
-          : ['play-large', 'current-time', 'duration', 'volume', 'settings', 'fullscreen', 'progress'],
+        // Exact same control bar everywhere: albums, modal, and /files/<name> watch page.
+        controls: ['play-large', 'current-time', 'duration', 'volume', 'settings', 'fullscreen', 'progress'],
         speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] },
         seekTime: 10,
         iconUrl: '/vendor/plyr-lucide.svg?v=2',
