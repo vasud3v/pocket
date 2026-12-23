@@ -466,21 +466,47 @@
   function clearSession(file) {
     writeSessions(readSessions().filter(s => s.key !== fileKey(file)));
   }
+  const RESUME_TTL_MS = 24 * 60 * 60 * 1000;
+  let activeUploadCount = 0;
+  window.addEventListener('beforeunload', event => {
+    if (activeUploadCount > 0) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
   function showResumeHint() {
-    const saved = [...readSessions(), ...(typeof readHfSessions === 'function' ? readHfSessions() : [])];
-    if (!saved.length || document.querySelector('[data-resume-hint]')) return;
+    if (activeUploadCount > 0 || document.querySelector('[data-resume-hint]')) return;
+    const now = Date.now();
+    // Prune stale sessions older than 24h so old/failed uploads never nag forever.
+    const freshChunk = readSessions().filter(s => s && (!s.createdAt || now - s.createdAt < RESUME_TTL_MS));
+    if (freshChunk.length !== readSessions().length) writeSessions(freshChunk);
+    const allHf = typeof readHfSessions === 'function' ? readHfSessions() : [];
+    const freshHf = allHf.filter(s => s && (!s.createdAt || now - s.createdAt < RESUME_TTL_MS));
+    if (typeof writeHfSessions === 'function' && freshHf.length !== allHf.length) writeHfSessions(freshHf);
+    const saved = [...freshChunk, ...freshHf];
+    if (!saved.length) return;
     const hint = document.createElement('div');
     hint.className = 'resume-hint';
     hint.dataset.resumeHint = 'true';
     hint.setAttribute('role', 'status');
     const text = document.createElement('span');
-    text.textContent = `${saved.length} unfinished upload${saved.length === 1 ? '' : 's'}. Select the same file${saved.length === 1 ? '' : 's'} to continue from where you left off.`;
+    text.textContent = `${saved.length} unfinished upload${saved.length === 1 ? '' : 's'}. Select the same file${saved.length === 1 ? '' : 's'} to resume.`;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'button button-quiet button-small';
     button.textContent = 'Choose files';
-    button.addEventListener('click', () => ($('#file-input') || $('#library-file-input'))?.click());
-    hint.append(text, button);
+    button.addEventListener('click', () => ($('#file-input') || $('#library-file-input') || $('#album-inline-upload'))?.click());
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'button button-quiet button-small';
+    dismiss.setAttribute('aria-label', 'Dismiss unfinished uploads');
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', () => {
+      writeSessions([]);
+      if (typeof writeHfSessions === 'function') writeHfSessions([]);
+      hint.remove();
+    });
+    hint.append(text, button, dismiss);
     document.body.append(hint);
     setTimeout(() => hint.remove(), 15000);
   }
@@ -2428,9 +2454,20 @@
       };
       if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: 0% (${f.name})`);
       const useLarge = LARGE_UPLOADS && f.size > MAX_FILE_BYTES;
-      const result = useLarge
-        ? await largeUpload(f, { userhash, onProgress: reportProgress })
-        : await chunkedUpload(f, { userhash, onProgress: reportProgress });
+      activeUploadCount += 1;
+      let result;
+      try {
+        result = useLarge
+          ? await largeUpload(f, { userhash, onProgress: reportProgress })
+          : await chunkedUpload(f, { userhash, onProgress: reportProgress });
+      } catch (err) {
+        if (err && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
+          clearSession(f);
+        }
+        throw err;
+      } finally {
+        activeUploadCount = Math.max(0, activeUploadCount - 1);
+      }
       const raw = String((result && (result.url || result.name)) || result || '').trim();
       const name = raw.split('/').pop().split('?')[0];
       if (name) uploadedNames.push(name);
