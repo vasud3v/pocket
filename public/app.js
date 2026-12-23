@@ -126,6 +126,7 @@
   // a dropped chunk resumes from the byte count the server reports.
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   function withDeadline(signal, ms) {
+    if (!signal) return typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
     if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, AbortSignal.timeout(ms)]);
     return signal;
   }
