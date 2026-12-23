@@ -242,11 +242,30 @@ class HfAccount {
   }
 
   async remove(key) {
+    const cleanKey = String(key);
     try {
-      await this.send('DELETE', { key: String(key) });
+      await this.send('DELETE', { key: cleanKey });
+      return;
     } catch (err) {
       if (err instanceof HfError && err.status === 404) return;
-      throw err;
+      const isAuthErr = err instanceof HfError && (err.status === 403 || /SignatureDoesNotMatch/i.test(err.code || err.message || ''));
+      const hfToken = this.hfToken || process.env.HF_TOKEN || process.env.SUPA_HF_TOKEN || '';
+      if (!isAuthErr || !hfToken || !this.namespace || !this.bucket) throw err;
+      // Fallback: HF Buckets HTTP batch API (deleteFile NDJSON) works when
+      // S3 presigned DELETE is rejected with SignatureDoesNotMatch / 403.
+      const res = await fetch(`https://huggingface.co/api/buckets/${encodeURIComponent(this.namespace)}/${encodeURIComponent(this.bucket)}/batch`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${hfToken}`,
+          'Content-Type': 'application/x-ndjson',
+        },
+        body: `${JSON.stringify({ type: 'deleteFile', path: cleanKey })}\n`,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => '');
+        throw new HfError(`HF bucket batch delete failed (${res.status}): ${text.slice(0, 200)}`, { status: res.status });
+      }
     }
   }
 

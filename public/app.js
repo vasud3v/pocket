@@ -1427,6 +1427,22 @@
   // Attach a compact quality selector inside Plyr's control bar so viewers can
   // switch between Auto / 1080p / 720p / 480p for both HLS and progressive
   // multi-rendition videos.
+  // Persist viewer quality preference across videos; fall back to 720p on slow links.
+  const QUALITY_PREF_KEY = 'mwp_quality';
+  function getSavedQuality() {
+    try {
+      const saved = localStorage.getItem(QUALITY_PREF_KEY);
+      if (saved) return saved;
+    } catch { /* ignore */ }
+    try {
+      const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      if (conn && (conn.saveData || /^(slow-)?2g|3g$/i.test(conn.effectiveType || ''))) return '720';
+    } catch { /* ignore */ }
+    return 'auto';
+  }
+  function saveQuality(val) {
+    try { localStorage.setItem(QUALITY_PREF_KEY, String(val)); } catch { /* ignore */ }
+  }
   function mountQualityControl(plyr, options, getCurrent, onChange) {
     try {
       const container = plyr && plyr.elements && plyr.elements.controls;
@@ -1443,12 +1459,58 @@
         el.textContent = opt.label;
         select.appendChild(el);
       }
-      select.value = String(getCurrent());
-      select.addEventListener('change', () => onChange(select.value));
+      const saved = getSavedQuality();
+      const matchedOpt = saved === 'auto'
+        ? options.find(o => String(o.value) === '-1')
+        : options.find(o => o.label === `${saved}p` || String(o.value) === saved);
+      if (matchedOpt) {
+        select.value = String(matchedOpt.value);
+        onChange(select.value);
+      } else {
+        select.value = String(getCurrent());
+      }
+      select.addEventListener('change', () => {
+        const picked = options.find(o => String(o.value) === String(select.value));
+        saveQuality(picked ? (String(picked.value) === '-1' ? 'auto' : picked.label.replace(/p$/, '')) : 'auto');
+        onChange(select.value);
+      });
       const before = container.querySelector('[data-plyr="fullscreen"]') || null;
       container.insertBefore(select, before);
     } catch { /* quality selector is progressive enhancement */ }
   }
+  // Keyboard-first shortcuts for the active modal player.
+  document.addEventListener('keydown', event => {
+    if (!mediaModalState || !mediaModalState.video) return;
+    const tag = (event.target && event.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (event.target && event.target.isContentEditable)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const video = mediaModalState.video;
+    const key = event.key.toLowerCase();
+    if (key === 'k') {
+      event.preventDefault();
+      if (video.paused) video.play().catch(() => {}); else video.pause();
+    } else if (key === 'j') {
+      event.preventDefault();
+      video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
+    } else if (key === 'l') {
+      event.preventDefault();
+      video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 10);
+    } else if (key === 'm') {
+      event.preventDefault();
+      video.muted = !video.muted;
+    } else if (key === 'f') {
+      event.preventDefault();
+      const fsBtn = mediaModalState.wrap.querySelector('[data-plyr="fullscreen"]');
+      if (fsBtn) fsBtn.click();
+    } else if (key === 'q') {
+      const sel = mediaModalState.wrap.querySelector('.mwp-quality-select');
+      if (sel && sel.options.length > 1) {
+        event.preventDefault();
+        sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length;
+        sel.dispatchEvent(new Event('change'));
+      }
+    }
+  });
   function attachProgressiveQuality(video, plyr) {
     const sources = Array.from(video.querySelectorAll('source[size]'))
       .map(s => ({ height: Number(s.getAttribute('size')) || 0, url: s.getAttribute('src') || '' }))

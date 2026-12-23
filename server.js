@@ -374,6 +374,70 @@ app.get('/api/reclaim', (req, res) => res.json({
   dropped: reclaimState.dropped,
 }));
 
+// Live per-account HF storage usage/free summary (no secrets or keys).
+app.get('/api/storage/usage', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const storage = getStorage();
+  const pool = typeof storage.hfPool === 'function' ? storage.hfPool() : null;
+  if (!pool || !pool.enabled) return res.json({ ok: true, enabled: false, accounts: [] });
+  const accounts = (Array.isArray(pool.accounts) ? pool.accounts : []).map(a => {
+    const usedBytes = Number(pool.usage && pool.usage.get(a.id)) || 0;
+    const quotaBytes = Number(a.quotaBytes) || 0;
+    return {
+      id: a.id,
+      visibility: a.visibility || 'public',
+      usedBytes,
+      quotaBytes,
+      freeBytes: quotaBytes > 0 ? Math.max(0, quotaBytes - usedBytes) : null,
+      usedPct: quotaBytes > 0 ? Number(((usedBytes / quotaBytes) * 100).toFixed(1)) : null,
+    };
+  });
+  return res.json({ ok: true, enabled: true, accounts, at: new Date().toISOString() });
+});
+
+// Admin/service-guarded failed conversion inspection & retry.
+function isOpsAuthorized(req) {
+  const secret = process.env.NODE_UPLOAD_SECRET;
+  const adminToken = process.env.ADMIN_TOKEN;
+  const gotSecret = req.get('X-Catbox-Secret') || '';
+  const gotAdmin = req.get('X-Admin-Token') || '';
+  if (secret && gotSecret && gotSecret === secret) return true;
+  if (adminToken && gotAdmin && gotAdmin === adminToken) return true;
+  return false;
+}
+
+app.get('/api/conversions/failed', asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isOpsAuthorized(req)) return res.status(401).json({ error: 'Unauthorized.' });
+  const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+  try {
+    if (typeof db.listFailedConversions === 'function') {
+      const items = await db.listFailedConversions(limit);
+      return res.json({ ok: true, count: items.length, items });
+    }
+    return res.json({ ok: true, count: 0, items: [] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+}));
+
+app.post('/api/conversions/retry', express.json({ limit: '64kb' }), asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isOpsAuthorized(req)) return res.status(401).json({ error: 'Unauthorized.' });
+  const names = Array.isArray(req.body && req.body.names)
+    ? req.body.names.map(n => String(n || '').trim()).filter(Boolean).slice(0, 50)
+    : [];
+  if (!names.length) return res.status(400).json({ error: 'names[] required' });
+  let retried = 0;
+  for (const name of names) {
+    try {
+      await db.setFilePreview(name, { status: 'pending' });
+      retried += 1;
+    } catch { /* skip missing/failed row */ }
+  }
+  return res.json({ ok: true, retried, requested: names.length });
+}));
+
 // Seek-bar hover storyboards: JSON metadata (202 while the sheet is being
 // rendered) and the sprite sheet image itself. See src/storyboard.js.
 app.get('/api/storyboard/:name', asyncRoute(storyboard.handleMeta));
