@@ -581,37 +581,58 @@ async function uploadFile(account, key, mime, localPath, { onProgress } = {}) {
   const total = Math.max(1, Math.ceil(size / partSize));
   // Several parts in flight: a 700 MB conversion used to go up one part at a
   // time, which is what turned the last stage into ten silent minutes.
-  const lanes = Math.max(1, Math.min(6, Number(config.large.partConcurrency) || 4));
+  const lanes = Math.max(1, Math.min(4, Number(config.large.partConcurrency) || 4));
   const parts = [];
   const handle = await fsp.open(localPath, 'r');
   let failed = null;
   let finished = 0;
+  // 8 MiB parts should finish well within this window on any usable link.
+  // Keep it tight so a stalled HF endpoint fails fast instead of pinning a job
+  // in "upload 0%" for tens of minutes (the bug seen on long .ts remuxes).
+  const PART_TIMEOUT_MS = Math.max(90 * 1000, Math.min(4 * MINUTE, Math.round((partSize / (1024 * 1024)) * 8 * 1000)));
+  const withTimeout = (promise, ms, label) => {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  };
   try {
     const uploadPart = async number => {
       const offset = (number - 1) * partSize;
       const len = Math.min(partSize, size - offset);
       const buf = Buffer.alloc(len);
       await handle.read(buf, 0, len, offset);
+      let lastErr = null;
       for (let attempt = 0; attempt < 3; attempt++) {
-        const url = account.presignPart(key, uploadId, number);
-        const res = await fetch(url, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: buf,
-          signal: AbortSignal.timeout(10 * MINUTE),
-        });
-        if (res.status === 200) {
-          finished += 1;
-          if (typeof onProgress === 'function') onProgress((finished / total) * 100);
-          return { number, etag: res.headers.get('etag') };
+        try {
+          const url = account.presignPart(key, uploadId, number);
+          const res = await withTimeout(fetch(url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: buf,
+            signal: AbortSignal.timeout(PART_TIMEOUT_MS),
+          }), PART_TIMEOUT_MS + 5000, `derivative part ${number} upload`);
+          if (res.status === 200) {
+            finished += 1;
+            if (typeof onProgress === 'function') onProgress((finished / total) * 100);
+            return { number, etag: res.headers.get('etag') };
+          }
+          lastErr = new Error(`derivative part ${number} failed (${res.status})`);
+          // Retry on transient 4xx (expired presign / throttling) and 5xx.
+          if (res.status >= 400 && res.status < 500 && ![408, 409, 425, 429].includes(res.status) && attempt === 2) {
+            throw lastErr;
+          }
+        } catch (err) {
+          lastErr = err && err.name === 'AbortError'
+            ? new Error(`derivative part ${number} timed out after ${Math.round(PART_TIMEOUT_MS / 1000)}s`)
+            : err;
+          if (attempt === 2) throw lastErr;
         }
-        // A presigned part URL can expire mid-upload on a slow link; a fresh
-        // signature and one retry is cheaper than restarting the whole file.
-        if (res.status >= 400 && res.status < 500 && attempt === 2) {
-          throw new Error(`derivative part ${number} failed (${res.status})`);
-        }
+        await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
       }
-      throw new Error(`derivative part ${number} failed`);
+      throw lastErr || new Error(`derivative part ${number} failed`);
     };
 
     let next = 1;
@@ -630,6 +651,9 @@ async function uploadFile(account, key, mime, localPath, { onProgress } = {}) {
     };
     await Promise.all(Array.from({ length: Math.min(lanes, total) }, worker));
     if (failed) throw failed;
+  } catch (err) {
+    try { if (typeof account.abort === 'function') await account.abort(key, uploadId); } catch { /* best-effort */ }
+    throw err;
   } finally {
     await handle.close();
   }
@@ -1111,18 +1135,17 @@ async function deriveOnce(job) {
       height: probe && probe.height ? probe.height : null,
       key: primary.key || previewKey, mime: plan.previewMime, size: primarySize, url: primary.url,
     }];
-    // Reclaim the original after a lossless remux OR after a completed encode
-    // whose preview is stored at a DISTINCT object key (never drop an adopted
+    // Reclaim the original after a successful remux or encode whose playable
+    // preview is stored at a DISTINCT object key (never drop an adopted
     // object_key that IS the top rendition!). Metadata is updated before the
     // original is removed so links never 404.
     // Set KEEP_ORIGINAL_AFTER_ENCODE=1 to opt out and keep raw originals.
-    const audioCopied = !probe || !probe.audioCodecs || probe.audioCodecs.length === 0
-      || probe.audioCodecs.every(c => c === 'aac' || c === 'mp3');
     const keepOriginalAfterEncode = process.env.KEEP_ORIGINAL_AFTER_ENCODE === '1';
     const distinctPreviewKey = Boolean(primary.key || previewKey) && (primary.key || previewKey) !== key;
-    const dropOriginal = distinctPreviewKey && (
-      (mode === 'remux' && audioCopied)
-      || (mode === 'encode' && !keepOriginalAfterEncode && primarySize > 0)
+    // A remux can still transcode audio to AAC for MP4 compatibility; the MP4 is
+    // the complete playable replacement, so the original container is redundant.
+    const dropOriginal = distinctPreviewKey && !keepOriginalAfterEncode && (
+      mode === 'remux' || (mode === 'encode' && primarySize > 0)
     );
     let totalSize = primarySize;
     const locals = new Map();
