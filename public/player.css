@@ -9,66 +9,67 @@
    ========================================================================== */
 
 .plyr {
-  --plyr-color-main: #ff3d3d;
-  --plyr-video-control-color: #fff;
-  --plyr-video-control-color-hover: #fff;
-  --plyr-video-control-background-hover: rgba(255, 61, 61, 0.22);
+  --plyr-color-main: #e5e7eb;
+  --plyr-video-control-color: #f3f4f6;
+  --plyr-video-control-color-hover: #ffffff;
+  --plyr-video-control-background-hover: rgba(255, 255, 255, 0.1);
   --plyr-video-controls-background: none;
   --plyr-control-spacing: 8px;
-  --plyr-control-icon-size: 20px;
-  --plyr-control-radius: 999px;
+  --plyr-control-icon-size: 19px;
+  --plyr-control-radius: 6px;
   --plyr-font-size-base: 13px;
   --plyr-font-size-small: 12px;
-  --plyr-font-size-time: 12.5px;
-  --plyr-font-weight-regular: 600;
-  --plyr-range-thumb-height: 13px;
-  --plyr-range-thumb-background: #ff3d3d;
-  --plyr-range-thumb-shadow: 0 1px 6px rgba(255, 61, 61, 0.55), 0 0 0 2px #fff;
-  --plyr-range-track-height: 4px;
-  --plyr-range-fill-background: #ff3d3d;
-  --plyr-focus-visible-color: #ff6b6b;
-  --plyr-menu-background: rgba(14, 14, 18, 0.96);
+  --plyr-font-size-time: 13px;
+  --plyr-font-weight-regular: 700;
+  --plyr-range-thumb-height: 11px;
+  --plyr-range-thumb-background: #d1d5db;
+  --plyr-range-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  --plyr-range-track-height: 3px;
+  --plyr-range-fill-background: #e5e7eb;
+  --plyr-focus-visible-color: #ffffff;
+  --plyr-menu-background: rgba(12, 12, 15, 0.96);
   --plyr-menu-color: #fff;
-  --plyr-menu-radius: 12px;
-  --plyr-menu-shadow: 0 18px 50px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --plyr-menu-radius: 10px;
+  --plyr-menu-shadow: 0 18px 50px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.1);
   --plyr-menu-arrow-size: 5px;
   --plyr-menu-arrow-color: rgba(255, 255, 255, 0.45);
   --plyr-menu-back-border-color: rgba(255, 255, 255, 0.12);
   --plyr-menu-back-border-shadow-color: transparent;
-  --plyr-control-toggle-checked-background: #ff3d3d;
-  --plyr-tooltip-background: rgba(14, 14, 18, 0.96);
+  --plyr-control-toggle-checked-background: #e5e7eb;
+  --plyr-tooltip-background: rgba(12, 12, 15, 0.96);
   --plyr-tooltip-color: #fff;
-  --plyr-tooltip-radius: 8px;
+  --plyr-tooltip-radius: 6px;
   --plyr-tooltip-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   position: relative;
   overflow: hidden;
-  border-radius: 12px;
-  background: #050507;
+  border-radius: 6px;
+  background: #000;
   color: #fff;
   font-family: inherit;
   font-variant-numeric: tabular-nums;
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Inline quality pill styled to match the crimson-accented dark bar */
+/* Minimal monochrome inline quality selector (matches the clean bar) */
 .plyr .mwp-quality-select {
   appearance: none;
   -webkit-appearance: none;
-  background: rgba(255, 61, 61, 0.16) !important;
-  color: #fff !important;
-  border: 1px solid rgba(255, 61, 61, 0.48) !important;
-  border-radius: 999px !important;
-  padding: 2px 10px !important;
-  font: 700 11.5px/1.2 system-ui, -apple-system, sans-serif !important;
+  background: transparent !important;
+  color: #e5e7eb !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  border-radius: 5px !important;
+  padding: 2px 7px !important;
+  font: 600 11.5px/1.2 system-ui, -apple-system, sans-serif !important;
   cursor: pointer;
-  margin: 0 4px !important;
-  height: 26px !important;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  margin: 0 2px !important;
+  height: 24px !important;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .plyr .mwp-quality-select:hover,
 .plyr .mwp-quality-select:focus-visible {
-  background: #ff3d3d !important;
-  border-color: #ff3d3d !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+  border-color: rgba(255, 255, 255, 0.48) !important;
+  color: #fff !important;
   outline: none;
 }
 .plyr .mwp-quality-select option {
@@ -111,15 +112,66 @@
   transition: opacity 0.28s ease, transform 0.28s ease;
 }
 
-/* Seek bar gets the whole top row, controls sit underneath. */
+/* Controls above, thin full-width seek bar pinned below right along the bottom edge. */
+.plyr__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 28px 12px 6px;
+  border-radius: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0.55) 45%,
+    rgba(0, 0, 0, 0.92) 100%
+  );
+  color: #fff;
+  text-align: left;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
 .plyr__controls .plyr__progress__container {
-  order: -1;
+  order: 99;
   flex: 0 0 100%;
   width: 100%;
   max-width: none;
-  margin: 0 0 2px;
-  padding: 0 2px;
+  margin: 6px 0 0;
+  padding: 0;
   box-sizing: border-box;
+}
+
+.plyr__controls .plyr__volume {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  min-width: 96px;
+  max-width: 132px;
+  margin-left: auto;
+  margin-right: 4px;
+  gap: 6px;
+}
+
+.plyr__controls .plyr__volume input[type='range'] {
+  flex: 1 1 auto;
+  min-width: 58px;
+  color: #d1d5db;
+}
+
+.plyr__controls .plyr__time {
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+  color: #f9fafb;
+}
+
+.plyr__controls .plyr__progress input[type='range']::-webkit-slider-runnable-track {
+  background: rgba(255, 255, 255, 0.25);
+  height: 3px;
+}
+.plyr__controls .plyr__progress:hover input[type='range']::-webkit-slider-runnable-track {
+  height: 5px;
 }
 
 .plyr__controls > .plyr__controls__item {
