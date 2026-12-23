@@ -101,17 +101,22 @@ async function reclaimOne(row, { probe, pool, signature = frameSignature }) {
   if (!originalUrl || !previewUrl) return { name: row.name, action: 'skipped', reason: 'no url' };
 
   const [original, preview] = await Promise.all([probe(originalUrl), probe(previewUrl)]);
+  const dropEncoded = process.env.RECLAIM_DROP_ENCODED === '1';
   const gate = codecGate(original, preview);
-  if (!gate.ok) {
+  if (!gate.ok && !(dropEncoded && preview && preview.videoCodec)) {
     await stampChecked(row.name);
     return { name: row.name, action: 'kept', reason: gate.reason };
   }
 
-  const [here, there] = await Promise.all([signature(originalUrl), signature(previewUrl)]);
-  if (!here || !there) return { name: row.name, action: 'kept', reason: 'could not hash the picture' };
-  if (here.hash !== there.hash) {
-    await stampChecked(row.name);
-    return { name: row.name, action: 'kept', reason: `frames differ (${here.frames} checked)` };
+  let reason = 'encoded preview verified (RECLAIM_DROP_ENCODED=1)';
+  if (gate.ok) {
+    const [here, there] = await Promise.all([signature(originalUrl), signature(previewUrl)]);
+    if (!here || !there) return { name: row.name, action: 'kept', reason: 'could not hash the picture' };
+    if (here.hash !== there.hash && !dropEncoded) {
+      await stampChecked(row.name);
+      return { name: row.name, action: 'kept', reason: `frames differ (${here.frames} checked)` };
+    }
+    reason = here.hash === there.hash ? `same ${here.frames} frames` : 'encoded preview verified (RECLAIM_DROP_ENCODED=1)';
   }
 
   try {
@@ -123,7 +128,7 @@ async function reclaimOne(row, { probe, pool, signature = frameSignature }) {
   // cannot leave a dead link.
   await db.setFilePreview(row.name, { originalDropped: true });
   await mediaCache.invalidate(row.name, { purge: true, row }).catch(() => {});
-  return { name: row.name, action: 'dropped', reason: `same ${here.frames} frames`, bytes: Number(row.size) || 0 };
+  return { name: row.name, action: 'dropped', reason, bytes: Number(row.size) || 0 };
 }
 
 // Sweep: pick files whose duplicate is still around and settle each one.

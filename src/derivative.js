@@ -1433,10 +1433,26 @@ function enqueueDerive(job) {
     }
     return false;
   }
+  // Priority scoring: small files (< 50 MiB) encode first for fast wins;
+  // aging boost (+1 per 30 min waiting) prevents large files from starving.
+  job._enqueuedAt = Date.now();
+  const priorityOf = (item, now) => {
+    const size = Number(item && item.size) || 0;
+    const base = Number(item && item.priority) || 0;
+    const smallBonus = size > 0 && size <= 50 * 1024 * 1024 ? 2 : (size > 0 && size <= 200 * 1024 * 1024 ? 1 : 0);
+    const waitMins = Math.max(0, (now - (item && item._enqueuedAt || now)) / 60_000);
+    const ageBonus = Math.floor(waitMins / 30);
+    return base + smallBonus + ageBonus;
+  };
+  const insertSorted = queue => {
+    queue.push(job);
+    const now = Date.now();
+    queue.sort((a, b) => priorityOf(b, now) - priorityOf(a, now) || ((a._enqueuedAt || 0) - (b._enqueuedAt || 0)));
+  };
   // Unplayable work jumps the line: it is the difference between a file that
   // opens and one that does not.
-  if (droppable) optQueue.push(job);
-  else mustQueue.push(job);
+  if (droppable) insertSorted(optQueue);
+  else insertSorted(mustQueue);
   try { progress.set(key, { phase: 'queued' }); } catch { /* best-effort */ }
   // Durable copy: if this process dies before the job finishes, the next
   // session finds the row and resumes it (segments included). The pool starts
