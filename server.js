@@ -1259,7 +1259,7 @@ document.addEventListener('DOMContentLoaded',function(){
   }
 });
 </script>
-<script src="/player-init.js?v=4" defer></script>
+<script src="/player-init.js?v=5" defer></script>
 </body>
 </html>`;
   res.setHeader('X-Content-Type-Options', 'nosniff');

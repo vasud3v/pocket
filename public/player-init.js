@@ -158,10 +158,53 @@
       });
       attachHlsPlayer(video, plyr);
       if (window.MewTimeline) window.MewTimeline.attach(video);
+      applyStoryboardPoster(video);
       return plyr;
     } catch {
       return null;
     }
+  }
+
+  // Reuse an already-generated storyboard sprite sheet tile as the video's
+  // initial poster frame (zero extra ffmpeg work or HF storage).
+  function applyStoryboardPoster(video) {
+    try {
+      if (!video || video.getAttribute('poster')) return;
+      const name = (video.getAttribute('data-mwp-file') || '').trim();
+      if (!name) return;
+      fetch(`/api/storyboard/${encodeURIComponent(name)}`, { cache: 'force-cache' })
+        .then(res => (res.status === 200 ? res.json() : null))
+        .then(meta => {
+          if (!meta || video.getAttribute('poster')) return;
+          const sheetUrl = Array.isArray(meta.sheets) && meta.sheets[0]
+            ? meta.sheets[0]
+            : (meta.sheetUrl || `/api/storyboard/${encodeURIComponent(name)}/sheet.jpg?i=0${meta.version ? `&v=${encodeURIComponent(meta.version)}` : ''}`);
+          const cols = Math.max(1, Number(meta.cols) || 5);
+          const rows = Math.max(1, Number(meta.rows) || 5);
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            try {
+              const tw = Math.floor(img.naturalWidth / cols);
+              const th = Math.floor(img.naturalHeight / rows);
+              if (!(tw > 0 && th > 0)) return;
+              // Pick tile 1 (slightly past frame 0 to avoid black intro frames).
+              const tileIdx = cols * rows > 2 ? 1 : 0;
+              const cx = (tileIdx % cols) * tw;
+              const cy = Math.floor(tileIdx / cols) * th;
+              const canvas = document.createElement('canvas');
+              canvas.width = tw;
+              canvas.height = th;
+              canvas.getContext('2d').drawImage(img, cx, cy, tw, th, 0, 0, tw, th);
+              if (!video.getAttribute('poster')) {
+                video.setAttribute('poster', canvas.toDataURL('image/jpeg', 0.85));
+              }
+            } catch { /* cross-origin canvas fallback ignored */ }
+          };
+          img.src = sheetUrl;
+        })
+        .catch(() => {});
+    } catch { /* poster is progressive enhancement */ }
   }
 
   function scan(root) {
