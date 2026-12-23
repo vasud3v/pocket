@@ -960,7 +960,8 @@ async function deriveOnce(job) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-deriv-'));
   try {
     const input = path.join(dir, plan.kind === 'video' ? 'source.mov' : 'source.heic');
-    const output = path.join(dir, `out.${plan.previewExt}`);
+    const outExt = plan.previewExt || (plan.kind === 'image' ? 'jpg' : 'mp4');
+    const output = path.join(dir, `out.${outExt}`);
     // Bytes on disk against the expected size is an honest download percentage
     // for both storage paths, without threading a counter through each fetcher.
     const expected = Number(job.size) || 0;
