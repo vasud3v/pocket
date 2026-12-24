@@ -53,7 +53,7 @@ const DEFAULTS = {
   API_URL: 'https://api.mew-pocket.de5.net/api/config',
   SUPABASE_HEALTH_URL: 'https://supabase.mew-pocket.de5.net/auth/v1/health',
   // Consolidated fleet: every service is a leg of catbox-fleet.yml, selected
-  // via the `legs` dispatch input (a JSON array of {grp, role, idx, os}).
+  // via the `roles` dispatch input ("supabase", "hub", "spoke-1".."spoke-5").
   REPO_HUB: 'vasud3v/pocket',
   WORKFLOW_HUB: 'catbox-fleet.yml',
   REPO_SUPABASE: 'vasud3v/pocket',
@@ -85,22 +85,38 @@ function cfg(env) {
 // Fleet legs are matrix JOBS ("session (spoke-1)"), not separate workflows, so
 // "is this leg active" means: some non-completed fleet run has a job with that
 // name in a pre-start/running state. Checks the 5 most recent fleet runs.
-async function activeLeg(env, repo, leg) {
+// Fetch active legs across all non-completed fleet runs in ONE pass so a tick
+// stays well under Cloudflare's 50-subrequest free-plan cap instead of calling
+// /runs + /jobs repeatedly per leg (which hit 36+ subrequests with 2 runs).
+async function getActiveLegs(env, repo) {
   const runsRes = await ghFetch(env, `/repos/${repo}/actions/workflows/${cfg(env).WORKFLOW_SPOKES}/runs?per_page=20`);
   if (runsRes.status !== 200 || !runsRes.body || !Array.isArray(runsRes.body.workflow_runs)) {
-    return { active: false, unknown: true, status: runsRes.status };
+    return { active: new Set(), unknown: true, status: runsRes.status };
   }
+  const active = new Set();
   for (const run of runsRes.body.workflow_runs) {
     if (run.status === 'completed') continue;
     const jobsRes = await ghFetch(env, `/repos/${repo}/actions/runs/${run.id}/jobs?per_page=20`);
     if (jobsRes.status !== 200 || !jobsRes.body || !Array.isArray(jobsRes.body.jobs)) {
-      return { active: false, unknown: true, status: jobsRes.status };
+      return { active, unknown: true, status: jobsRes.status };
     }
-    if (jobsRes.body.jobs.some(j => j.name === `session (${leg})` && j.status !== 'completed')) {
-      return { active: true };
+    for (const j of jobsRes.body.jobs) {
+      if (j.status === 'completed') continue;
+      const m = /^session\s*\(([^)]+)\)$/.exec(j.name || '');
+      if (m) active.add(m[1]);
     }
   }
-  return { active: false };
+  return { active, unknown: false };
+}
+
+async function activeLeg(env, repo, leg, cache = null) {
+  if (cache) {
+    if (cache.unknown) return { active: false, unknown: true, status: cache.status };
+    return { active: cache.active.has(leg) };
+  }
+  const snapshot = await getActiveLegs(env, repo);
+  if (snapshot.unknown) return { active: false, unknown: true, status: snapshot.status };
+  return { active: snapshot.active.has(leg) };
 }
 
 /* ------------------------------- probing -------------------------------- */
@@ -136,7 +152,7 @@ async function ghFetch(env, path, init = {}) {
   const response = await fetch(`https://api.github.com${path}`, {
     ...init,
     headers: {
-      Authorization: `Bearer ${env.GH_TOKEN}`,
+      Authorization: `Bearer ${String(env.GH_TOKEN || '').trim()}`,
       Accept: 'application/vnd.github+json',
       'User-Agent': 'mewpocket-watchman',
       ...(init.body ? {'Content-Type': 'application/json'} : {}),
@@ -150,10 +166,10 @@ async function ghFetch(env, path, init = {}) {
   return { status: response.status, body, headers: response.headers };
 }
 
-// Legacy title matcher for the pre-fleet workflows (a run's display title was
-// `Catbox spokes (bot-1,bot-2)` or `(all)`). Fleet legs are matched per JOB by
-// activeLeg (`session (<leg>)`) instead; this stays only for callers that
-// still pass a matchTitle.
+// A matrix run's display title is `Catbox spokes (bot-1,bot-2)` or
+// `Catbox spokes (all)` (see run-name in catbox-fleet.yml). A run counts as
+// active for a node when its title covers that node; this keeps recovery of
+// one dead spoke from being blocked by the other spokes' healthy sessions.
 function runCoversNode(title, nodeId) {
   const t = String(title || '');
   if (/\(all\)/i.test(t)) return true;
@@ -224,29 +240,111 @@ async function dispatchWorkflow(env, repo, workflow, inputs = null) {
 }
 
 /* --------------------------------- state -------------------------------- */
-// KV writes are rationed (free tier: 1,000/day), so only transitions and
-// dispatches are persisted. A missing/failed read fails open: dispatch
-// decisions remain safe because the GitHub active-run check and the lock
-// still gate every dispatch.
+// KV writes are rationed (free tier: 1,000/day; the cron alone ticks 1,440x/day),
+// so state is WRITE-COALESCED: a key is persisted only when its JSON actually
+// changed, within an hourly budget, and every value is mirrored in an
+// in-process cache that also serves reads when KV itself fails. Before this,
+// any loop that rebuilt state every tick (a down-transition when reads came
+// back empty, dispatch failures, backoff refreshes) burned the daily quota
+// within hours — after which ALL writes failed silently and state vanished
+// between ticks (observed 2026-12-22: backoff written at :14, gone by :20).
+
+const MEM = { state: new Map(), lastWritten: new Map(), dirty: new Set() };
+// 40/hour ≈ 960/day: keeps a safety margin under the 1,000/day hard cap even
+// in a full outage, while still allowing a 6-leg fleet to transition freely.
+const WRITE_BUDGET_PER_HOUR = 40;
+let writeTokens = 40; // refilled hourly (see refillWriteBudget)
+let writeWindowStart = 0;
+let kvWriteFailures = 0;
+
+function refillWriteBudget() {
+  const now = Date.now();
+  if (!writeWindowStart || now - writeWindowStart >= 3_600_000) {
+    writeWindowStart = now;
+    writeTokens = 40;
+  }
+}
+
+function kvStats() {
+  return { budgetLeft: writeTokens, dirtyQueued: MEM.dirty.size, writeFailures: kvWriteFailures };
+}
 
 async function getState(env, key) {
+  const cacheKey = `state:${key}`;
   try {
-    const raw = await env.STATE.get(`state:${key}`, 'json');
-    return raw && typeof raw === 'object' ? raw : {};
-  } catch { return {}; }
+    const raw = await env.STATE.get(cacheKey, 'json');
+    if (raw && typeof raw === 'object') {
+      MEM.state.set(cacheKey, raw);
+      MEM.lastWritten.set(cacheKey, JSON.stringify(raw));
+      MEM.dirty.delete(cacheKey);
+      return raw;
+    }
+  } catch { /* fall through to the in-process mirror */ }
+  // KV read failed: the mirror keeps down-since/backoff decisions stable
+  // instead of resetting to {} (which used to re-trigger writes every tick).
+  return MEM.state.get(cacheKey) || {};
 }
 
 async function putState(env, key, value) {
-  try { await env.STATE.put(`state:${key}`, JSON.stringify(value)); } catch { /* non-fatal */ }
+  const cacheKey = `state:${key}`;
+  const body = JSON.stringify(value);
+  MEM.state.set(cacheKey, value);
+  // Change-detection: an identical payload is a no-op. This is the fix for the
+  // runaway: without it every repeated transition/dispatch-failure counted
+  // against the daily quota even though nothing actually changed.
+  if (MEM.lastWritten.get(cacheKey) === body) return true;
+  if (MEM.dirty.has(cacheKey)) return false; // already queued; flushDirty retries
+  refillWriteBudget();
+  if (writeTokens <= 0) { MEM.dirty.add(cacheKey); return false; }
+  try {
+    await env.STATE.put(cacheKey, body);
+    writeTokens--;
+    MEM.lastWritten.set(cacheKey, body);
+    return true;
+  } catch (err) {
+    kvWriteFailures++;
+    MEM.dirty.add(cacheKey);
+    // Visible this time: silent KV failures are how the quota burn went
+    // unnoticed (the old catch{} hid even total write loss).
+    console.error(`[state] KV put failed for ${cacheKey} (queued for retry): ${String(err && err.message || err).slice(0, 120)}`);
+    return false;
+  }
+}
+
+async function flushDirty(env) {
+  for (const cacheKey of [...MEM.dirty]) {
+    refillWriteBudget();
+    if (writeTokens <= 0) return;
+    const value = MEM.state.get(cacheKey);
+    if (value === undefined) { MEM.dirty.delete(cacheKey); continue; }
+    try {
+      await env.STATE.put(cacheKey, JSON.stringify(value));
+      writeTokens--;
+      MEM.lastWritten.set(cacheKey, JSON.stringify(value));
+      MEM.dirty.delete(cacheKey);
+    } catch { return; }
+  }
 }
 
 async function acquireLock(env, key, ttlSeconds) {
   try {
     const existing = await env.STATE.get(`lock:${key}`);
     if (existing) return false;
+    refillWriteBudget();
+    if (writeTokens <= 0) return false;
     await env.STATE.put(`lock:${key}`, String(Date.now()), { expirationTtl: ttlSeconds });
+    writeTokens--;
     return true;
-  } catch { return false; } // fail closed on KV errors: skip this tick's dispatch
+  } catch (err) {
+    console.error(`[state] KV lock put failed for lock:${key}: ${String(err && err.message || err).slice(0, 120)}`);
+    return false;
+  } // fail closed on KV errors: skip this tick's dispatch
+}
+
+async function releaseLock(env, key) {
+  try {
+    await env.STATE.delete(`lock:${key}`);
+  } catch { /* TTL is the fallback */ }
 }
 
 /* -------------------------------- alerts -------------------------------- */
@@ -363,15 +461,17 @@ async function dispatchFleet(env, cfgOut, pending) {
   const now = Date.now();
   const actions = [];
   const ready = [];
+  const failBackoffMs = 30 * 60_000;
   for (const p of pending) {
     const state = await getState(env, p.name);
     if (state.ghBackoffUntil && now < state.ghBackoffUntil) {
       actions.push(`${p.name}: skipping (GitHub token backoff until ${new Date(state.ghBackoffUntil).toISOString()})`);
       continue;
     }
-    if (state.lastDispatchAt && now - state.lastDispatchAt < Number(cfgOut.MIN_DISPATCH_INTERVAL_MS)) {
-      const wait = Math.ceil((Number(cfgOut.MIN_DISPATCH_INTERVAL_MS) - (now - state.lastDispatchAt)) / 60000);
-      actions.push(`${p.name}: down, but dispatched recently — backoff ${wait} min`);
+    const minWait = state.lastError ? failBackoffMs : Number(cfgOut.MIN_DISPATCH_INTERVAL_MS);
+    if (state.lastDispatchAt && now - state.lastDispatchAt < minWait) {
+      const wait = Math.ceil((minWait - (now - state.lastDispatchAt)) / 60000);
+      actions.push(`${p.name}: ${state.lastError ? 'last dispatch failed' : 'dispatched recently'} — backoff ${wait} min`);
       continue;
     }
     ready.push({ ...p, state });
@@ -381,31 +481,45 @@ async function dispatchFleet(env, cfgOut, pending) {
     actions.push('fleet: another tick holds the dispatch lock');
     return actions;
   }
-  // Re-check after the lock: a parallel tick may have dispatched meanwhile.
-  const still = [];
-  for (const p of ready) {
-    const act = await activeLeg(env, cfgOut.REPO_HUB, p.leg.grp);
-    if (act.unknown) { actions.push(`${p.name}: unknown run state — not dispatching`); continue; }
-    if (act.active) {
-      await putState(env, p.name, { ...p.state, downSince: null, lastSeenActiveAt: now });
-      actions.push(`${p.name}: run became active after lock`);
-      continue;
+  try {
+    // Single post-lock snapshot instead of one /runs + /jobs sweep per leg.
+    const legSnap = await getActiveLegs(env, cfgOut.REPO_HUB);
+    const still = [];
+    for (const p of ready) {
+      const act = await activeLeg(env, cfgOut.REPO_HUB, p.leg.grp, legSnap);
+      if (act.unknown) { actions.push(`${p.name}: unknown run state — not dispatching`); continue; }
+      if (act.active) {
+        await putState(env, p.name, { ...p.state, downSince: null, lastSeenActiveAt: now });
+        actions.push(`${p.name}: run became active after lock`);
+        continue;
+      }
+      still.push(p);
     }
-    still.push(p);
-  }
-  if (!still.length) return actions;
-  const legs = still.map(p => p.leg);
-  const result = await dispatchWorkflow(env, cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, { legs: JSON.stringify(legs) });
-  for (const p of still) {
-    if (result.ok) {
-      await putState(env, p.name, { ...p.state, lastDispatchAt: now, downSince: p.state.downSince || now, lastError: null });
-      actions.push(`${p.name}: DISPATCHED ${cfgOut.REPO_HUB} (${cfgOut.WORKFLOW_HUB}) legs=${legs.map(l => l.grp).join('+')}`);
-    } else {
-      await putState(env, p.name, { ...p.state, lastDispatchAt: now, lastError: `dispatch ${result.status}: ${result.error || ''}`.slice(0, 200) });
-      actions.push(`${p.name}: dispatch failed (HTTP ${result.status})`);
+    if (!still.length) return actions;
+    // Always dispatch ONE consolidated full-fleet run so only a single
+    // MewPocket fleet session workflow run exists at a time.
+    const fullLegs = [
+      FLEET_LEGS.supabase,
+      FLEET_LEGS.hub,
+      FLEET_LEGS['spoke-1'],
+      FLEET_LEGS['spoke-2'],
+      FLEET_LEGS['spoke-3'],
+      FLEET_LEGS['spoke-4'],
+    ];
+    const result = await dispatchWorkflow(env, cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, { legs: JSON.stringify(fullLegs) });
+    for (const p of still) {
+      if (result.ok) {
+        await putState(env, p.name, { ...p.state, lastDispatchAt: now, downSince: p.state.downSince || now, lastError: null });
+        actions.push(`${p.name}: DISPATCHED ${cfgOut.REPO_HUB} (${cfgOut.WORKFLOW_HUB}) legs=all-default`);
+      } else {
+        await putState(env, p.name, { ...p.state, lastDispatchAt: now, lastError: `dispatch ${result.status}: ${result.error || ''}`.slice(0, 200) });
+        actions.push(`${p.name}: dispatch failed (HTTP ${result.status})`);
+      }
     }
+    return actions;
+  } finally {
+    await releaseLock(env, 'dispatch:fleet');
   }
-  return actions;
 }
 
 async function tick(env) {
@@ -422,21 +536,24 @@ async function tick(env) {
   // Down-transition alerts (write only happens on the transition itself).
   for (const [name, res] of [['api', apiRes], ['supabase', sbRes]]) {
     const state = await getState(env, name);
+    const actionsUrl = `https://github.com/${cfgOut.REPO_HUB}/actions/workflows/${cfgOut.WORKFLOW_HUB}`;
     if (!res.up && !state.downSince) {
-      await putState(env, name, {...state, downSince: Date.now()});
-      await alert(env, `🔴 MewPocket watchman: ${name} is DOWN (${res.status || res.error}). Watchman will dispatch if no run is active.`);
+      const now = Date.now();
+      await putState(env, name, {...state, downSince: now, lastAlertAt: now});
+      await alert(env, `🔴 **MewPocket Watchman** — \`${name}\` is **DOWN** (\`${res.status || res.error}\`)\n• Latency: ${res.ms}ms\n• Actions: <${actionsUrl}>`);
     } else if (res.up && state.downSince) {
       const mins = Math.round((Date.now() - state.downSince) / 60000);
-      await putState(env, name, {...state, downSince: null, recoveredAt: Date.now()});
-      await alert(env, `🟢 MewPocket watchman: ${name} recovered after ~${mins} min.`);
+      await putState(env, name, {...state, downSince: null, recoveredAt: Date.now(), lastAlertAt: Date.now(), lastError: null, ghBackoffUntil: null});
+      await alert(env, `🟢 **MewPocket Watchman** — \`${name}\` **RECOVERED** after ~${mins} min (\`${res.status}\`, ${res.ms}ms)`);
     }
   }
 
   // Every leg that needs starting this tick is collected first and dispatched
   // together as ONE workflow run (see dispatchFleet).
   const pendingLegs = [];
+  const legSnap = await getActiveLegs(env, cfgOut.REPO_HUB);
 
-  const sbAct = await activeLeg(env, cfgOut.REPO_HUB, 'supabase');
+  const sbAct = await activeLeg(env, cfgOut.REPO_HUB, 'supabase', legSnap);
   if (sbAct.unknown) report.actions.push(`supabase: unknown run state (GitHub ${sbAct.status}) — not dispatching`);
   else if (sbAct.active) report.actions.push('supabase: leg already running');
   else if (sbRes.up) report.actions.push('supabase: healthy — nothing to do');
@@ -447,7 +564,7 @@ async function tick(env) {
   // hub's readiness gate would burn its whole retry budget against a dead
   // metadata backend.
   const supabaseAvailable = sbRes.up || sbAct.active || Boolean(sbAct.unknown) || supabasePending;
-  const hubAct = await activeLeg(env, cfgOut.REPO_HUB, 'hub');
+  const hubAct = await activeLeg(env, cfgOut.REPO_HUB, 'hub', legSnap);
   if (hubAct.unknown) report.actions.push(`api: unknown run state (GitHub ${hubAct.status}) — not dispatching`);
   else if (hubAct.active) report.actions.push('api: leg already running');
   else if (apiRes.up) report.actions.push('api: healthy — nothing to do');
@@ -493,7 +610,7 @@ async function tick(env) {
         const leg = (cfgOut.spokeLegMap && cfgOut.spokeLegMap[nodeId]) || nodeId;
         const listed = FLEET_LEGS[leg];
         if (!listed) { report.actions.push(`spoke:${nodeId}: no fleet leg for '${leg}'`); continue; }
-        const act = await activeLeg(env, cfgOut.REPO_HUB, listed.grp);
+        const act = await activeLeg(env, cfgOut.REPO_HUB, listed.grp, legSnap);
         if (act.unknown) { report.actions.push(`spoke:${nodeId}: unknown run state — not dispatching`); continue; }
         if (act.active) { report.actions.push(`spoke:${nodeId}: leg already running`); continue; }
         pendingLegs.push({ name: `spoke:${nodeId}`, leg: listed });
@@ -508,6 +625,9 @@ async function tick(env) {
   // One dispatch for every leg that needs starting this tick.
   report.actions.push(...await dispatchFleet(env, cfgOut, pendingLegs));
 
+  // Retry any state writes queued while the budget was empty or KV errored.
+  await flushDirty(env);
+  report.kv = kvStats();
   return report;
 }
 
@@ -640,6 +760,25 @@ export default {
     if (url.pathname === '/__watchman/health') {
       // Cheap unauthenticated liveness for external uptime monitors.
       return new Response(JSON.stringify({ ok: true, at: new Date().toISOString() }), { headers: JSON_HEADERS });
+    }
+    if (url.pathname === '/__watchman/public-status' && request.method === 'GET') {
+      // Safe read-only status summary for the frontend /status page (no secrets/URLs).
+      const [apiState, sbState] = await Promise.all([
+        getState(env, 'api'),
+        getState(env, 'supabase'),
+      ]);
+      const summarize = s => ({
+        status: s && s.downSince ? 'down' : 'up',
+        downSince: (s && s.downSince) || null,
+        recoveredAt: (s && s.recoveredAt) || null,
+      });
+      return new Response(JSON.stringify({
+        at: new Date().toISOString(),
+        api: summarize(apiState),
+        supabase: summarize(sbState),
+      }), {
+        headers: { ...JSON_HEADERS, 'cache-control': 'public, max-age=15', 'access-control-allow-origin': '*' },
+      });
     }
     if (url.pathname.startsWith('/supabase/')) {
       return proxySupabase(request, env, url);
