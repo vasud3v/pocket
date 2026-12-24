@@ -714,9 +714,19 @@ jobs:
         CF_ZONE_ID: '${{ vars.HUB_CLOUDFLARE_ZONE_ID }}'
       run: |
         set -u
-        if [ -z "${CF_FW_TOKEN:-}" ] || [ -z "${CF_ZONE_ID:-}" ]; then
-          echo "::notice::CLOUDFLARE_FIREWALL_TOKEN / CLOUDFLARE_ZONE_ID not configured - skipping the IP Access rule, the metadata relay stays in use."
+        if [ -z "${CF_FW_TOKEN:-}" ]; then
+          echo "::notice::CLOUDFLARE_FIREWALL_TOKEN not configured - skipping the IP Access rule, the metadata relay stays in use."
           exit 0
+        fi
+        if [ -z "${CF_ZONE_ID:-}" ]; then
+          CF_ZONE_ID=$(curl -sS --max-time 15 -H "Authorization: Bearer ${CF_FW_TOKEN}" "https://api.cloudflare.com/client/v4/zones?name=mew-pocket.de5.net" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);const z=(j.result||[])[0];if(z&&z.id)process.stdout.write(z.id)}catch(e){}})")
+          if [ -n "${CF_ZONE_ID:-}" ]; then
+            echo "::notice::Auto-resolved HUB_CLOUDFLARE_ZONE_ID for mew-pocket.de5.net."
+          else
+            echo "::notice::CLOUDFLARE_ZONE_ID not configured and auto-lookup failed - skipping the IP Access rule, the metadata relay stays in use."
+            exit 0
+          fi
         fi
         IP=$(curl -sS --max-time 10 https://api.ipify.org || true)
         if [ -z "${IP:-}" ]; then
@@ -1440,9 +1450,19 @@ jobs:
         CF_ZONE_ID: ${{ vars.HUB_CLOUDFLARE_ZONE_ID }}
       run: |
         set -u
-        if [ -z "${CF_FW_TOKEN:-}" ] || [ -z "${CF_ZONE_ID:-}" ]; then
-          echo "::notice::CLOUDFLARE_FIREWALL_TOKEN / CLOUDFLARE_ZONE_ID not configured - skipping the IP Access rule, the metadata relay stays in use."
+        if [ -z "${CF_FW_TOKEN:-}" ]; then
+          echo "::notice::CLOUDFLARE_FIREWALL_TOKEN not configured - skipping the IP Access rule, the metadata relay stays in use."
           exit 0
+        fi
+        if [ -z "${CF_ZONE_ID:-}" ]; then
+          CF_ZONE_ID=$(curl -sS --max-time 15 -H "Authorization: Bearer ${CF_FW_TOKEN}" "https://api.cloudflare.com/client/v4/zones?name=mew-pocket.de5.net" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);const z=(j.result||[])[0];if(z&&z.id)process.stdout.write(z.id)}catch(e){}})")
+          if [ -n "${CF_ZONE_ID:-}" ]; then
+            echo "::notice::Auto-resolved HUB_CLOUDFLARE_ZONE_ID for mew-pocket.de5.net."
+          else
+            echo "::notice::CLOUDFLARE_ZONE_ID not configured and auto-lookup failed - skipping the IP Access rule, the metadata relay stays in use."
+            exit 0
+          fi
         fi
         IP=$(curl -sS --max-time 10 https://api.ipify.org || true)
         if [ -z "${IP:-}" ]; then
