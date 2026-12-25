@@ -744,14 +744,14 @@ jobs:
           if [ "${CODE:-000}" = "200" ]; then
             OK=1; echo "::notice::IP Access rule ${RULE_ID} updated to ${IP} (Bot Fight Mode exempt for this runner)."
           else
-            echo "::notice::Cloudflare rejected the IP Access rule update (HTTP ${CODE:-000})."
+            echo "::warning::Cloudflare rejected the IP Access rule update (HTTP ${CODE:-000}) - check HUB_CLOUDFLARE_FIREWALL_TOKEN."
           fi
         else
           CODE=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}" || true)
           if [ "${CODE:-000}" = "200" ]; then
             OK=1; echo "::notice::IP Access rule created for ${IP} (Bot Fight Mode exempt for this runner)."
           else
-            echo "::notice::Cloudflare rejected the IP Access rule create (HTTP ${CODE:-000})."
+            echo "::warning::Cloudflare rejected the IP Access rule create (HTTP ${CODE:-000}) - check HUB_CLOUDFLARE_FIREWALL_TOKEN."
           fi
         fi
         if [ "${OK}" -ne 1 ]; then
@@ -1479,14 +1479,14 @@ jobs:
           if [ "${CODE:-000}" = "200" ]; then
             OK=1; echo "::notice::IP Access rule ${RULE_ID} updated to ${IP} (Bot Fight Mode exempt for this runner)."
           else
-            echo "::notice::Cloudflare rejected the IP Access rule update (HTTP ${CODE:-000})."
+            echo "::warning::Cloudflare rejected the IP Access rule update (HTTP ${CODE:-000}) - check HUB_CLOUDFLARE_FIREWALL_TOKEN."
           fi
         else
           CODE=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --max-time 20 -H "Authorization: Bearer ${CF_FW_TOKEN}" -H 'Content-Type: application/json' --data "${BODY}" "${API}" || true)
           if [ "${CODE:-000}" = "200" ]; then
             OK=1; echo "::notice::IP Access rule created for ${IP} (Bot Fight Mode exempt for this runner)."
           else
-            echo "::notice::Cloudflare rejected the IP Access rule create (HTTP ${CODE:-000})."
+            echo "::warning::Cloudflare rejected the IP Access rule create (HTTP ${CODE:-000}) - check HUB_CLOUDFLARE_FIREWALL_TOKEN."
           fi
         fi
         if [ "${OK}" -ne 1 ]; then

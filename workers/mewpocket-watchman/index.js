@@ -496,21 +496,14 @@ async function dispatchFleet(env, cfgOut, pending) {
       still.push(p);
     }
     if (!still.length) return actions;
-    // Always dispatch ONE consolidated full-fleet run so only a single
-    // MewPocket fleet session workflow run exists at a time.
-    const fullLegs = [
-      FLEET_LEGS.supabase,
-      FLEET_LEGS.hub,
-      FLEET_LEGS['spoke-1'],
-      FLEET_LEGS['spoke-2'],
-      FLEET_LEGS['spoke-3'],
-      FLEET_LEGS['spoke-4'],
-    ];
-    const result = await dispatchWorkflow(env, cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, { legs: JSON.stringify(fullLegs) });
+    // Dispatch ONLY the dead legs so healthy legs (especially supabase) are
+    // never cancelled by concurrency during a partial recovery.
+    const legsToStart = still.map(p => p.leg);
+    const result = await dispatchWorkflow(env, cfgOut.REPO_HUB, cfgOut.WORKFLOW_HUB, { legs: JSON.stringify(legsToStart) });
     for (const p of still) {
       if (result.ok) {
         await putState(env, p.name, { ...p.state, lastDispatchAt: now, downSince: p.state.downSince || now, lastError: null });
-        actions.push(`${p.name}: DISPATCHED ${cfgOut.REPO_HUB} (${cfgOut.WORKFLOW_HUB}) legs=all-default`);
+        actions.push(`${p.name}: DISPATCHED ${cfgOut.REPO_HUB} (${cfgOut.WORKFLOW_HUB}) legs=${legsToStart.map(l => l.grp).join(',')}`);
       } else {
         await putState(env, p.name, { ...p.state, lastDispatchAt: now, lastError: `dispatch ${result.status}: ${result.error || ''}`.slice(0, 200) });
         actions.push(`${p.name}: dispatch failed (HTTP ${result.status})`);

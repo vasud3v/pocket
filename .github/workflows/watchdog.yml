@@ -97,9 +97,11 @@ jobs:
             exit 1
           fi
 
-          # Always dispatch ONE consolidated full-fleet run so only a single
-          # MewPocket fleet session workflow run exists at a time.
+          # Dispatch ONLY the missing legs so healthy legs (especially supabase)
+          # are never cancelled by concurrency during a partial recovery.
+          missing_legs="$(printf '%s' "$ALL_LEGS" | jq -c --arg active " $active_grps " '
+            map(select(($active | contains(" " + .grp + " ")) | not))')"
           echo "Active legs: ${active_grps:-none}"
           echo "Missing legs: $grps"
-          echo "Re-dispatching single full fleet run (all default legs)."
-          gh workflow run "$WF" -R "$repo" -f legs="$ALL_LEGS"
+          echo "Re-dispatching missing legs only: $missing_legs"
+          gh workflow run "$WF" -R "$repo" -f legs="$missing_legs"
