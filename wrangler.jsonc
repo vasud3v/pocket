@@ -7,9 +7,13 @@
     "directory": "./public",
     "binding": "ASSETS"
   },
-  "routes": [
-    { "pattern": "mew-pocket.de5.net/*", "zone_id": "ed36aec5c37dcbee275fc6856f9db790" }
-  ],
+  "workers_dev": false,
+  // Temporarily detached while free-plan Worker quota is exhausted (Error 1027).
+  // Re-enable after 00:00 UTC reset to restore Static Assets + range-chunked cache:
+  // "routes": [
+  //   { "pattern": "mew-pocket.de5.net/*", "zone_id": "ed36aec5c37dcbee275fc6856f9db790" }
+  // ],
+  "routes": [],
   "observability": {
     "enabled": true
   }
