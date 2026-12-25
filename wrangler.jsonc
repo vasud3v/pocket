@@ -5,13 +5,7 @@
   "compatibility_date": "2026-12-12",
   "assets": {
     "directory": "./public",
-    "binding": "ASSETS",
-    // The home shell (/ → index.html) is a static asset, so without this the
-    // Worker script never runs for it and cannot attach the one-time
-    // Clear-Site-Data cache reset (or bump cache headers) to the SPA entry.
-    // Only these two paths take the Worker-first detour; every other asset
-    // still goes straight from the asset store and spends no Worker quota.
-    "run_worker_first": ["/", "/index.html"]
+    "binding": "ASSETS"
   },
   "routes": [
     { "pattern": "mew-pocket.de5.net/*", "zone_id": "ed36aec5c37dcbee275fc6856f9db790" }
