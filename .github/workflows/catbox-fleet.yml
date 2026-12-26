@@ -14,6 +14,10 @@ permissions:
   contents: write
   actions: read
 
+concurrency:
+  group: catbox-fleet-singleton
+  cancel-in-progress: true
+
 # The hub control plane is served through the `api.mew-pocket.de5.net`
 # tunnel origin (NOT the site origin `mew-pocket.de5.net`, which fronts
 # the edge Worker). Spokes must heartbeat this origin; probing the site
