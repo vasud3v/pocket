@@ -1583,7 +1583,7 @@ app.post('/user/dologin.php', asyncRoute(async (req, res) => {
     return res.status(429).type('text/plain; charset=utf-8')
       .send(`Too many failed attempts. Try again in ${seconds} seconds.`);
   }
-  const user = await auth.authenticate(username, req.body.password);
+  const user = await auth.authenticate(username, req.body && req.body.password);
   if (!user) {
     bruteForce.fail(req.ip, identity);
     return res.status(401).type('text/plain; charset=utf-8').send('Wrong username or password.');
@@ -1594,7 +1594,7 @@ app.post('/user/dologin.php', asyncRoute(async (req, res) => {
 }));
 
 app.post('/user/doregister.php', registerThrottle, asyncRoute(async (req, res) => {
-  const { user, errors } = await auth.registerUser(req.body);
+  const { user, errors } = await auth.registerUser(req.body || {});
   if (errors) return res.status(400).type('text/plain; charset=utf-8').send(errors.join(' '));
   await auth.startSession(req, res, user);
   res.status(201).type('text/plain; charset=utf-8').send('Account created. Session cookie set.');

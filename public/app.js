@@ -1251,7 +1251,7 @@
         intro: 'Sign in to find your uploads, keep links tidy, and manage your albums.',
         formTitle: 'Welcome back',
         formIntro: 'Sign in to continue to your library.',
-        fields: `<label for="username">Username</label><input class="field" id="username" name="username" autocomplete="username" required><label for="password">Password</label><input class="field" id="password" name="password" type="password" autocomplete="current-password" required>`,
+        fields: `<label for="username">Username or email</label><input class="field" id="username" name="username" autocomplete="username" required><label for="password">Password</label><input class="field" id="password" name="password" type="password" autocomplete="current-password" required>`,
         submit: 'Sign in',
         footer: `<span class="auth-switch-copy">Need an account? <a href="/user/register.php">Create one</a></span><a class="auth-recovery" href="/user/forgotpassword.php">Can’t sign in?</a>`,
       };
@@ -2708,14 +2708,16 @@
       const mode = form.dataset.mode; const button = form.querySelector('button[type="submit"]'); const error = $('#auth-error');
       const previous = button.innerHTML; button.disabled = true; button.textContent = mode === 'login' ? 'Signing in…' : mode === 'register' ? 'Making your account…' : 'Working…'; error.textContent = '';
       const body = new URLSearchParams(new FormData(form)); const endpoint = mode === 'login' ? '/user/dologin.php' : mode === 'register' ? '/user/doregister.php' : '/user/reset_password.php';
+      let navigating = false;
       try {
-        const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+        const response = await fetch(endpoint, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
         const message = await response.text();
         if (!response.ok) { error.textContent = friendlyServerMessage(message, response) || 'That request could not be completed. Please try again.'; return; }
         if (mode === 'forgot') { error.style.color = 'var(--color-green)'; error.textContent = message; button.disabled = false; button.innerHTML = previous; return; }
+        navigating = true;
         location.assign('/user/index.php');
       } catch (err) { error.textContent = messageForError(err, 'That request could not be completed. Please try again.'); }
-      finally { form.dataset.submitting = 'false'; if (button.disabled) { button.disabled = false; button.innerHTML = previous; } }
+      finally { form.dataset.submitting = 'false'; if (!navigating && button.disabled) { button.disabled = false; button.innerHTML = previous; } }
     });
   }
   /* ----------------------------- API tokens ----------------------------- */
@@ -3673,7 +3675,7 @@
     if (clean === '/contact.php') return { page: 'contact', isLitterbox: false };
     if (clean === '/user/login.php') return { page: 'login', isLitterbox: false };
     if (clean === '/user/register.php') return { page: 'register', isLitterbox: false };
-    if (clean === '/user/forgot.php' || clean === '/user/reset_password.php') return { page: 'forgot', isLitterbox: false };
+    if (clean === '/user/forgot.php' || clean === '/user/forgotpassword.php' || clean === '/user/reset_password.php') return { page: 'forgot', isLitterbox: false };
     if (clean === '/user/index.php') return { page: 'library', isLitterbox: false };
     if (clean === '/user/albums.php') return { page: 'albums', isLitterbox: false };
     if (clean === '/user/settings.php') return { page: 'settings', isLitterbox: false };

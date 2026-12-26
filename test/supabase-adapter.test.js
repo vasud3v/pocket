@@ -49,6 +49,23 @@ test('reads use the service key and PostgREST eq filters', async () => {
   assert.equal(calls[0].init.headers.Authorization, 'Bearer test-service-key');
 });
 
+test('findUserByName falls back to escaped ilike when casing differs', async () => {
+  const calls = [];
+  global.fetch = async (url) => {
+    calls.push(decodeURIComponent(String(url)));
+    if (String(url).includes('eq.')) return json([]);
+    return json([
+      { id: 8, username: 'abXc' },
+      { id: 9, username: 'ab_c' },
+    ]);
+  };
+  const user = await db.findUserByName('AB_C');
+  assert.equal(user.id, 9);
+  assert.equal(user.username, 'ab_c');
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /username=ilike\.AB\\_C&limit=5$/);
+});
+
 test('recordFile uses an idempotent upsert', async () => {
   let call;
   global.fetch = async (url, init) => {

@@ -159,8 +159,33 @@ async function createUser(username, email, passwordHash, userhash, role = 'user'
   return Number(rows[0].id);
 }
 
-const findUserByName = username => first('users', { username: `eq.${username}`, limit: 1 });
-const findUserByEmail = email => first('users', { email: `eq.${email}`, limit: 1 });
+function escapeLike(value) {
+  return String(value || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_')
+    .replace(/\*/g, '\\*');
+}
+
+async function findUserByName(username) {
+  const value = String(username || '').trim();
+  if (!value) return null;
+  const exact = await first('users', { username: `eq.${value}`, limit: 1 });
+  if (exact) return exact;
+  const target = value.toLowerCase();
+  const rows = await select('users', { username: `ilike.${escapeLike(value)}`, limit: 5 });
+  return (Array.isArray(rows) ? rows : []).find(r => String(r.username || '').toLowerCase() === target) || null;
+}
+
+async function findUserByEmail(email) {
+  const value = String(email || '').trim();
+  if (!value) return null;
+  const exact = await first('users', { email: `eq.${value}`, limit: 1 });
+  if (exact) return exact;
+  const target = value.toLowerCase();
+  const rows = await select('users', { email: `ilike.${escapeLike(value)}`, limit: 5 });
+  return (Array.isArray(rows) ? rows : []).find(r => String(r.email || '').toLowerCase() === target) || null;
+}
 const findUserByHash = userhash => userhash ? first('users', { userhash: `eq.${userhash}`, limit: 1 }) : null;
 const findUserById = id => first('users', { id: `eq.${id}`, limit: 1 });
 

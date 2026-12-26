@@ -256,11 +256,15 @@ function createUser(username, email, passwordHash, userhash, role = 'user') {
 }
 
 function findUserByName(username) {
-  return getDb().prepare('SELECT * FROM users WHERE username = ?').get(username);
+  const value = String(username || '').trim();
+  if (!value) return null;
+  return getDb().prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').get(value) || null;
 }
 
 function findUserByEmail(email) {
-  return getDb().prepare('SELECT * FROM users WHERE email = ?').get(email);
+  const value = String(email || '').trim();
+  if (!value) return null;
+  return getDb().prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(value) || null;
 }
 
 function findUserByHash(userhash) {

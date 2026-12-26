@@ -453,6 +453,40 @@ test('login accepts the registered password', async () => {
   ]);
   assert.equal(res.status, 200);
   assert.match(await res.text(), /Authenticated/);
+
+  // Case-insensitive username login
+  const upper = await postForm(`${BASE}/user/dologin.php`, [
+    ['username', 'SMOKETESTER'],
+    ['password', 'supersecret1'],
+  ]);
+  assert.equal(upper.status, 200);
+  assert.match(await upper.text(), /Authenticated/);
+
+  // Email login (case-insensitive)
+  const byEmail = await postForm(`${BASE}/user/dologin.php`, [
+    ['username', 'SMOKE@EXAMPLE.COM'],
+    ['password', 'supersecret1'],
+  ]);
+  assert.equal(byEmail.status, 200);
+  assert.match(await byEmail.text(), /Authenticated/);
+});
+
+test('registration enforces case-insensitive uniqueness and trims email', async () => {
+  const dupUser = await postForm(`${BASE}/user/doregister.php`, [
+    ['username', 'SmokeTester'],
+    ['email', 'other@example.com'],
+    ['password', 'supersecret1'],
+  ]);
+  assert.equal(dupUser.status, 400);
+  assert.match(await dupUser.text(), /username is taken/i);
+
+  const dupEmail = await postForm(`${BASE}/user/doregister.php`, [
+    ['username', 'otheruser99'],
+    ['email', '  SMOKE@example.com  '],
+    ['password', 'supersecret1'],
+  ]);
+  assert.equal(dupEmail.status, 400);
+  assert.match(await dupEmail.text(), /email already exists/i);
 });
 
 test('a signed-in session owns albums even if the body userhash is stale', async () => {

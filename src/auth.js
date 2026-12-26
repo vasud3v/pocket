@@ -35,9 +35,12 @@ async function startSession(req, res, user) {
 
 async function endSession(req, res) {
   const cookies = parseCookies(req);
-  if (cookies[SESSION_COOKIE]) await db.destroySession(cookies[SESSION_COOKIE]);
-  res.append('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
-  res.append('Set-Cookie', `${USERHASH_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0`);
+  if (cookies[SESSION_COOKIE]) {
+    try { await db.destroySession(cookies[SESSION_COOKIE]); } catch { /* ignore stale token */ }
+  }
+  const secure = cookieSecurity(req);
+  res.append('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=0`);
+  res.append('Set-Cookie', `${USERHASH_COOKIE}=; Path=/; SameSite=Lax${secure}; Max-Age=0`);
 }
 
 // Discards the pre-login session and starts a fresh one. Prevents session
@@ -45,7 +48,9 @@ async function endSession(req, res) {
 // once the password is accepted.
 async function rotateSession(req, res, user) {
   const cookies = parseCookies(req);
-  if (cookies[SESSION_COOKIE]) await db.destroySession(cookies[SESSION_COOKIE]);
+  if (cookies[SESSION_COOKIE]) {
+    try { await db.destroySession(cookies[SESSION_COOKIE]); } catch { /* don't block login */ }
+  }
   return startSession(req, res, user);
 }
 
@@ -63,29 +68,50 @@ async function sessionMiddleware(req, res, next) {
   }
 }
 
-async function registerUser({ username, email, password }) {
+async function registerUser({ username, email, password } = {}) {
   const errors = [];
   const name = String(username || '').trim();
+  const addr = String(email || '').trim().toLowerCase();
+  const pw = password === undefined || password === null ? '' : String(password);
   if (!/^[A-Za-z0-9_]{3,25}$/.test(name)) errors.push('Username must be 3-25 letters, numbers or underscores.');
-  if (!isValidEmail(email)) errors.push('That email address does not look valid.');
-  if (String(password || '').length < 8) errors.push('Password must be at least 8 characters.');
-  if (name && name.toLowerCase() === String(email || '').toLowerCase()) {
+  if (!isValidEmail(addr)) errors.push('That email address does not look valid.');
+  if (pw.length < 8) errors.push('Password must be at least 8 characters.');
+  if (name && name.toLowerCase() === addr) {
     errors.push('Username cannot be the same as your email.');
   }
   if (errors.length) return { errors };
 
   if (await db.findUserByName(name)) return { errors: ['That username is taken.'] };
-  if (await db.findUserByEmail(email)) return { errors: ['An account with that email already exists.'] };
+  if (await db.findUserByEmail(addr)) return { errors: ['An account with that email already exists.'] };
 
   const userhash = randomUserhash();
-  const id = await db.createUser(name, email, hashPassword(password), userhash);
+  let id;
+  try {
+    id = await db.createUser(name, addr, hashPassword(pw), userhash);
+  } catch (err) {
+    const msg = String((err && err.message) || '');
+    if (/unique|duplicate|23505/i.test(msg)) {
+      if (/email/i.test(msg)) return { errors: ['An account with that email already exists.'] };
+      return { errors: ['That username is taken.'] };
+    }
+    throw err;
+  }
   return { user: await db.findUserById(id) };
 }
 
 async function authenticate(username, password) {
-  const user = await db.findUserByName(String(username || '').trim());
+  const raw = String(username || '').trim();
+  const pw = password === undefined || password === null ? '' : String(password);
+  if (!raw || !pw) return null;
+  let user = null;
+  if (raw.includes('@')) {
+    user = await db.findUserByEmail(raw);
+    if (!user) user = await db.findUserByName(raw);
+  } else {
+    user = await db.findUserByName(raw);
+  }
   if (!user) return null;
-  if (!verifyPassword(password, user.password_hash)) return null;
+  if (!verifyPassword(pw, user.password_hash)) return null;
   return user;
 }
 
