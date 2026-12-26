@@ -189,7 +189,9 @@ test('the ladder is gated by height, size and duration', () => {
   assert.deepEqual(ladderHeightsFor({ height: 2160, size: 500 * MB, durationSeconds: 600 }), [1080, 1440]);
   assert.deepEqual(ladderHeightsFor({ height: 2160, size: LADDER_MIN_BYTES - 1, durationSeconds: 600 }), []);
   assert.deepEqual(ladderHeightsFor({ height: 2160, size: 40 * MB, durationSeconds: 5 }), []);
-  assert.deepEqual(ladderHeightsFor({ height: 720, size: 500 * MB, durationSeconds: 600 }), []);
+  assert.deepEqual(ladderHeightsFor({ height: 720, size: 500 * MB, durationSeconds: 600 }), [360, 480]);
+  assert.deepEqual(ladderHeightsFor({ height: 720, size: 10 * MB, durationSeconds: 600 }), []);
+  assert.deepEqual(ladderHeightsFor({ height: 360, size: 500 * MB, durationSeconds: 600 }), []);
 });
 
 test('a round trip that gains nothing is refused, unless the source could not play', () => {

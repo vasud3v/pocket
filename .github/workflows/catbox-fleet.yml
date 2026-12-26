@@ -1040,6 +1040,7 @@ jobs:
         PUBLIC_BASE_URL: '${{ secrets.HUB_PUBLIC_BASE_URL }}'
         DISCORD_BOT_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
         DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
+        REDIS_HTTP_URL: 'https://redis.mew-pocket.de5.net/functions/v1/redis-http'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
@@ -1051,7 +1052,7 @@ jobs:
         HF_PART_SIZE: '${{ vars.HUB_HF_PART_SIZE || ''32mb'' }}'
         HF_ACCOUNT_QUOTA: '${{ vars.HUB_HF_ACCOUNT_QUOTA || ''250gb'' }}'
         HF_BUCKET_VISIBILITY: '${{ vars.HUB_HF_BUCKET_VISIBILITY || ''public'' }}'
-        HF_PRIVATE_DELIVERY: '${{ vars.HUB_HF_PRIVATE_DELIVERY || ''proxy'' }}'
+        HF_PRIVATE_DELIVERY: '${{ vars.HUB_HF_PRIVATE_DELIVERY || ''redirect'' }}'
         ADMIN_TOKEN: '${{ secrets.HUB_ADMIN_TOKEN }}'
         ALERT_WEBHOOK_URL: '${{ secrets.HUB_ALERT_WEBHOOK_URL }}'
         TURNSTILE_SECRET_KEY: '${{ secrets.HUB_TURNSTILE_SECRET_KEY }}'
@@ -1509,6 +1510,7 @@ jobs:
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
         SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
+        REDIS_HTTP_URL: 'https://redis.mew-pocket.de5.net/functions/v1/redis-http'
         SUPABASE_TRANSPORT: curl
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         LEG_DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
@@ -1591,6 +1593,7 @@ jobs:
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
         SUPABASE_URL: '${{ secrets.HUB_SUPABASE_URL }}'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
+        REDIS_HTTP_URL: 'https://redis.mew-pocket.de5.net/functions/v1/redis-http'
         SUPABASE_TRANSPORT: curl
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |
@@ -1625,6 +1628,7 @@ jobs:
         DISCORD_BOT_TOKEN: '${{ secrets[format(''S{0}_DISCORD_BOT_TOKEN'', matrix.leg.idx)] }}'
         DISCORD_CHANNEL_ID: '${{ secrets[format(''S{0}_DISCORD_CHANNEL_ID'', matrix.leg.idx)] }}'
         SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
+        REDIS_HTTP_URL: 'https://redis.mew-pocket.de5.net/functions/v1/redis-http'
         SUPABASE_TRANSPORT: curl
         NODE_UPLOAD_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         UPLOAD_MAX_PER_MIN: '${{ vars.UPLOAD_MAX_PER_MIN_LEG || ''40'' }}'
@@ -1635,7 +1639,7 @@ jobs:
         HF_PART_SIZE: '${{ vars.HUB_HF_PART_SIZE || ''32mb'' }}'
         HF_ACCOUNT_QUOTA: '${{ vars.HUB_HF_ACCOUNT_QUOTA || ''250gb'' }}'
         HF_BUCKET_VISIBILITY: '${{ vars.HUB_HF_BUCKET_VISIBILITY || ''public'' }}'
-        HF_PRIVATE_DELIVERY: '${{ vars.HUB_HF_PRIVATE_DELIVERY || ''proxy'' }}'
+        HF_PRIVATE_DELIVERY: '${{ vars.HUB_HF_PRIVATE_DELIVERY || ''redirect'' }}'
       run: |
         # The app reads process.env directly (no dotenv loader). Set the
         # non-secret values here; secrets arrive via this step's env block.

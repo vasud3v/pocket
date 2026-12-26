@@ -218,8 +218,9 @@ test('every ladder rung is bounded, stereo and MP4-tagged', () => {
 test('the ladder stays below the source and is capped at two rungs', () => {
   assert.deepEqual(ladderHeights(2160), [1080, 1440]);
   assert.deepEqual(ladderHeights(1080), [480, 720]);
-  assert.deepEqual(ladderHeights(720), [], 'no rungs at or below 720p');
-  assert.deepEqual(ladderHeights(480), []);
+  assert.deepEqual(ladderHeights(720), [360, 480], 'a big 720p source still gets lower rungs');
+  assert.deepEqual(ladderHeights(480), [360]);
+  assert.deepEqual(ladderHeights(360), []);
   assert.deepEqual(ladderHeights(null), []);
   // No second copy of a small or short clip: nothing a slow link cannot stream.
   assert.deepEqual(ladderHeightsFor({ height: 2160, size: 10 * 1024 * 1024, durationSeconds: 600 }), []);

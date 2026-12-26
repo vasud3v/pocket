@@ -141,7 +141,10 @@ function ladderHeightsFor({ height, size, durationSeconds }) {
   const src = Number(height) || 0;
   const bytes = Number(size) || 0;
   const seconds = Number(durationSeconds) || 0;
-  if (src <= 720) return [];
+  // Only sources with no rung below them are left alone. A large 480p/720p
+  // recording can still be gigabytes (long capture, high bitrate) and is
+  // exactly the file a slow link cannot stream whole, so it gets rungs too.
+  if (src <= 360) return [];
   if (!(bytes >= LADDER_MIN_BYTES)) return [];
   // A short clip is not worth a second copy; an enormous one is, whatever its
   // duration, because one stream of it already saturates a slow link.
