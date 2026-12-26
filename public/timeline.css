@@ -34,11 +34,11 @@
    The progress container
    -------------------------------------------------------------------------- */
 .mwp-tl {
-  --mwp-tl-accent: #f3a6d3;
-  --mwp-tl-accent-deep: #c766a4;
-  --mwp-tl-focus: #ffe6f5;
+  --mwp-tl-accent: #ff0033;
+  --mwp-tl-accent-deep: #cc0029;
+  --mwp-tl-focus: #ffffff;
   --mwp-tl-ink: #160f19;
-  --plyr-focus-visible-color: #ffe6f5;
+  --plyr-focus-visible-color: #ffffff;
   position: relative;
   height: 30px;
   cursor: pointer;
@@ -98,12 +98,12 @@
 /* Thumb: Plyr keeps it positioned; we add an accent halo on hover. */
 .plyr .mwp-tl > input[type="range"]:hover::-webkit-slider-thumb,
 .plyr .mwp-tl > input[type="range"]:active::-webkit-slider-thumb {
-  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(243, 166, 211, 0.26),
+  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(255, 0, 51, 0.26),
     0 2px 6px rgba(0, 0, 0, 0.5) !important;
 }
 .plyr .mwp-tl > input[type="range"]:hover::-moz-range-thumb,
 .plyr .mwp-tl > input[type="range"]:active::-moz-range-thumb {
-  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(243, 166, 211, 0.26),
+  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(255, 0, 51, 0.26),
     0 2px 6px rgba(0, 0, 0, 0.5) !important;
 }
 
@@ -154,7 +154,7 @@
 }
 
 .mwp-tl__watched {
-  background: rgba(243, 166, 211, 0.56);
+  background: rgba(255, 0, 51, 0.56);
 }
 
 .mwp-tl__buf {
@@ -169,21 +169,26 @@
   width: 0;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--mwp-tl-accent-deep), var(--mwp-tl-accent));
-  box-shadow: 0 0 10px rgba(243, 166, 211, 0.3);
+  box-shadow: 0 0 10px rgba(255, 0, 51, 0.3);
   pointer-events: none;
   will-change: width;
 }
 
 /* Selected A-B loop section, drawn over the fills as a bright band. */
+/* Loop region: one accent band on the rail, no handles. */
 .mwp-tl__loop-fill {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
   width: 0;
-  background: rgba(255, 255, 255, 0.26);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.92), 0 0 8px rgba(255, 255, 255, 0.3);
+  background: rgba(255, 0, 51, 0.55);
+  box-shadow: inset 0 0 0 1px var(--mwp-tl-accent, #ff0033);
   pointer-events: none;
+}
+
+.mwp-tl__loop-fill[data-armed] {
+  background: rgba(255, 0, 51, 0.9);
 }
 
 .mwp-tl__loop-fill[hidden] {
@@ -237,7 +242,7 @@
   z-index: 4;
   padding: 2px 7px;
   border-radius: 999px;
-  border: 1px solid rgba(243, 166, 211, 0.55);
+  border: 1px solid rgba(255, 0, 51, 0.55);
   background: rgba(22, 15, 25, 0.9);
   color: var(--mwp-tl-focus);
   font-size: 10.5px;
@@ -590,7 +595,7 @@
 }
 
 .plyr .mwp-tl-loopbtn[data-state="armed"] {
-  color: #f3a6d3;
+  color: #ff0033;
 }
 
 .plyr .mwp-tl-loopbtn[data-state="armed"]::after {
@@ -601,14 +606,14 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #f3a6d3;
+  background: #ff0033;
   box-shadow: 0 0 0 2px rgba(22, 15, 25, 0.55);
   animation: mwp-tl-pulse 1.25s ease-in-out infinite;
 }
 
 .plyr .mwp-tl-loopbtn[data-state="active"],
 .plyr .mwp-tl-loopbtn[data-state="active"]:hover {
-  background: #f3a6d3 !important;
+  background: #ff0033 !important;
   color: #160f19 !important;
 }
 
@@ -663,16 +668,16 @@
 .mwp-tl-resume {
   position: absolute;
   z-index: 4;
-  left: max(12px, env(safe-area-inset-left));
-  bottom: calc(64px + env(safe-area-inset-bottom));
+  left: max(10px, env(safe-area-inset-left));
+  bottom: calc(62px + env(safe-area-inset-bottom));
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  max-width: calc(100% - 24px);
-  padding: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  gap: 1px;
+  max-width: calc(100% - 20px);
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 999px;
-  background: rgba(22, 15, 25, 0.88);
+  background: rgba(0, 0, 0, 0.55);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
   color: #fff;
   font-family: inherit;
@@ -721,32 +726,32 @@
 
 .plyr .mwp-tl-resume__go {
   width: auto;
-  gap: 8px;
-  min-height: 40px;
-  padding: 0 15px 0 11px;
-  font-size: 13px;
-  font-weight: 650;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px 0 7px;
+  font-size: 11.5px;
+  font-weight: 600;
   white-space: nowrap;
 }
 
 .mwp-tl-resume__go svg {
   flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--mwp-tl-accent, #f3a6d3);
+  width: 11px;
+  height: 11px;
+  color: var(--mwp-tl-accent, #ff0033);
 }
 
 .plyr .mwp-tl-resume__close {
-  width: 40px;
-  height: 40px;
-  min-width: 40px;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
   padding: 0;
-  color: rgba(255, 255, 255, 0.72);
+  color: rgba(255, 255, 255, 0.66);
 }
 
 .mwp-tl-resume__close svg {
-  width: 14px;
-  height: 14px;
+  width: 11px;
+  height: 11px;
 }
 
 .plyr .mwp-tl-resume__go:hover,
@@ -764,7 +769,7 @@
 
 .plyr .mwp-tl-resume__go:focus-visible,
 .plyr .mwp-tl-resume__close:focus-visible {
-  outline: 2px solid #ffe6f5;
+  outline: 2px solid #ffffff;
   outline-offset: 1px;
 }
 
@@ -779,8 +784,8 @@
   z-index: 3;
   box-sizing: border-box;
   border-radius: 6px;
-  background: linear-gradient(180deg, rgba(243, 166, 211, 0.08), rgba(243, 166, 211, 0.18));
-  box-shadow: inset 0 0 0 1px rgba(243, 166, 211, 0.32);
+  background: linear-gradient(180deg, rgba(255, 0, 51, 0.08), rgba(255, 0, 51, 0.18));
+  box-shadow: inset 0 0 0 1px rgba(255, 0, 51, 0.32);
   cursor: grab;
   pointer-events: auto;
   touch-action: none;
@@ -795,12 +800,12 @@
 }
 
 .mwp-tl__loop-band:hover {
-  background: linear-gradient(180deg, rgba(243, 166, 211, 0.14), rgba(243, 166, 211, 0.26));
+  background: linear-gradient(180deg, rgba(255, 0, 51, 0.14), rgba(255, 0, 51, 0.26));
 }
 
 .mwp-tl.is-band-dragging .mwp-tl__loop-band {
   cursor: grabbing;
-  background: rgba(243, 166, 211, 0.3);
+  background: rgba(255, 0, 51, 0.3);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85);
 }
 
@@ -890,7 +895,7 @@
 
 .plyr .mwp-tl-speedbtn[data-rate="0.5"],
 .plyr .mwp-tl-speedbtn[data-rate="0.75"] {
-  color: #f3a6d3;
+  color: #ff0033;
 }
 
 /* Zoom readout / reset pill floating just above the rail. */
@@ -933,12 +938,12 @@
 }
 
 .mwp-tl__zoom:focus-visible {
-  outline: 2px solid var(--mwp-tl-focus, #ffe6f5);
+  outline: 2px solid var(--mwp-tl-focus, #ffffff);
   outline-offset: 2px;
 }
 
 .mwp-tl__zoom-reset {
-  color: var(--mwp-tl-accent, #f3a6d3);
+  color: var(--mwp-tl-accent, #ff0033);
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.04em;
@@ -1011,7 +1016,7 @@
   height: 7px;
   margin-right: 7px;
   border-radius: 50%;
-  background: var(--mwp-tl-accent, #f3a6d3);
+  background: var(--mwp-tl-accent, #ff0033);
   vertical-align: 0;
   animation: mwp-tl-pulse 1s ease-in-out infinite;
 }
@@ -1071,7 +1076,7 @@
   padding: 0 22px;
   border: 0;
   border-radius: 999px;
-  background: #f3a6d3;
+  background: #ff0033;
   color: #160f19;
   font: inherit;
   font-size: 13px;
@@ -1090,7 +1095,7 @@
 }
 
 .plyr .mwp-tl-autoplay__play:focus-visible {
-  outline: 2px solid #ffe6f5;
+  outline: 2px solid #ffffff;
   outline-offset: 2px;
 }
 
@@ -1211,7 +1216,7 @@
   border-bottom-width: 2px;
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.08);
-  color: #ffe6f5;
+  color: #ffffff;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10.5px;
   font-weight: 700;
@@ -1255,7 +1260,7 @@
 .plyr .mwp-tl-shortcuts__done {
   flex: 1;
   border: 0;
-  background: #f3a6d3;
+  background: #ff0033;
   color: #160f19;
   font-weight: 800;
 }
@@ -1266,7 +1271,7 @@
 
 .plyr .mwp-tl-shortcuts__done:focus-visible,
 .plyr .mwp-tl-shortcuts__close:focus-visible {
-  outline: 2px solid #ffe6f5;
+  outline: 2px solid #ffffff;
   outline-offset: 2px;
 }
 
@@ -1285,15 +1290,18 @@
 }
 
 /* --------------------------------------------------------------------------
-   Compact players (album cards): slightly shorter bar, no resume pill.
+   Narrow players (album cards): the same rail in a shorter bar.
+   Keyed off the player's own width (player.css makes .plyr a container), not
+   the page, so an album card and a watch page are the same player.
    -------------------------------------------------------------------------- */
-.album-file .mwp-tl {
-  height: 28px;
-}
-
-.album-file .plyr .mwp-tl > input[type="range"],
-.album-file .mwp-tl > input[type="range"] {
-  height: 28px;
+@container (max-width: 520px) {
+  .mwp-tl {
+    height: 26px;
+  }
+  .plyr .mwp-tl > input[type="range"],
+  .mwp-tl > input[type="range"] {
+    height: 26px;
+  }
 }
 
 /* --------------------------------------------------------------------------

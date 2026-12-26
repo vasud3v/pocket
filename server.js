@@ -221,7 +221,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
     // take effect immediately (a stale cached app.js caused misleading errors).
     // sw.js is in this list too: a stale media service worker would keep
     // answering range requests from an old cache policy.
-    if (name === 'index.html' || name === 'app.js' || name === 'timeline.js' || name === 'timeline.css' || name === 'player.css' || name === 'sw.js' || name === 'upload-queue.js' || name === 'batch-ui.js') {
+    if (name === 'index.html' || name === 'app.js' || name === 'timeline.js' || name === 'timeline.css' || name === 'player.css' || name === 'player-init.js' || name === 'sw.js' || name === 'upload-queue.js' || name === 'batch-ui.js') {
       // no-transform asks the CDN to deliver the document as written. Cloudflare
       // otherwise appends its own analytics beacon and bot-detection script to
       // the HTML, and both show up in the console as failed resources.
@@ -1143,8 +1143,8 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track{height:6px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
-<link rel="stylesheet" href="/timeline.css?v=mewpocket-7">
-<link rel="stylesheet" href="/player.css?v=mewpocket-9">
+<link rel="stylesheet" href="/timeline.css?v=mewpocket-10">
+<link rel="stylesheet" href="/player.css?v=mewpocket-14">
 </head>
 <body class="watch-page">
 <main>
@@ -1156,7 +1156,7 @@ ${media}
 </main>
 <script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
-<script src="/timeline.js?v=mewpocket-9" defer></script>
+<script src="/timeline.js?v=mewpocket-13" defer></script>
 ${pending ? `<script>
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){
@@ -1253,13 +1253,15 @@ document.addEventListener('DOMContentLoaded',function(){
     window.MewPlayer.scan(document);
   }else{
     if(window.Plyr)document.querySelectorAll('video.plyr-player').forEach(function(v){
-      try{new Plyr(v,{controls:['play-large','play','rewind','fast-forward','progress','current-time','duration','mute','volume','settings','pip','fullscreen'],speed:{selected:1,options:[0.5,0.75,1,1.25,1.5,2]},seekTime:10,iconUrl:'/vendor/plyr-lucide.svg?v=2',keyboard:{global:false},tooltips:{controls:true,seek:true},invertTime:false});}catch(e){}
+      // Same control bar as the dashboard player and the album cards. Keep it in
+      // sync with CONTROLS in public/player-init.js.
+      try{new Plyr(v,{controls:['play-large','play','rewind','fast-forward','current-time','duration','mute','volume','settings','fullscreen','progress'],speed:{selected:1,options:[0.5,0.75,1,1.25,1.5,2]},seekTime:10,iconUrl:'/vendor/plyr-lucide.svg?v=2',keyboard:{global:false},tooltips:{controls:true,seek:true},invertTime:false});}catch(e){}
     });
     if(window.MewTimeline)document.querySelectorAll('video.plyr-player').forEach(function(v){try{window.MewTimeline.attach(v);}catch(e){}});
   }
 });
 </script>
-<script src="/player-init.js?v=5" defer></script>
+<script src="/player-init.js?v=11" defer></script>
 </body>
 </html>`;
   res.setHeader('X-Content-Type-Options', 'nosniff');

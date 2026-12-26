@@ -1441,203 +1441,17 @@
       else media.addEventListener('load', apply, { once: true });
     });
   }
-  // Enhance album videos with Plyr (vendored in /vendor). The native
-  // controls stay in the markup, so a blocked/failed script still plays.
-  // Attach hls.js to a video that carries data-hls (adaptive stream). The
-  // progressive <source> elements stay in the markup as the fallback.
-  // Attach a compact quality selector inside Plyr's control bar so viewers can
-  // switch between Auto / 1080p / 720p / 480p for both HLS and progressive
-  // multi-rendition videos.
-  // Persist viewer quality preference across videos; fall back to 720p on slow links.
-  const QUALITY_PREF_KEY = 'mwp_quality';
-  function getSavedQuality() {
-    try {
-      const saved = localStorage.getItem(QUALITY_PREF_KEY);
-      if (saved) return saved;
-    } catch { /* ignore */ }
-    try {
-      const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-      if (conn && (conn.saveData || /^(slow-)?2g|3g$/i.test(conn.effectiveType || ''))) return '720';
-    } catch { /* ignore */ }
-    return 'auto';
-  }
-  function saveQuality(val) {
-    try { localStorage.setItem(QUALITY_PREF_KEY, String(val)); } catch { /* ignore */ }
-  }
-  function mountQualityControl(plyr, options, getCurrent, onChange) {
-    try {
-      const container = plyr && plyr.elements && plyr.elements.controls;
-      if (!container || !Array.isArray(options) || options.length < 2) return;
-      const existing = container.querySelector('.mwp-quality-select');
-      if (existing) existing.remove();
-      const select = document.createElement('select');
-      select.className = 'mwp-quality-select';
-      select.setAttribute('aria-label', 'Video quality');
-      select.style.cssText = 'background:rgba(17,24,39,.85);color:#f9fafb;border:1px solid rgba(255,255,255,.22);border-radius:6px;padding:2px 6px;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;margin:0 4px;height:26px;';
-      for (const opt of options) {
-        const el = document.createElement('option');
-        el.value = String(opt.value);
-        el.textContent = opt.label;
-        select.appendChild(el);
-      }
-      const saved = getSavedQuality();
-      const matchedOpt = saved === 'auto'
-        ? options.find(o => String(o.value) === '-1')
-        : options.find(o => o.label === `${saved}p` || String(o.value) === saved);
-      if (matchedOpt) {
-        select.value = String(matchedOpt.value);
-        onChange(select.value);
-      } else {
-        select.value = String(getCurrent());
-      }
-      select.addEventListener('change', () => {
-        const picked = options.find(o => String(o.value) === String(select.value));
-        saveQuality(picked ? (String(picked.value) === '-1' ? 'auto' : picked.label.replace(/p$/, '')) : 'auto');
-        onChange(select.value);
-      });
-      const before = container.querySelector('[data-plyr="fullscreen"]') || null;
-      container.insertBefore(select, before);
-    } catch { /* quality selector is progressive enhancement */ }
-  }
-  // Keyboard-first shortcuts for the active modal player.
-  document.addEventListener('keydown', event => {
-    if (!mediaModalState || !mediaModalState.video) return;
-    const tag = (event.target && event.target.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (event.target && event.target.isContentEditable)) return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const video = mediaModalState.video;
-    const key = event.key.toLowerCase();
-    if (key === 'k') {
-      event.preventDefault();
-      if (video.paused) video.play().catch(() => {}); else video.pause();
-    } else if (key === 'j') {
-      event.preventDefault();
-      video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
-    } else if (key === 'l') {
-      event.preventDefault();
-      video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 10);
-    } else if (key === 'm') {
-      event.preventDefault();
-      video.muted = !video.muted;
-    } else if (key === 'f') {
-      event.preventDefault();
-      const fsBtn = mediaModalState.wrap.querySelector('[data-plyr="fullscreen"]');
-      if (fsBtn) fsBtn.click();
-    } else if (key === 'q') {
-      const sel = mediaModalState.wrap.querySelector('.mwp-quality-select');
-      if (sel && sel.options.length > 1) {
-        event.preventDefault();
-        sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length;
-        sel.dispatchEvent(new Event('change'));
-      }
-    }
-  });
-  function attachProgressiveQuality(video, plyr) {
-    const sources = Array.from(video.querySelectorAll('source[size]'))
-      .map(s => ({ height: Number(s.getAttribute('size')) || 0, url: s.getAttribute('src') || '' }))
-      .filter(s => s.height > 0 && s.url);
-    const seen = new Set();
-    const unique = [];
-    for (const s of sources.sort((a, b) => b.height - a.height)) {
-      if (seen.has(s.height)) continue;
-      seen.add(s.height);
-      unique.push(s);
-    }
-    if (unique.length < 2) return;
-    const options = unique.map(u => ({ value: u.height, label: `${u.height}p` }));
-    const activeUrl = video.currentSrc || video.getAttribute('src') || unique[0].url;
-    const current = (unique.find(u => activeUrl && activeUrl.includes(u.url)) || unique[0]).height;
-    mountQualityControl(plyr, options, () => current, val => {
-      const picked = unique.find(u => String(u.height) === String(val));
-      if (!picked) return;
-      const t = video.currentTime || 0;
-      const rate = video.playbackRate || 1;
-      const wasPaused = video.paused;
-      video.src = picked.url;
-      video.load();
-      const restore = () => {
-        try { video.currentTime = t; } catch { /* ignore */ }
-        video.playbackRate = rate;
-        if (!wasPaused) video.play().catch(() => {});
-      };
-      video.addEventListener('loadedmetadata', restore, { once: true });
-    });
-  }
-  function attachHlsPlayer(video, plyr) {
-    const master = video.getAttribute('data-hls');
-    if (!master) {
-      if (plyr) attachProgressiveQuality(video, plyr);
+  // Player wiring lives in player-init.js — the one shared implementation used
+  // by the album grid, the dashboard modal and the /files/<name> watch page.
+  // This used to be a second, drifted copy (different control bar per surface),
+  // which is why the same video looked like two different players.
+  function initVideoPlayers(root) {
+    if (window.MewPlayer) {
+      window.MewPlayer.scan(root || document);
       return;
     }
-    const Hls = window.Hls;
-    if (Hls && Hls.isSupported()) {
-      try {
-        const hls = new Hls({ maxBufferLength: 30, backBufferLength: 30 });
-        hls.loadSource(master);
-        hls.attachMedia(video);
-        video._mwpHls = hls;
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          const levels = (hls.levels || [])
-            .map((lvl, idx) => ({ idx, height: Number(lvl && lvl.height) || 0 }))
-            .filter(l => l.height > 0);
-          const byHeight = new Map();
-          for (const l of levels) {
-            if (!byHeight.has(l.height)) byHeight.set(l.height, l.idx);
-          }
-          const sorted = Array.from(byHeight.entries()).sort((a, b) => b[0] - a[0]);
-          if (sorted.length < 2) return;
-          const options = [
-            { value: -1, label: 'Auto' },
-            ...sorted.map(([height, idx]) => ({ value: idx, label: `${height}p` })),
-          ];
-          mountQualityControl(plyr, options, () => hls.currentLevel, val => {
-            const idx = Number(val);
-            hls.currentLevel = Number.isFinite(idx) ? idx : -1;
-          });
-        });
-        hls.on(Hls.Events.ERROR, (_, data) => {
-          if (!data || !data.fatal) return;
-          try { hls.destroy(); } catch { /* already gone */ }
-          video._mwpHls = null;
-          const first = video.querySelector('source');
-          if (first) video.src = first.getAttribute('src');
-          video.load();
-          if (plyr) attachProgressiveQuality(video, plyr);
-        });
-      } catch {
-        if (plyr) attachProgressiveQuality(video, plyr);
-      }
-    } else if (video.canPlayType && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = master;
-    } else if (plyr) {
-      attachProgressiveQuality(video, plyr);
-    }
-  }
-  function initVideoPlayers(root) {
-    if (window.MewPlayer) { window.MewPlayer.scan(root); return; }
-    if (!window.Plyr) return;
-    (root || document).querySelectorAll('video.plyr-player:not([data-plyr])').forEach(video => {
-      video.dataset.plyr = '1';
-      try {
-        const compact = Boolean(video.closest('.album-file'));
-        const plyr = new window.Plyr(video, {
-          controls: compact
-            ? ['play-large', 'play', 'progress', 'current-time', 'duration', 'mute', 'settings', 'fullscreen']
-            : ['play-large', 'play', 'rewind', 'fast-forward', 'progress', 'current-time', 'duration', 'mute', 'volume', 'settings', 'pip', 'fullscreen'],
-          speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] },
-          seekTime: 10,
-          iconUrl: '/vendor/plyr-lucide.svg?v=2',
-          keyboard: { global: false },
-          tooltips: { controls: true, seek: true },
-          invertTime: false,
-        });
-        // Adaptive stream after Plyr is ready (see attachHlsPlayer), then the
-        // shared timeline layer: buffered spans, hover frame previews, chapter
-        // ticks, resume prompt, A-B loop and keyboard shortcuts (timeline.js).
-        attachHlsPlayer(video, plyr);
-        if (window.MewTimeline) window.MewTimeline.attach(video);
-      } catch { /* keep native controls */ }
-    });
+    // player-init.js missing or blocked: the markup keeps its native controls,
+    // so the video still plays. Never build a second, different control bar.
   }
   // ------------------------- media warm-up -----------------------------
   // The edge Worker caches chunks for everyone; the service worker caches the
@@ -1685,29 +1499,57 @@
         : `<video class="plyr-player" controls playsinline preload="auto" data-mwp-file="${esc(file?.name || '')}" src="${esc(url)}"></video>`);
     wrap.innerHTML = `<div class="media-modal-backdrop" data-close></div><figure class="media-modal-box" role="dialog" aria-modal="true" aria-label="${esc(title || 'Video player')}">${modalVideo}<figcaption><span>${esc(title || '')}</span><button type="button" class="icon-button" data-close aria-label="Close player">${icon('x', true)}</button></figcaption></figure>`;
     document.body.appendChild(wrap);
+    // Any player already running behind the modal (an album card, a row
+    // preview) keeps its audio going unless it is paused explicitly.
+    document.querySelectorAll('video').forEach(other => {
+      if (other === wrap.querySelector('video')) return;
+      try { if (!other.paused) other.pause(); } catch { /* detached */ }
+    });
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const video = wrap.querySelector('video');
     initVideoPlayers(wrap);
-    mediaModalState = { wrap, video, opener: opener || null };
+    mediaModalState = { wrap, video, opener: opener || null, previousOverflow };
     wrap.addEventListener('click', event => {
       if (event.target.closest('[data-close]')) closeMediaPlayer();
     });
-    wrap.querySelector('[data-close]').focus();
-    if (video) video.play().catch(() => {});
+    // The first [data-close] in the modal is the backdrop, which is not
+    // focusable, so focus() silently did nothing and left focus behind the
+    // dialog. Target the close button instead.
+    const closeButton = wrap.querySelector('button[data-close]');
+    if (closeButton) closeButton.focus();
+    if (video) {
+      const started = video.play();
+      if (started && typeof started.catch === 'function') started.catch(() => {});
+    }
   }
   function closeMediaPlayer() {
     if (!mediaModalState) return;
-    const { wrap, video, opener } = mediaModalState;
+    const { wrap, video, opener, previousOverflow } = mediaModalState;
     mediaModalState = null;
-    try { if (video && video.plyr) video.plyr.destroy(); } catch { /* already gone */ }
-    try { if (video && video._mwpHls) video._mwpHls.destroy(); } catch { /* already gone */ }
-    if (video) { video._mwpHls = null; video.pause(); video.removeAttribute('src'); video.load(); }
+    if (video && window.MewPlayer && window.MewPlayer.destroy) window.MewPlayer.destroy(video);
+    else {
+      try { if (video && video.plyr) video.plyr.destroy(); } catch { /* already gone */ }
+      try { if (video && video._mwpHls) video._mwpHls.destroy(); } catch { /* already gone */ }
+      if (video) {
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          video.querySelectorAll('source').forEach(node => node.remove());
+          video.load();
+        } catch { /* already gone */ }
+      }
+    }
     wrap.remove();
-    document.body.style.overflow = '';
-    if (opener) opener.focus();
+    document.body.style.overflow = previousOverflow || '';
+    if (opener && opener.isConnected) opener.focus();
   }
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') closeMediaPlayer();
+    if (event.key !== 'Escape' || !mediaModalState) return;
+    // In fullscreen the browser consumes the first Escape to leave it; closing
+    // the dialog on the same key press would tear the player down mid-exit.
+    if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    closeMediaPlayer();
   });
   function embedHint(file) {
     const name = String((file && (file.name || file.originalName)) || '').toLowerCase();

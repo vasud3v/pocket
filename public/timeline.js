@@ -32,7 +32,6 @@
   const SAVE_EVERY_MS = 2000;
   const LOOP_MIN = 0.3;         // shortest selectable loop (seconds)
   const LOOP_DEFAULT = 5;       // section created by a quick double-click on Loop
-  const LOOP_RATES = [0.5, 0.75, 1];
   const ZOOM_MAX_FACTOR = 160;  // deepest timeline zoom (total / span)
   const PREVIEW_DEBOUNCE_MS = 80;
 
@@ -746,12 +745,6 @@
     try { pvCtx = pvCanvas.getContext('2d'); } catch { pvCtx = null; }
     progress.appendChild(preview);
 
-    // ---- DOM: draggable A-B loop band (sits below chapters, above the input) ----
-    const loopBand = make('div', 'mwp-tl__loop-band');
-    loopBand.hidden = true;
-    loopBand.setAttribute('aria-hidden', 'true');
-    progress.insertBefore(loopBand, preview.nextSibling);
-
     // ---- DOM: chapter markers ----
     const chaptersBox = make('div', 'mwp-tl__chapters');
     chaptersBox.hidden = true;
@@ -759,31 +752,8 @@
     chaptersBox.setAttribute('aria-label', 'Chapters');
     progress.appendChild(chaptersBox);
 
-    // ---- DOM: loop region handles + tooltip ----
-    const loopLayer = make('div', 'mwp-tl__loop');
-    loopLayer.hidden = true;
-    const loopStartHandle = make('button', 'mwp-tl__loop-handle mwp-tl__loop-handle--start');
-    const loopEndHandle = make('button', 'mwp-tl__loop-handle mwp-tl__loop-handle--end');
-    [loopStartHandle, loopEndHandle].forEach((handle, index) => {
-      handle.type = 'button';
-      handle.setAttribute('role', 'slider');
-      handle.setAttribute('aria-orientation', 'horizontal');
-      handle.setAttribute('aria-label', index === 0 ? 'Loop start' : 'Loop end');
-      handle.setAttribute('aria-valuemin', '0');
-      handle.innerHTML = '<span class="mwp-tl__loop-tag" aria-hidden="true">' + (index === 0 ? 'A' : 'B') + '</span>';
-      handle.hidden = true;
-      loopLayer.appendChild(handle);
-    });
-    progress.appendChild(loopLayer);
-    // Wide hit zone that splits tightly packed A/B handles at the midpoint.
-    const loopHit = make('div', 'mwp-tl__loop-hit');
-    loopHit.hidden = true;
-    loopHit.setAttribute('aria-hidden', 'true');
-    loopLayer.appendChild(loopHit);
-    const loopTip = make('div', 'mwp-tl__loop-tip');
-    loopTip.setAttribute('aria-hidden', 'true');
-    loopTip.hidden = true;
-    progress.appendChild(loopTip);
+    // Loop is intentionally two time chips in the gear panel (A / B / clear) and
+    // a single accent band on the rail — no draggable handles to hunt for.
 
     // ---- DOM: zoom readout / reset ----
     const zoomPill = make('button', 'mwp-tl__zoom');
@@ -796,7 +766,6 @@
 
     // ---- DOM: custom control-bar buttons (loop, loop speed) ----
     let loopButton = null;
-    let speedButton = null;
     const controls = container.querySelector('.plyr__controls');
     if (controls) {
       // The settings button lives inside the .plyr__menu wrapper, so anchor
@@ -817,11 +786,6 @@
         + '<path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>'
         + '<span class="mwp-tl-loopbtn__time" aria-hidden="true" hidden></span>';
       placeControl(loopButton);
-      speedButton = make('button', 'plyr__control plyr__controls__item mwp-tl-speedbtn');
-      speedButton.type = 'button';
-      speedButton.hidden = true;
-      speedButton.innerHTML = '<span class="mwp-tl-speedbtn__label" aria-hidden="true">1×</span>';
-      placeControl(speedButton);
     }
 
     // ---- DOM: resume pill (standalone players only) ----
@@ -939,18 +903,11 @@
     let chapterSignature = '';
 
     // Loop state: loop = active { start, end }, loopArmed = start set and
-    // waiting for an end point, loopDragging = handle being dragged.
+    // waiting for an end point (the B chip / B key closes it).
     let loop = null;
     let loopArmed = null;
-    let loopDragging = null;
-    let loopBandDrag = null;
-    let loopTipFor = null;
-    let rafLoop = 0;
-    let loopRate = 1;              // practice speed applied while a loop is active
-    let appliedLoopRate = false;   // true when playbackRate is currently ours
-    let baselineRate = 1;          // rate to restore when the loop is cleared
-    let expectedRate = null;       // value we are currently assigning to playbackRate
     let loopNeedsRestore = false;
+    let rafLoop = 0;
 
     // Zoom / view window: the rail shows [viewStart, viewEnd] of the media.
     // The native range's min/max become those percentages so Plyr keeps
@@ -1298,7 +1255,7 @@
     // ---- Resume pill ----
     function showResumePill() {
       if (!resumePill || !resumeLabel) return;
-      const text = 'Resume from ' + formatTime(resumeAt);
+      const text = 'Resume ' + formatTime(resumeAt);
       resumeLabel.textContent = text;
       resumeGo.setAttribute('aria-label', text);
       resumePill.classList.add('is-visible');
@@ -2249,7 +2206,7 @@
     function onPointerMove(event) {
       pointerInside = true;
       if (event.pointerType === 'touch' && !scrubbing) return;
-      if (loopDragging || loopBandDrag || pinch) return;
+      if (pinch) return;
       if (event.target && event.target.closest && event.target.closest('.mwp-tl__zoom')) {
         hideHover();
         return;
@@ -2399,39 +2356,6 @@
       return true;
     }
 
-    function hideLoopTip() {
-      loopTipFor = null;
-      if (!loopTip) return;
-      loopTip.hidden = true;
-      loopTip.classList.remove('is-visible');
-    }
-
-    function updateLoopTip() {
-      if (!loopTip || !loopTipFor) return;
-      const which = loopTipFor;
-      let time = null;
-      if (which === 'start') time = loop ? loop.start : loopArmed;
-      else if (which === 'end' && loop) time = loop.end;
-      const total = mediaDuration(video);
-      if (!Number.isFinite(time) || !total) { hideLoopTip(); return; }
-      loopTip.textContent = (which === 'start' ? 'Loop start' : 'Loop end') + ' · ' + formatTime(time);
-      loopTip.hidden = false;
-      loopTip.classList.add('is-visible');
-      const rect = progress.getBoundingClientRect();
-      if (!rect.width) return;
-      const width = loopTip.offsetWidth || 124;
-      const half = width / 2;
-      const x = timeToRatio(time) * rect.width;
-      const center = rect.width >= width + 8
-        ? clamp(x, half + 4, rect.width - half - 4)
-        : rect.width / 2;
-      loopTip.style.left = center.toFixed(1) + 'px';
-    }
-
-    function showLoopTip(which) {
-      loopTipFor = which;
-      updateLoopTip();
-    }
 
     function loopStorageKey() {
       return canPersist && storageKey ? LOOP_PREFIX + storageKey : '';
@@ -2445,7 +2369,6 @@
           window.localStorage.setItem(key, JSON.stringify({
             a: Math.round(loop.start * 100) / 100,
             b: Math.round(loop.end * 100) / 100,
-            rate: loopRate,
             updated: Date.now(),
           }));
         } else if (loopArmed === null) {
@@ -2463,8 +2386,7 @@
         const total = duration || mediaDuration(video);
         const range = normalizeLoopRange(data.a, data.b, total) || normalizeLoopRange(data.start, data.end, total);
         if (!range) return null;
-        const rate = LOOP_RATES.indexOf(Number(data.rate)) >= 0 ? Number(data.rate) : 1;
-        return { start: range.start, end: range.end, rate };
+        return { start: range.start, end: range.end };
       } catch { return null; }
     }
 
@@ -2473,79 +2395,8 @@
       if (!remembered) return false;
       loop = { start: remembered.start, end: remembered.end };
       loopArmed = null;
-      loopRate = remembered.rate;
-      applyLoopRate();
       if (!video.paused) startLoopTicker();
       return true;
-    }
-
-    function setVideoRate(rate) {
-      if (Math.abs((Number(video.playbackRate) || 1) - rate) < 0.001) return;
-      expectedRate = rate;
-      try { video.playbackRate = rate; } catch { expectedRate = null; return; }
-      window.setTimeout(() => {
-        if (expectedRate === rate) expectedRate = null;
-      }, 160);
-    }
-
-    // Practice speed (0.5× / 0.75× / 1×) applies while a loop is active and the
-    // viewer's own playback rate comes back when the loop is cleared.
-    function applyLoopRate() {
-      if (loop) {
-        if (!appliedLoopRate) {
-          baselineRate = Number(video.playbackRate) || 1;
-          appliedLoopRate = true;
-        }
-        setVideoRate(loopRate);
-      } else if (appliedLoopRate) {
-        appliedLoopRate = false;
-        setVideoRate(clamp(baselineRate, 0.0625, 16));
-      }
-    }
-
-    function onRateChange() {
-      const rate = Number(video.playbackRate) || 1;
-      if (expectedRate !== null && Math.abs(rate - expectedRate) < 0.001) {
-        expectedRate = null;
-        return;
-      }
-      expectedRate = null;
-      if (loop && Math.abs(rate - loopRate) < 0.001) {
-        // Late echo of our own assignment: keep the captured baseline.
-        appliedLoopRate = true;
-        return;
-      }
-      baselineRate = rate;
-      if (loop) {
-        // Something outside the loop controls changed the rate; remember it
-        // as the viewer's normal speed and keep the loop's practice speed on.
-        appliedLoopRate = false;
-        applyLoopRate();
-        renderLoopSpeed();
-      }
-    }
-
-    function onSpeedButtonClick(event) {
-      if (event) { event.preventDefault(); event.stopPropagation(); }
-      if (destroyed || !loop) return;
-      const index = LOOP_RATES.indexOf(loopRate);
-      loopRate = LOOP_RATES[(index + 1) % LOOP_RATES.length];
-      applyLoopRate();
-      renderLoopSpeed();
-      saveLoopMemory();
-      announce('Loop speed ' + formatRate(loopRate) + (loopRate === 1 ? ' (normal)' : ''));
-    }
-
-    function renderLoopSpeed() {
-      if (!speedButton) return;
-      const active = Boolean(loop);
-      speedButton.hidden = !active;
-      if (!active) return;
-      const label = speedButton.querySelector('.mwp-tl-speedbtn__label');
-      if (label) label.textContent = formatRate(loopRate);
-      speedButton.dataset.rate = String(loopRate);
-      speedButton.setAttribute('aria-label', 'Loop speed ' + formatRate(loopRate) + ' — click to change');
-      speedButton.title = 'Loop practice speed: ' + formatRate(loopRate) + ' — click to change';
     }
 
     function renderLoopButton() {
@@ -2591,6 +2442,9 @@
       }
     }
 
+    // The loop is drawn as a single accent band on the rail. Setting the two
+    // endpoints (the A / B chips in the gear panel, or the A / B keys) is the
+    // whole interaction — there are no draggable handles to find.
     function renderLoop() {
       if (destroyed) return;
       const total = duration || mediaDuration(video);
@@ -2598,79 +2452,57 @@
       const hasArmed = !hasRegion && loopArmed !== null && total > 0;
 
       if (!hasRegion && !hasArmed) {
-        loopLayer.hidden = true;
         loopFill.hidden = true;
-        loopStartHandle.hidden = true;
-        loopEndHandle.hidden = true;
-        loopBand.hidden = true;
-        loopHit.hidden = true;
         loopFill.style.left = '';
         loopFill.style.width = '';
-        loopBand.style.left = '';
-        loopBand.style.width = '';
-        progress.classList.remove('has-loop', 'is-close');
-        hideLoopTip();
+        delete progress.dataset.mwpLoopA;
+        delete progress.dataset.mwpLoopB;
+        progress.classList.remove('has-loop');
+        emitLoopState();
         renderLoopButton();
-        renderLoopSpeed();
         return;
       }
 
-      const startTime = hasRegion ? loop.start : loopArmed;
-      const startPct = timeToRatio(startTime) * 100;
-      loopLayer.hidden = false;
-      loopStartHandle.hidden = false;
-      loopStartHandle.style.left = startPct.toFixed(3) + '%';
-      loopStartHandle.setAttribute('aria-valuemax', total.toFixed(2));
-      loopStartHandle.setAttribute('aria-valuenow', startTime.toFixed(2));
-      loopStartHandle.setAttribute('aria-valuetext', formatTime(startTime));
-
+      progress.classList.add('has-loop');
       if (hasRegion) {
-        const endPct = timeToRatio(loop.end) * 100;
-        loopEndHandle.hidden = false;
-        loopEndHandle.style.left = endPct.toFixed(3) + '%';
-        loopEndHandle.setAttribute('aria-valuemax', total.toFixed(2));
-        loopEndHandle.setAttribute('aria-valuenow', loop.end.toFixed(2));
-        loopEndHandle.setAttribute('aria-valuetext', formatTime(loop.end));
+        const startPct = clamp(timeToRatio(loop.start) * 100, 0, 100);
+        const endPct = clamp(timeToRatio(loop.end) * 100, 0, 100);
         loopFill.hidden = false;
-        const leftPct = Math.min(startPct, endPct);
-        const widthPct = Math.max(0, Math.abs(endPct - startPct));
-        loopFill.style.left = leftPct.toFixed(3) + '%';
-        loopFill.style.width = widthPct.toFixed(3) + '%';
-        loopBand.hidden = false;
-        loopBand.style.left = leftPct.toFixed(3) + '%';
-        loopBand.style.width = widthPct.toFixed(3) + '%';
-        progress.classList.add('has-loop');
-
-        // Tight loops would stack the two handles on top of each other; hand
-        // the pointer to a wider hit zone split at the region midpoint.
-        const rect = progress.getBoundingClientRect();
-        const pxWidth = rect.width ? widthPct / 100 * rect.width : 999;
-        const close = pxWidth < (coarsePointer && coarsePointer.matches ? 34 : 24);
-        progress.classList.toggle('is-close', close);
-        loopHit.hidden = !close;
-        if (close) loopHit.style.left = ((startPct + endPct) / 2).toFixed(3) + '%';
+        loopFill.style.left = Math.min(startPct, endPct).toFixed(3) + '%';
+        loopFill.style.width = Math.max(0, Math.abs(endPct - startPct)).toFixed(3) + '%';
+        progress.dataset.mwpLoopA = formatTime(loop.start);
+        progress.dataset.mwpLoopB = formatTime(loop.end);
+        delete loopFill.dataset.armed;
       } else {
-        loopEndHandle.hidden = true;
-        loopFill.hidden = true;
-        loopFill.style.left = '';
-        loopFill.style.width = '';
-        loopBand.hidden = true;
-        loopBand.style.left = '';
-        loopBand.style.width = '';
-        loopHit.hidden = true;
-        progress.classList.remove('has-loop', 'is-close');
+        loopFill.hidden = false;
+        const startPct = clamp(timeToRatio(loopArmed) * 100, 0, 100);
+        loopFill.style.left = startPct.toFixed(3) + '%';
+        loopFill.style.width = '0%';
+        progress.dataset.mwpLoopA = formatTime(loopArmed);
+        delete progress.dataset.mwpLoopB;
+        loopFill.dataset.armed = '1';
       }
-
-      if (loopTipFor) updateLoopTip();
+      emitLoopState();
       renderLoopButton();
-      renderLoopSpeed();
+    }
+
+    // Mirrors the loop state onto the gear panel's A / B chips so the panel
+    // never has to poll: { state, a, b }.
+    function emitLoopState() {
+      const detail = {
+        state: loop ? 'active' : (loopArmed !== null ? 'armed' : 'idle'),
+        a: loop ? formatTime(loop.start) : (loopArmed !== null ? formatTime(loopArmed) : ''),
+        b: loop ? formatTime(loop.end) : '',
+        span: loop ? formatSpanDuration(loop.end - loop.start) : '',
+      };
+      try { progress.dispatchEvent(new CustomEvent('mwp-loop-state', { bubbles: true, detail })); } catch { /* older browsers */ }
     }
 
     function syncLoopDuration() {
       const total = duration || mediaDuration(video);
       if (!total) {
         if (loop || loopArmed !== null) clearLoop(true);
-        else { renderLoopButton(); renderLoopSpeed(); }
+        else renderLoopButton();
         return;
       }
       const minGap = Math.min(LOOP_MIN, total);
@@ -2680,7 +2512,6 @@
         if (end - start <= 0.01) {
           loop = null;
           stopLoopTicker();
-          applyLoopRate();
         } else {
           loop = { start, end };
         }
@@ -2698,13 +2529,7 @@
       }
       loop = null;
       loopArmed = null;
-      loopDragging = null;
-      loopBandDrag = null;
       stopLoopTicker();
-      applyLoopRate();
-      progress.classList.remove('is-loop-dragging', 'is-band-dragging', 'is-close');
-      if (loopStartHandle) loopStartHandle.classList.remove('is-dragging');
-      if (loopEndHandle) loopEndHandle.classList.remove('is-dragging');
       renderLoop();
       if (forget) saveLoopMemory();
       if (!silent) announce('Loop cleared');
@@ -2724,7 +2549,6 @@
       if (b - a <= 0.01) return false;
       loop = { start: a, end: b };
       loopArmed = null;
-      applyLoopRate();
       const time = Number(video.currentTime) || 0;
       if (time < a - 0.05 || time >= b - 0.02) {
         try { video.currentTime = a; } catch { /* keep current frame */ }
@@ -2733,7 +2557,7 @@
       renderLoop();
       saveLoopMemory();
       if (!video.paused) startLoopTicker();
-      announce('Looping ' + formatTime(a) + ' – ' + formatTime(b) + ' · ' + formatSpanDuration(b - a) + ' · press X to clear');
+      announce('Looping ' + formatTime(a) + ' – ' + formatTime(b));
       return true;
     }
 
@@ -2755,7 +2579,7 @@
       const start = clamp(Number(time) || 0, 0, Math.max(0, total - minGap));
       loopArmed = start;
       renderLoop();
-      announce('Loop start ' + formatTime(start) + ' — play to the end point, then press B or click Loop');
+      announce('Loop start ' + formatTime(start) + ' — set B where it should end');
       return true;
     }
 
@@ -2780,7 +2604,7 @@
         if (t >= minGap) return activateLoop(0, t);
         loopArmed = 0;
         renderLoop();
-        announce('Loop start 0:00 — play forward, then press B or click Loop to set the end');
+        announce('Loop start 0:00 — set B where it should end');
         return false;
       }
       const armed = loopArmed;
@@ -2826,217 +2650,19 @@
       activateLoop(a, b);
     }
 
-    function loopTimeFromPointer(event) {
-      const rect = progress.getBoundingClientRect();
-      const total = duration || mediaDuration(video);
-      if (!rect.width || !total) return null;
-      const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-      return ratioToTime(ratio);
-    }
-
-    function updateLoopHandle(which, time) {
-      const total = duration || mediaDuration(video);
-      if (!total) return;
-      const minGap = Math.min(LOOP_MIN, total);
-      if (loop) {
-        if (which === 'start') {
-          loop.start = clamp(time, 0, Math.max(0, loop.end - minGap));
-        } else {
-          loop.end = clamp(time, Math.min(total, loop.start + minGap), total);
-          loop.start = clamp(loop.start, 0, Math.max(0, loop.end - minGap));
-        }
-        renderLoop();
-        if (!video.paused && (Number(video.currentTime) || 0) >= loop.end - 0.02) loopWrapIfNeeded();
-      } else if (which === 'start' && loopArmed !== null) {
-        loopArmed = clamp(time, 0, Math.max(0, total - minGap));
-        renderLoop();
-      }
-    }
-
-    function onLoopHandleDown(which, event) {
-      if (destroyed || event.defaultPrevented) return;
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      if (which === 'end' && !loop) return;
-      if (which === 'start' && !loop && loopArmed === null) return;
-      event.preventDefault();
-      event.stopPropagation();
-      hideHover();
-      loopDragging = which;
-      progress.classList.add('is-loop-dragging');
-      loopStartHandle.classList.toggle('is-dragging', which === 'start');
-      loopEndHandle.classList.toggle('is-dragging', which === 'end');
-      if (event.pointerId !== undefined) {
-        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* optional */ }
-      }
-      showLoopTip(which);
-    }
-
-    function onWindowLoopMove(event) {
-      if (loopBandDrag) {
-        if (!loop) return;
-        const drag = loopBandDrag;
-        const dx = (Number(event.clientX) || 0) - drag.startX;
-        if (Math.abs(dx) >= 3) drag.moved = true;
-        if (!drag.moved) return;
-        const total = duration || mediaDuration(video);
-        if (!total) return;
-        const span = drag.origEnd - drag.origStart;
-        const viewSpan = viewEnd > viewStart ? viewEnd - viewStart : total;
-        const delta = dx / drag.width * viewSpan;
-        let start = drag.origStart + delta;
-        start = clamp(start, 0, Math.max(0, total - span));
-        const end = Math.min(total, start + span);
-        loop = { start, end };
-        renderLoop();
-        if (!video.paused && (Number(video.currentTime) || 0) >= loop.end - 0.02) loopWrapIfNeeded();
-        return;
-      }
-      if (!loopDragging) return;
-      const time = loopTimeFromPointer(event);
-      if (time !== null) updateLoopHandle(loopDragging, time);
-    }
-
-    function finishLoopDrag() {
-      if (!loopDragging) return;
-      loopDragging = null;
-      progress.classList.remove('is-loop-dragging');
-      if (loopStartHandle) loopStartHandle.classList.remove('is-dragging');
-      if (loopEndHandle) loopEndHandle.classList.remove('is-dragging');
-      hideLoopTip();
-      if (loop) {
-        saveLoopMemory();
-        announce('Loop ' + formatTime(loop.start) + ' – ' + formatTime(loop.end)
-          + ' · ' + formatSpanDuration(loop.end - loop.start));
-      }
-    }
-
-    function onLoopBandDown(event) {
-      if (destroyed || event.defaultPrevented || !loop) return;
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      event.preventDefault();
-      event.stopPropagation();
-      hideHover();
-      hideLoopTip();
-      const rect = progress.getBoundingClientRect();
-      loopBandDrag = {
-        pointerId: event.pointerId,
-        startX: Number(event.clientX) || 0,
-        width: rect.width || 1,
-        origStart: loop.start,
-        origEnd: loop.end,
-        moved: false,
-      };
-      progress.classList.add('is-loop-dragging', 'is-band-dragging');
-      if (event.pointerId !== undefined) {
-        try { loopBand.setPointerCapture(event.pointerId); } catch { /* optional */ }
-      }
-    }
-
-    function finishLoopBandDrag(event) {
-      if (!loopBandDrag) return;
-      const drag = loopBandDrag;
-      loopBandDrag = null;
-      progress.classList.remove('is-loop-dragging', 'is-band-dragging');
-      if (drag.pointerId !== undefined) {
-        try { loopBand.releasePointerCapture(drag.pointerId); } catch { /* optional */ }
-      }
-      if (!loop) return;
-      if (!drag.moved && event && event.type === 'pointerup') {
-        // A plain click on the band seeks inside the loop (and keeps it).
-        const time = loopTimeFromPointer(event);
-        if (time !== null) {
-          resumeAt = 0;
-          hideResumePill();
-          seekTo(time);
-        }
-        return;
-      }
-      saveLoopMemory();
-      announce('Loop ' + formatTime(loop.start) + ' – ' + formatTime(loop.end)
-        + ' · ' + formatSpanDuration(loop.end - loop.start));
-    }
-
-    function onLoopHitDown(event) {
-      if (!loop || destroyed || event.defaultPrevented) return;
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      const time = loopTimeFromPointer(event);
-      if (time === null) return;
-      const which = time <= (loop.start + loop.end) / 2 ? 'start' : 'end';
-      onLoopHandleDown(which, event);
-    }
-
-    function onLoopHitMove(event) {
-      if (loopDragging || loopBandDrag || !loop || !progress.classList.contains('is-close')) return;
-      if (event.pointerType === 'touch') return;
-      const time = loopTimeFromPointer(event);
-      if (time === null) return;
-      const which = time <= (loop.start + loop.end) / 2 ? 'start' : 'end';
-      if (loopTipFor !== which) showLoopTip(which);
-    }
-
-    function onLoopHandleKey(which, event) {
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
-      const total = mediaDuration(video);
-      if (!total) return;
-      const current = which === 'start' ? (loop ? loop.start : loopArmed) : (loop ? loop.end : null);
-      if (!Number.isFinite(current)) return;
-      const step = event.shiftKey ? 0.1 : 1;
-      let next = null;
-      switch (event.key) {
-        case 'ArrowLeft': case 'ArrowDown': next = current - step; break;
-        case 'ArrowRight': case 'ArrowUp': next = current + step; break;
-        case 'PageDown': next = current - 10; break;
-        case 'PageUp': next = current + 10; break;
-        case 'Home': next = 0; break;
-        case 'End': next = total; break;
-        case 'Delete': case 'Backspace': case 'Escape':
-          event.preventDefault();
-          event.stopPropagation();
-          clearLoop();
-          return;
-        default: return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      showLoopTip(which);
-      updateLoopHandle(which, next);
-      if (loop) {
-        saveLoopMemory();
-        updateLoopTip();
-      }
-    }
-
-    function bindLoopHandle(handle, which) {
-      listen(handle, 'pointerdown', event => onLoopHandleDown(which, event));
-      listen(handle, 'pointerenter', event => {
-        if (event.pointerType === 'touch' || loopDragging || progress.classList.contains('is-close')) return;
-        showLoopTip(which);
-      });
-      listen(handle, 'pointerleave', () => {
-        if (!loopDragging && document.activeElement !== handle) hideLoopTip();
-      });
-      listen(handle, 'focus', () => {
-        if (!loopDragging) showLoopTip(which);
-      });
-      listen(handle, 'blur', () => {
-        if (loopDragging === which) return;
-        let hovered = false;
-        try { hovered = handle.matches(':hover'); } catch { hovered = false; }
-        if (!hovered) hideLoopTip();
-      });
-      listen(handle, 'keydown', event => onLoopHandleKey(which, event));
-    }
-
-    bindLoopHandle(loopStartHandle, 'start');
-    bindLoopHandle(loopEndHandle, 'end');
-    listen(loopHit, 'pointerdown', onLoopHitDown);
-    listen(loopHit, 'pointermove', onLoopHitMove, passive);
-    listen(loopHit, 'pointerleave', () => {
-      if (!loopDragging) hideLoopTip();
-    });
-    listen(loopBand, 'pointerdown', onLoopBandDown);
     if (loopButton) listen(loopButton, 'click', onLoopButtonClick);
-    if (speedButton) listen(speedButton, 'click', onSpeedButtonClick);
+    // The gear panel's "Loop section" row drives the same actions as the
+    // (now hidden) control-bar button, so loop state stays in one place.
+    if (loopButton) listen(loopButton, 'mwp-loop-command', event => {
+      if (destroyed) return;
+      const command = String((event && event.detail) || '').toLowerCase();
+      const total = mediaDuration(video);
+      if (!total || total < LOOP_MIN) return;
+      const time = Number(video.currentTime) || 0;
+      if (command === 'clear') { if (loop || loopArmed !== null) clearLoop(); return; }
+      if (command === 'start') { armLoopStart(time); return; }
+      if (command === 'end') { setLoopEndAt(time); return; }
+    });
 
     // ---- Deep links (?t=83&loop=10,20) ----
     function applyDeepLinkState() {
@@ -3052,8 +2678,6 @@
         if (range) {
           loop = { start: range.start, end: range.end };
           loopArmed = null;
-          loopRate = 1;
-          applyLoopRate();
           saveLoopMemory();
           if (!video.paused) startLoopTicker();
           applied = true;
@@ -3477,6 +3101,16 @@
       return false;
     }
 
+    // Cycles the quality <select> in the control bar (Q). Only exists for
+    // multi-rendition / adaptive videos, and gets out of the way without one.
+    function cycleQualitySelect() {
+      const select = container.querySelector('.mwp-quality-select');
+      if (!select || select.options.length < 2) return false;
+      select.selectedIndex = (select.selectedIndex + 1) % select.options.length;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+
     function nudgeVolume(delta) {
       const next = clamp(Math.round(((Number(video.volume) || 0) + delta) * 100) / 100, 0, 1);
       try {
@@ -3497,6 +3131,7 @@
         case 'm': case 'M': video.muted = !video.muted; return true;
         case 'f': case 'F': return clickPlayerControl('fullscreen');
         case 'c': case 'C': return clickPlayerControl('captions');
+        case 'q': case 'Q': return cycleQualitySelect();
         case 'ArrowUp': nudgeVolume(0.1); return true;
         case 'ArrowDown': nudgeVolume(-0.1); return true;
         case 'ArrowLeft': seekBy(-5); return true;
@@ -3738,7 +3373,6 @@
     listen(video, 'pause', onPause);
     listen(video, 'ended', onEnded);
     listen(video, 'emptied', onEmptied);
-    listen(video, 'ratechange', onRateChange);
     listen(video, 'error', clearStatus);
     listen(video, 'destroyed', () => teardown());
     listen(input, 'input', onSeekInputCapture, true);
@@ -3794,18 +3428,11 @@
     listen(progress, 'pointerleave', onPointerLeave, passive);
     listen(window, 'pointerup', endScrub, passive);
     listen(window, 'pointercancel', endScrub, passive);
-    listen(window, 'pointermove', onWindowLoopMove, passive);
-    listen(window, 'pointerup', finishLoopDrag, passive);
-    listen(window, 'pointercancel', finishLoopDrag, passive);
-    listen(window, 'pointerup', finishLoopBandDrag, passive);
-    listen(window, 'pointercancel', finishLoopBandDrag, passive);
     listen(window, 'blur', () => {
       scrubbing = false;
       pointerInside = false;
       pinch = null;
       progress.classList.remove('is-scrubbing', 'is-pinching');
-      finishLoopDrag();
-      finishLoopBandDrag();
       hideHover();
     });
     listen(container, 'keydown', onKeyDown, true);
@@ -3843,9 +3470,6 @@
       stopLoopTicker();
       loop = null;
       loopArmed = null;
-      loopDragging = null;
-      loopBandDrag = null;
-      loopTipFor = null;
       pinch = null;
       shortcutsOpen = false;
       generation++;
@@ -3866,13 +3490,12 @@
         if (probe.parentNode) probe.parentNode.removeChild(probe);
         probe = null;
       }
-      [surface, preview, loopBand, chaptersBox, loopLayer, loopTip, zoomPill, loopToast,
+      [surface, preview, chaptersBox, zoomPill, loopToast,
         resumePill, statusChip, autoplayPrompt, shortcutsOverlay, loopButton,
-        speedButton].forEach(node => {
+        ].forEach(node => {
         if (node && node.parentNode) node.parentNode.removeChild(node);
       });
-      progress.classList.remove('mwp-tl', 'is-hovering', 'is-scrubbing', 'has-loop', 'has-heat',
-        'is-loop-dragging', 'is-band-dragging', 'is-close', 'is-pinching');
+      progress.classList.remove('mwp-tl', 'is-hovering', 'is-scrubbing', 'has-loop', 'has-heat', 'is-pinching');
       container.classList.remove('mwp-tl-shortcuts-open');
       delete progress.dataset.mwpTimeline;
       containerControllers.delete(container);
@@ -3980,6 +3603,19 @@
     scan(document);
   }
 
+  // Tear one player's enhancement down (its rail, listeners, timers and the
+  // controller that owns them). Used when a modal player is destroyed so the
+  // next open does not stack a second set of listeners on the same element.
+  function detach(target) {
+    if (!target || target.nodeType !== 1) return;
+    const video = target.matches && target.matches('video') ? target : target.querySelector('video');
+    const container = (target.closest && target.closest('.plyr'))
+      || (video && video.closest && video.closest('.plyr'));
+    if (!container) return;
+    const controller = containerControllers.get(container);
+    if (controller) controller.teardown();
+  }
+
   function cleanupRemoved(node) {
     if (!node || node.nodeType !== 1) return;
     const containers = [];
@@ -4050,6 +3686,7 @@
   window.MewTimeline = {
     __mewpocket: true,
     attach,
+    detach,
     scan,
   };
 })();
