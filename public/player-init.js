@@ -424,7 +424,15 @@
     const Hls = window.Hls;
     if (Hls && Hls.isSupported()) {
       try {
-        const hls = new Hls({ maxBufferLength: 30, backBufferLength: 30 });
+        // Fetch the first fragment immediately and keep more media ahead of the
+        // playhead: 60s of forward buffer (up to 120s as bandwidth allows) while
+        // still trimming playback history so memory stays bounded.
+        const hls = new Hls({
+          startFragPrefetch: true,
+          maxBufferLength: 60,
+          maxMaxBufferLength: 120,
+          backBufferLength: 30,
+        });
         hls.loadSource(master);
         hls.attachMedia(video);
         video._mwpHls = hls;
@@ -523,6 +531,11 @@
       if (window.MewTimeline) window.MewTimeline.attach(video);
       wireLoopSection(plyr);
       applyStoryboardPoster(video);
+      // Let the service worker warm the 4 MiB aligned chunks for the video the
+      // viewer is actually on. This runs after the first playback range has
+      // had time to start, and the worker yields to active range requests, so
+      // prefetch cannot starve playback.
+      schedulePrefetch(video);
       return plyr;
     } catch {
       // Plyr failed to build: leave the native controls usable and allow a
@@ -554,45 +567,126 @@
   }
 
   // Reuse an already-generated storyboard sprite sheet tile as the video's
-  // initial poster frame (zero extra ffmpeg work or HF storage).
+  // initial poster frame (zero extra ffmpeg work or HF storage). Storyboards
+  // render in the background, so the sheet may still be pending (202) or not
+  // written yet (404) when the player appears. Retry a few times, bounded to
+  // roughly 14 seconds, and never block player setup on the result.
+  const POSTER_RETRY_MS = [900, 1800, 3500, 3500, 4000];
+
   function applyStoryboardPoster(video) {
     try {
       if (!video || video.getAttribute('poster')) return;
       const name = (video.getAttribute('data-mwp-file') || '').trim();
       if (!name) return;
-      fetch(`/api/storyboard/${encodeURIComponent(name)}`, { cache: 'force-cache' })
-        .then(res => (res.status === 200 ? res.json() : null))
-        .then(meta => {
-          if (!meta || video.getAttribute('poster')) return;
-          const sheetUrl = Array.isArray(meta.sheets) && meta.sheets[0]
-            ? meta.sheets[0]
-            : (meta.sheetUrl || `/api/storyboard/${encodeURIComponent(name)}/sheet.jpg?i=0${meta.version ? `&v=${encodeURIComponent(meta.version)}` : ''}`);
+      let attempt = 0;
+
+      const scheduleRetry = () => {
+        if (video.getAttribute('poster')) return;
+        const delay = POSTER_RETRY_MS[attempt++];
+        if (delay == null) return;
+        setTimeout(tryMeta, delay);
+      };
+
+      // Pick the brightest candidate tile (tile 1, then 0/2/3/4/6) so a black
+      // intro frame is not used as the poster when a later frame is available.
+      const paintPoster = (img, meta) => {
+        try {
+          if (video.getAttribute('poster')) return;
           const cols = Math.max(1, Number(meta.cols) || 5);
           const rows = Math.max(1, Number(meta.rows) || 5);
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => {
-            try {
-              const tw = Math.floor(img.naturalWidth / cols);
-              const th = Math.floor(img.naturalHeight / rows);
-              if (!(tw > 0 && th > 0)) return;
-              // Pick tile 1 (slightly past frame 0 to avoid black intro frames).
-              const tileIdx = cols * rows > 2 ? 1 : 0;
-              const cx = (tileIdx % cols) * tw;
-              const cy = Math.floor(tileIdx / cols) * th;
-              const canvas = document.createElement('canvas');
-              canvas.width = tw;
-              canvas.height = th;
-              canvas.getContext('2d').drawImage(img, cx, cy, tw, th, 0, 0, tw, th);
-              if (!video.getAttribute('poster')) {
-                video.setAttribute('poster', canvas.toDataURL('image/jpeg', 0.85));
+          const tw = Math.floor(img.naturalWidth / cols);
+          const th = Math.floor(img.naturalHeight / rows);
+          if (!(tw > 0 && th > 0)) return;
+          const total = Math.max(1, Math.min(Number(meta.count) || cols * rows, cols * rows));
+          const order = [1, 0, 2, 3, 4, 6].filter(i => i < total);
+          let best = order[0] || 0;
+          let bestLuma = -1;
+          try {
+            const sw = 24;
+            const sh = Math.max(1, Math.round(sw * th / tw));
+            const sample = document.createElement('canvas');
+            sample.width = sw;
+            sample.height = sh;
+            const sctx = sample.getContext('2d', { willReadFrequently: true });
+            for (const idx of order) {
+              sctx.drawImage(img, (idx % cols) * tw, Math.floor(idx / cols) * th, tw, th, 0, 0, sw, sh);
+              const data = sctx.getImageData(0, 0, sw, sh).data;
+              let sum = 0;
+              for (let i = 0; i < data.length; i += 4) {
+                sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
               }
-            } catch { /* cross-origin canvas fallback ignored */ }
-          };
-          img.src = sheetUrl;
-        })
-        .catch(() => {});
+              const luma = sum / (data.length / 4);
+              if (luma > bestLuma) { bestLuma = luma; best = idx; }
+            }
+          } catch { /* sampling failed: fall back to tile 1/0 */ }
+          const cx = (best % cols) * tw;
+          const cy = Math.floor(best / cols) * th;
+          const canvas = document.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          canvas.getContext('2d').drawImage(img, cx, cy, tw, th, 0, 0, tw, th);
+          if (!video.getAttribute('poster')) {
+            video.setAttribute('poster', canvas.toDataURL('image/jpeg', 0.85));
+          }
+        } catch { /* cross-origin canvas fallback ignored */ }
+      };
+
+      const trySheet = meta => {
+        if (video.getAttribute('poster')) return;
+        const sheetUrl = (Array.isArray(meta.sheets) && meta.sheets[0])
+          || meta.sheet
+          || `/api/storyboard/${encodeURIComponent(name)}/sheet.jpg?i=0${meta.version ? `&v=${encodeURIComponent(meta.version)}` : ''}`;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => paintPoster(img, meta);
+        img.onerror = scheduleRetry;
+        img.src = sheetUrl;
+      };
+
+      const tryMeta = async () => {
+        if (video.getAttribute('poster')) return;
+        try {
+          const res = await fetch(`/api/storyboard/${encodeURIComponent(name)}`, { cache: 'no-cache' });
+          if (res.status === 200) {
+            const meta = await res.json();
+            if (meta && meta.ready !== false) { trySheet(meta); return; }
+          } else if (res.status !== 202 && res.status !== 404 && res.status < 500) {
+            return; // a real 4xx will not become ready; keep the player plain
+          }
+        } catch { /* network hiccup: retry below */ }
+        scheduleRetry();
+      };
+
+      tryMeta();
     } catch { /* poster is progressive enhancement */ }
+  }
+
+  // Warm the service worker's 4 MiB chunk cache for the video that is playing.
+  // It preserves the worker contract: an HLS master (if one exists) with the
+  // progressive URL as fallback, otherwise just the progressive URL. saveData
+  // and slow 2G connections skip prefetch entirely.
+  function schedulePrefetch(video) {
+    try {
+      if (!video || video._mwpPrefetchScheduled) return;
+      video._mwpPrefetchScheduled = true;
+      const hls = video.getAttribute('data-hls') || '';
+      const firstSource = video.querySelector('source');
+      const progressive = (firstSource && firstSource.getAttribute('src')) || video.getAttribute('src') || '';
+      if (!hls && !progressive) return;
+      const nav = navigator;
+      if (!nav || !nav.serviceWorker) return;
+      const conn = nav.connection || nav.mozConnection || nav.webkitConnection;
+      if (conn && (conn.saveData || /(^|-)2g$/.test(conn.effectiveType || ''))) return;
+      setTimeout(async () => {
+        try {
+          const registration = await nav.serviceWorker.ready;
+          const worker = registration.active || nav.serviceWorker.controller;
+          if (!worker) return;
+          if (hls) worker.postMessage({ type: 'mewpocket-prefetch-hls', url: hls, fallback: progressive });
+          else worker.postMessage({ type: 'mewpocket-prefetch', url: progressive });
+        } catch { /* offline or SW disabled */ }
+      }, 1200);
+    } catch { /* prefetch is optional */ }
   }
 
   function scan(root) {

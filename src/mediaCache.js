@@ -121,6 +121,9 @@ async function resolve(name, variant, resolver) {
       url: resolved.url,
       expiresAt: resolved.expiresAt || (Date.now() + ttl * 1000),
       ttlSeconds: ttl,
+      // Preserve the "browser-only redirect" marker across cache hits so a
+      // signed URL is never accidentally promoted to a publicly cacheable 302.
+      signed: Boolean(resolved.signed),
     };
     await cache.set(key, entry, ttl);
     return entry;
@@ -144,8 +147,11 @@ async function resolve(name, variant, resolver) {
 async function invalidate(name, { purge = false, row = null } = {}) {
   rowInflight.delete(name);
   await cache.del(`media:row:${name}`);
-  for (const variant of ['default', 'original', 'q:360', 'q:720', 'q:1080', 'q:1440', 'q:2160']) {
-    await cache.del(resolveKey(name, variant));
+  for (const base of ['default', 'original', 'q:360', 'q:720', 'q:1080', 'q:1440', 'q:2160',
+    'hls:360', 'hls:720', 'hls:1080', 'hls:1440', 'hls:2160']) {
+    await cache.del(resolveKey(name, base));
+    // HEAD redirects are cached separately from GET (method is signed).
+    await cache.del(resolveKey(name, `${base}:head`));
   }
   if (purge) {
     // Fire and forget: the metadata is already gone, and a slow purge must not

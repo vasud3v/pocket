@@ -60,6 +60,18 @@ test('a request-bound signature is never shared between requests', async () => {
   assert.notEqual(first.url, second.url);
 });
 
+test('a short-lived signed redirect keeps its private marker when cached', async () => {
+  const resolver = async () => ({
+    url: 'https://bucket.example/private.bin?sig=abc',
+    headers: null,
+    signed: true,
+    ttlSeconds: 60,
+  });
+  await mediaCache.resolve('signedmeta', 'default', resolver);
+  const cached = await mediaCache.resolve('signedmeta', 'default', async () => { throw new Error('should not re-resolve'); });
+  assert.equal(cached.signed, true, 'the redirect must stay private after a cache hit');
+});
+
 test('header-signed results are passed through and never stored', async () => {
   let calls = 0;
   const resolver = async () => {

@@ -1455,34 +1455,140 @@
   }
   // ------------------------- media warm-up -----------------------------
   // The edge Worker caches chunks for everyone; the service worker caches the
-  // whole file for this browser. Both start before the click: hovering or
-  // focusing a play control is a strong enough signal to begin fetching, so
-  // the play itself finds bytes already in flight (or on disk).
+  // media for this browser. Both start before the click: hovering, focusing or
+  // scrolling a play control into view is a strong enough signal to begin
+  // fetching, so the play itself finds bytes already in flight (or on disk).
+  // HLS items prefetch their stream variant instead of the progressive file,
+  // since that is what the player will actually request.
   const prefetchedMedia = new Set();
-  function prefetchMedia(url) {
-    if (!url || prefetchedMedia.has(url)) return;
-    prefetchedMedia.add(url);
+  const queuedPrefetches = [];
+  let prefetchFlushReady = false;
+
+  function prefetchWanted() {
+    try {
+      const connection = navigator.connection;
+      if (connection && connection.saveData) return false;
+    } catch { /* unsupported */ }
+    return true;
+  }
+  // A message posted before the worker controls this page is lost. Hold the
+  // requests until it does, then flush them, so the first page view warms the
+  // cache instead of only the second one after a reload.
+  function postPrefetch(message) {
     try {
       if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-        navigator.serviceWorker.controller.postMessage({ type: 'mewpocket-prefetch', url });
+        navigator.serviceWorker.controller.postMessage(message);
+        return true;
       }
-    } catch { /* prefetch is optional */ }
+    } catch { /* fall through to the queue */ }
+    return false;
+  }
+  function flushPrefetchQueue() {
+    while (queuedPrefetches.length && postPrefetch(queuedPrefetches[0])) queuedPrefetches.shift();
+  }
+  function prefetchMedia(url, hlsUrl) {
+    const progressive = url || '';
+    const target = hlsUrl || progressive;
+    if (!target || !prefetchWanted()) return false;
+    // Key on the progressive file: one file, one prefetch, whichever URL the
+    // player will eventually use. The HLS message carries the progressive
+    // fallback so a missing playlist (404) still warms the 4 MiB chunks.
+    const key = progressive || `hls:${target}`;
+    if (prefetchedMedia.has(key)) return false;
+    prefetchedMedia.add(key);
+    const message = hlsUrl
+      ? { type: 'mewpocket-prefetch-hls', url: hlsUrl, fallback: progressive }
+      : { type: 'mewpocket-prefetch', url: target };
+    if (postPrefetch(message)) return true;
+    if (!('serviceWorker' in navigator)) return false;
+    if (queuedPrefetches.length < 32) queuedPrefetches.push(message);
+    if (!prefetchFlushReady) {
+      prefetchFlushReady = true;
+      try {
+        navigator.serviceWorker.addEventListener('controllerchange', flushPrefetchQueue);
+        navigator.serviceWorker.ready.then(flushPrefetchQueue).catch(() => {});
+      } catch { /* unsupported */ }
+    }
+    return true;
+  }
+  function prefetchTarget(target) {
+    if (!target) return false;
+    // The play control, preview <video> and its wrapping card can each carry
+    // part of the media identity, so collect both URLs before choosing.
+    const holder = (target.closest && target.closest('[data-hls], [data-play]')) || target;
+    const hls = target.getAttribute('data-hls') || holder.getAttribute('data-hls') || '';
+    const progressive = target.getAttribute('data-play')
+      || target.getAttribute('src')
+      || target.querySelector?.('source')?.getAttribute('src')
+      || holder.getAttribute('data-play')
+      || '';
+    if (hls) return prefetchMedia(progressive, hls);
+    return prefetchMedia(progressive);
   }
   function registerMediaWorker() {
     if (!('serviceWorker' in navigator)) return;
     try { navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {}); } catch { /* unsupported */ }
   }
   registerMediaWorker();
-  ['pointerover', 'focusin', 'touchstart'].forEach(type => {
+  ['focusin', 'touchstart'].forEach(type => {
     document.addEventListener(type, event => {
-      const target = event.target && event.target.closest && event.target.closest('[data-play], video');
+      const target = event.target && event.target.closest && event.target.closest('[data-play], video[data-hls], video');
       if (!target) return;
-      const source = target.tagName === 'VIDEO'
-        ? (target.getAttribute('src') || target.querySelector('source')?.getAttribute('src'))
-        : target.getAttribute('data-play');
-      prefetchMedia(source);
+      prefetchTarget(target);
     }, { passive: true });
   });
+  // A mouse sweeping down a list crosses many cards; wait briefly so only the
+  // one the visitor actually rests on starts a download.
+  let hoverTimer = 0;
+  document.addEventListener('pointerover', event => {
+    const target = event.target && event.target.closest && event.target.closest('[data-play], video[data-hls], video');
+    if (!target) return;
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => prefetchTarget(target), 120);
+  }, { passive: true });
+  // Phones have no hover, so a tap alone reaches the network too late. Warm a
+  // couple of the first cards that scroll into view (skipped on save-data and
+  // 2G), then stop so a wall of videos never saturates the connection.
+  const AUTO_PREFETCH_LIMIT = 3;
+  let autoPrefetched = 0;
+  if ('IntersectionObserver' in window) {
+    const slowConnection = () => {
+      try {
+        const connection = navigator.connection;
+        return Boolean(connection && /^(slow-)?2g$/.test(connection.effectiveType || ''));
+      } catch { return false; }
+    };
+    const seenTargets = new WeakSet();
+    let mediaObserver = null;
+    const observeMediaTargets = root => {
+      if (!mediaObserver || !root || !root.querySelectorAll) return;
+      root.querySelectorAll('video[data-hls], video[src], [data-play]').forEach(target => {
+        if (seenTargets.has(target)) return;
+        seenTargets.add(target);
+        mediaObserver.observe(target);
+      });
+    };
+    mediaObserver = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (!entry.isIntersecting) return;
+        mediaObserver.unobserve(entry.target);
+        if (autoPrefetched >= AUTO_PREFETCH_LIMIT || slowConnection()) return;
+        if (prefetchTarget(entry.target)) autoPrefetched += 1;
+      });
+    }, { rootMargin: '200px 0px' });
+    observeMediaTargets(document);
+    // Lists re-render as filters and uploads change; watch for new cards.
+    let scanQueued = false;
+    const queueScan = () => {
+      if (scanQueued) return;
+      scanQueued = true;
+      setTimeout(() => { scanQueued = false; observeMediaTargets(document); }, 150);
+    };
+    try {
+      new MutationObserver(queueScan)
+        .observe(document.documentElement, { childList: true, subtree: true });
+    } catch { /* unsupported */ }
+  }
 
   let mediaModalState = null;
   function openMediaPlayer(url, title, opener, file) {
@@ -1664,7 +1770,7 @@
 
   function fileRow(file) {
     const originalName = file.originalName || file.name;
-    return `<article class="file-row" data-file-name="${esc(originalName.toLowerCase())}"><label class="row-select" title="Select file (Shift-click for a range)"><input type="checkbox" data-select-file value="${esc(file.name)}" aria-label="Select ${esc(originalName)}"></label><div class="file-main">${mediaPreview(file) ? `<span class="file-thumb"${mediaKind(file) === 'video' ? ` data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" aria-label="Play ${esc(originalName)}"` : ''}>${mediaPreview(file)}</span>` : `<span class="file-type">${icon(fileKind(file))}</span>`}<div class="file-labels"><div class="file-name" title="${esc(originalName)}">${esc(originalName)}</div><div class="file-sub">${esc(file.name)}</div>${processingChip(file)}</div></div><span class="file-size">${fileSize(file.size)}</span><span class="file-date">${dateShort(file.uploadedAt)}</span><div class="row-actions">${mediaKind(file) === 'video' ? `<button class="icon-button" type="button" data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" aria-label="Play ${esc(originalName)}">${icon('play', true)}</button>` : ''}<button class="icon-button" type="button" data-copy="${esc(file.url)}" aria-label="Copy link for ${esc(originalName)}">${icon('copy', true)}</button><a class="icon-button" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(originalName)}">${icon('external', true)}</a><button class="icon-button" type="button" data-delete="${esc(file.name)}" aria-label="Delete ${esc(originalName)}">${icon('trash', true)}</button></div></article>`;
+    return `<article class="file-row" data-file-name="${esc(originalName.toLowerCase())}"><label class="row-select" title="Select file (Shift-click for a range)"><input type="checkbox" data-select-file value="${esc(file.name)}" aria-label="Select ${esc(originalName)}"></label><div class="file-main">${mediaPreview(file) ? `<span class="file-thumb"${mediaKind(file) === 'video' ? ` data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}"` : ''}>${mediaPreview(file)}</span>` : `<span class="file-type">${icon(fileKind(file))}</span>`}<div class="file-labels"><div class="file-name" title="${esc(originalName)}">${esc(originalName)}</div><div class="file-sub">${esc(file.name)}</div>${processingChip(file)}</div></div><span class="file-size">${fileSize(file.size)}</span><span class="file-date">${dateShort(file.uploadedAt)}</span><div class="row-actions">${mediaKind(file) === 'video' ? `<button class="icon-button" type="button" data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}">${icon('play', true)}</button>` : ''}<button class="icon-button" type="button" data-copy="${esc(file.url)}" aria-label="Copy link for ${esc(originalName)}">${icon('copy', true)}</button><a class="icon-button" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(originalName)}">${icon('external', true)}</a><button class="icon-button" type="button" data-delete="${esc(file.name)}" aria-label="Delete ${esc(originalName)}">${icon('trash', true)}</button></div></article>`;
   }
   function renderFileList(files) {
     const target = $('#file-list');
@@ -1866,7 +1972,7 @@
       $('#file-list').onclick = async event => {
         const play = event.target.closest('[data-play]');
         if (play) {
-          const pf = data.files.find(item => item.url === play.dataset.play) || null;
+          const pf = data.files.find(item => item.url === play.dataset.play || item.streamUrl === play.dataset.play) || null;
           openMediaPlayer(play.dataset.play, play.dataset.title || '', play, pf);
           return;
         }
@@ -3014,6 +3120,9 @@
 
       const renderAlbumFileCard = file => {
         const kind = mediaKind(file);
+        // Videos always open the dedicated watch page; albums never host a
+        // player of their own.
+        const watchHref = kind === 'video' ? `/watch/${encodeURIComponent(file.name)}` : '';
         const ext = fileExtBadge(file);
         const sizeLabel = Number(file.size) > 0 ? formatAlbumSize(file.size) : '';
         const knownDur = durations.get(file.name);
@@ -3028,12 +3137,13 @@
 
         let stageMarkup = '';
         if (kind === 'video') {
-          const videoEl = file.hlsUrl
-            ? `<video class="album-item-video plyr-player" controls playsinline preload="metadata" data-hls="${esc(file.hlsUrl)}" data-mwp-file="${esc(file.name || '')}">${Array.isArray(file.renditions) && file.renditions.length > 1 ? preferredRenditions(file.renditions).map(r => `<source src="${esc(r.url)}" type="video/mp4" size="${r.height}">`).join('') : `<source src="${esc(file.streamUrl || file.url)}" type="video/mp4">`}</video>`
-            : (Array.isArray(file.renditions) && file.renditions.length > 1
-              ? `<video class="album-item-video plyr-player" controls playsinline preload="metadata" data-mwp-file="${esc(file.name || '')}">${preferredRenditions(file.renditions).map(r => `<source src="${esc(r.url)}" type="video/mp4" size="${r.height}">`).join('')}</video>`
-              : `<video class="album-item-video plyr-player" data-mwp-file="${esc(file.name || '')}" src="${esc(file.streamUrl || file.url)}" controls playsinline preload="metadata"></video>`);
-          stageMarkup = `<div class="album-item-stage is-video">${selectControl}<span class="album-item-badge" data-duration-badge>${esc(knownDur ? formatDuration(knownDur) : ext)}</span>${videoEl}</div>`;
+          // Album cards never build a player: a sheet tile stands in for the
+          // poster and the link opens the dedicated watch page. The stream and
+          // HLS URLs ride along only as hover/focus prefetch hints for the
+          // service worker; nothing here fetches media on its own.
+          const thumbSrc = `/api/storyboard/${encodeURIComponent(file.name)}/sheet.jpg?i=0`;
+          const prefetchAttrs = `data-play="${esc(file.streamUrl || file.url)}"${file.hlsUrl ? ` data-hls="${esc(file.hlsUrl)}"` : ''}`;
+          stageMarkup = `<div class="album-item-stage is-video">${selectControl}<span class="album-item-badge" data-duration-badge>${esc(knownDur ? formatDuration(knownDur) : ext)}</span><a class="album-item-video-link" href="${esc(watchHref)}" ${prefetchAttrs} aria-label="Play ${esc(file.originalName)}"><span class="album-item-thumb" data-video-thumb="${esc(file.name || '')}" style="background-image:url('${esc(thumbSrc)}')"></span><span class="album-item-play" aria-hidden="true">${icon('play', true)}</span></a></div>`;
         } else if (kind === 'image') {
           stageMarkup = `<div class="album-item-stage is-image">${selectControl}${badgeMarkup}<button class="album-item-preview" type="button" data-preview-file="${esc(file.name)}" aria-label="Preview ${esc(file.originalName)}"><img class="album-item-img" src="${esc(file.url)}" alt="${esc(file.originalName)}" loading="lazy"><span class="album-item-expand" aria-hidden="true">${icon('expand', true)}</span></button></div>`;
         } else {
@@ -3042,9 +3152,12 @@
 
         const titleEl = kind === 'image'
           ? `<button class="album-item-title" type="button" data-preview-file="${esc(file.name)}" title="${esc(file.originalName)}">${esc(file.originalName)}</button>`
-          : `<a class="album-item-title" href="${esc(file.url)}" target="_blank" rel="noopener" title="${esc(file.originalName)}">${esc(file.originalName)}</a>`;
+          : kind === 'video'
+            ? `<a class="album-item-title" href="${esc(watchHref)}" title="${esc(file.originalName)}">${esc(file.originalName)}</a>`
+            : `<a class="album-item-title" href="${esc(file.url)}" target="_blank" rel="noopener" title="${esc(file.originalName)}">${esc(file.originalName)}</a>`;
+        const openHref = kind === 'video' ? watchHref : file.url;
 
-        return `<article class="album-file album-item" data-album-file="${esc(file.name)}" data-kind="${esc(kind)}">${stageMarkup}<div class="album-item-footer"><div class="album-item-info">${titleEl}<span class="album-item-meta" data-meta>${esc(metaParts.join(' · '))}</span>${processingChip(file)}</div><div class="album-item-actions"><button class="album-item-btn" type="button" data-copy-file="${esc(file.url)}" aria-label="Copy link for ${esc(file.originalName)}" title="Copy link">${icon('copy', true)}</button><a class="album-item-btn" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(file.originalName)} in new tab" title="Open original">${icon('external', true)}</a>${deleteControl}</div></div></article>`;
+        return `<article class="album-file album-item" data-album-file="${esc(file.name)}" data-kind="${esc(kind)}">${stageMarkup}<div class="album-item-footer"><div class="album-item-info">${titleEl}<span class="album-item-meta" data-meta>${esc(metaParts.join(' · '))}</span>${processingChip(file)}</div><div class="album-item-actions"><button class="album-item-btn" type="button" data-copy-file="${esc(file.url)}" aria-label="Copy link for ${esc(file.originalName)}" title="Copy link">${icon('copy', true)}</button><a class="album-item-btn" href="${esc(openHref)}" target="_blank" rel="noopener" aria-label="Open ${esc(file.originalName)} in new tab" title="${kind === 'video' ? 'Open player' : 'Open original'}">${icon('external', true)}</a>${deleteControl}</div></div></article>`;
       };
 
       const renderEmptyState = (filtered = false) => {
@@ -3227,6 +3340,74 @@
         try { video.pause(); } catch { /* ignore */ }
       };
 
+      // Album video cards use the storyboard sheet as a pure CSS thumbnail.
+      // Storyboard generation is asynchronous: the API answers 202 while the
+      // sheet is still rendering, so poll a few times (about 14s total) and
+      // leave the neutral placeholder in place if it never materialises. Only
+      // cards near the viewport are polled, and nothing here blocks or plays
+      // media.
+      const STORYBOARD_RETRY_MS = [900, 1800, 3500, 3500, 4000];
+      const hydrateVideoThumb = node => {
+        const name = node.dataset.videoThumb;
+        if (!name || node.dataset.thumbState === 'working' || node.dataset.thumbState === 'done') return;
+        node.dataset.thumbState = 'working';
+        let attempt = 0;
+        const attemptFetch = async () => {
+          if (!node.isConnected) return;
+          try {
+            const res = await fetch(`/api/storyboard/${encodeURIComponent(name)}`, { cache: 'no-cache' });
+            if (res.ok) {
+              const meta = await res.json();
+              const sheet = meta && meta.ready !== false ? (meta.sheet || `/api/storyboard/${encodeURIComponent(name)}/sheet.jpg?i=0${meta && meta.version ? `&v=${encodeURIComponent(meta.version)}` : ''}`) : '';
+              if (sheet) {
+                const cols = Math.max(1, Number(meta.cols) || 5);
+                const rows = Math.max(1, Number(meta.rows) || 5);
+                // Tile 1 (second frame) avoids the black opening frame; fall
+                // back to tile 0 for single-frame storyboards.
+                const tile = Number(meta.count) > 1 ? 1 : 0;
+                const col = tile % cols;
+                const row = Math.floor(tile / cols);
+                const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+                const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+                const safeSheet = String(sheet).replace(/["\\]/g, '\\$&');
+                node.style.backgroundImage = `url("${safeSheet}")`;
+                node.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+                node.style.backgroundPosition = `${x}% ${y}%`;
+                node.dataset.thumbState = 'done';
+                return;
+              }
+            } else if (res.status !== 202 && res.status !== 404 && res.status < 500) {
+              node.dataset.thumbState = 'failed';
+              return;
+            }
+          } catch { /* network hiccup: fall through to retry */ }
+          const delay = STORYBOARD_RETRY_MS[attempt++];
+          if (delay == null) {
+            node.dataset.thumbState = 'failed';
+            return;
+          }
+          setTimeout(attemptFetch, delay);
+        };
+        attemptFetch();
+      };
+
+      const hydrateVideoThumbs = root => {
+        const nodes = root.querySelectorAll('[data-video-thumb]');
+        if (!nodes.length) return;
+        if (!('IntersectionObserver' in window)) {
+          nodes.forEach(hydrateVideoThumb);
+          return;
+        }
+        const observer = new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            observer.unobserve(entry.target);
+            hydrateVideoThumb(entry.target);
+          }
+        }, { rootMargin: '200px 0px' });
+        nodes.forEach(node => observer.observe(node));
+      };
+
       const renderGallery = () => {
         // Remember checked items across sort/filter re-renders.
         const checkedSet = new Set($$('#album-view [data-select-album-file]:checked').map(el => el.value));
@@ -3243,8 +3424,7 @@
               if (checkedSet.has(box.value)) box.checked = true;
             });
           }
-          initVideoPlayers(albumView);
-          wireDurationBadges(albumView);
+          hydrateVideoThumbs(albumView);
         }
         albumFileSelectAnchor = null;
         if (owned) syncAlbumFileBulkBar();

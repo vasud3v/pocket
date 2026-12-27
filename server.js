@@ -1261,7 +1261,7 @@ document.addEventListener('DOMContentLoaded',function(){
   }
 });
 </script>
-<script src="/player-init.js?v=11" defer></script>
+<script src="/player-init.js?v=12" defer></script>
 </body>
 </html>`;
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1274,6 +1274,12 @@ async function serveFile(req, res) {
   // Errors must never be pinned at the edge: a 404 cached while a preview was
   // being replaced used to outlive the file itself.
   res.setHeader('Cache-Control', 'no-store');
+  // HTML navigation and a media element can hit the same URL with different
+  // Accept headers. Without Vary a cached redirect would swallow the watch page.
+  // Explicit stream/HLS/raw URLs never content-negotiate, so they stay free of
+  // Vary to keep the edge cache key stable for every player.
+  const explicitMedia = req.query.stream === '1' || req.query.hls === '1' || req.query.original === '1';
+  if (!explicitMedia) res.setHeader('Vary', 'Accept');
   if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
   // Metadata is cached in Redis (or in-process) for a minute: a player pulls
   // many ranges per file and each one used to cost a metadata query.
@@ -1315,11 +1321,14 @@ async function serveFile(req, res) {
     // Header-signed variants are request-bound and never shared (mediaCache
     // returns those without storing them).
     const codec = req.query.codec ? String(req.query.codec).toLowerCase().replace(/[^a-z0-9]/g, '') : null;
-    const variant = req.query.original === '1'
+    const variantBase = req.query.original === '1'
       ? 'original'
       : (req.query.q
         ? `${wantHls ? 'hls' : 'q'}:${Number(req.query.q)}${!wantHls && codec ? `:${codec}` : ''}`
         : 'default');
+    // A HEAD redirect can carry a different signature (S3 signs the method),
+    // so it must never be served from a GET's cached redirect.
+    const variant = req.method === 'HEAD' ? `${variantBase}:head` : variantBase;
     resolved = await mediaCache.resolve(name, variant, async () => {
       const result = await getStorage().resolveRequest(row, {
         range: req.headers.range,
@@ -1382,9 +1391,14 @@ async function serveFile(req, res) {
     // URL behind it is range-bound and expires in an hour, so it is created
     // fresh by Hugging Face on every range and never cached here.
     const redirectTtl = Number(resolved.ttlSeconds) || 0;
+    // Stable public redirects may be held at a shared edge. Presigned private
+    // redirects must stay in the requesting browser only: `private` keeps them
+    // out of Cloudflare, while max-age lets a player's many Range requests reuse
+    // the same signature instead of re-signing through the tunnel each time.
+    const cacheScope = resolved.signed ? 'private' : 'public';
     res.setHeader('Cache-Control', redirectTtl > 0
-      ? `public, max-age=${Math.min(60, redirectTtl)}`
-      : 'private, no-store');
+      ? `${cacheScope}, max-age=${Math.min(300, redirectTtl)}`
+      : `${cacheScope}, no-store`);
     return res.redirect(302, target);
   }
 
@@ -1507,6 +1521,27 @@ function serveFileSafe(req, res) {
   });
 }
 
+// Dedicated watch-page URL. Unlike `/files/<name>`, this route is never
+// content-negotiated and never answers with a cacheable media redirect, so an
+// edge-cached bare file URL can no longer send a click straight to raw bytes.
+async function watchPageSafe(req, res) {
+  try {
+    const name = String(req.params.name || '');
+    if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+    const row = await mediaCache.getRow(name, () => db.getFile(name));
+    if (!row || (row.expires_at && row.expires_at <= Date.now())) {
+      mediaCache.invalidate(name).catch(() => {});
+      return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+    }
+    if (!mediaKindOf(row)) return res.redirect(302, `/files/${encodeURIComponent(name)}`);
+    return sendWatchPage(req, res, row);
+  } catch (err) {
+    console.error('watch page failed:', err);
+    if (!res.headersSent) res.status(503).type('text/plain').send('Could not open this file right now.');
+  }
+}
+
+app.get('/watch/:name', watchPageSafe);
 app.get('/files/:name', serveFileSafe);
 app.get('/i/:name', serveFileSafe); // image-host style alias
 

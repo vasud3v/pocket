@@ -233,10 +233,12 @@ test('uploads a private object through presigned part URLs', async () => {
   assert.match(fileUrl, /\/files\/[a-z0-9]+\.[a-z0-9]+$/);
 });
 
-test('a private file redirects to a freshly signed bucket URL', async () => {
+test('a private file redirects to a browser-cached signed bucket URL', async () => {
   const res = await fetch(fileUrl, { redirect: 'manual' });
   assert.equal(res.status, 302);
-  assert.equal(res.headers.get('cache-control'), 'private, no-store');
+  // private = never held at a shared edge; max-age lets a player's Range
+  // requests reuse one signature instead of re-entering the origin per range.
+  assert.equal(res.headers.get('cache-control'), 'private, max-age=300');
   const location = res.headers.get('location');
   // Never the anonymous huggingface.co/buckets path: that returns 401/404 for
   // a private bucket and would leak the object name to an unauthenticated CDN.
@@ -253,12 +255,18 @@ test('a private file redirects to a freshly signed bucket URL', async () => {
   assert.equal((await body.arrayBuffer()).byteLength, SIZE);
 });
 
-test('two requests get independently signed URLs', async () => {
+test('GET range redirects share one signature, HEAD gets its own', async () => {
   const first = await fetch(fileUrl, { redirect: 'manual' });
-  await wait(1100); // signature timestamps have one-second resolution
   const second = await fetch(fileUrl, { redirect: 'manual' });
   const a = first.headers.get('location');
   const b = second.headers.get('location');
-  assert.notEqual(a, b, 'private links must not reuse a fixed signature');
-  assert.ok(a.includes('X-Amz-Signature=') && b.includes('X-Amz-Signature='));
+  assert.equal(a, b, 'range requests reuse the same short-lived browser signature');
+  assert.ok(a.includes('X-Amz-Signature='));
+
+  // S3 presigned URLs sign the HTTP method. A HEAD must never be redirected
+  // to a GET signature (the CDN would answer 403), and must not be cached.
+  const head = await fetch(fileUrl, { method: 'HEAD', redirect: 'manual' });
+  assert.equal(head.status, 302);
+  assert.equal(head.headers.get('cache-control'), 'private, no-store');
+  assert.notEqual(head.headers.get('location'), a, 'HEAD has its own signature');
 });

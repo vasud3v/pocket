@@ -3,24 +3,76 @@
 // MewPocket media service worker.
 //
 // The edge Worker (workers/mew-pocket-edge) makes the first play of a video
-// fast for everyone. This worker makes the *second* play instant for one
-// browser, and makes an already-watched clip play with no network at all.
+// fast for everyone. This worker warms the browser cache while the visitor is
+// still hovering or scanning, so the click starts playing from local bytes,
+// and makes a re-watch play with no origin work at all.
 //
-// How it stays safe: it never intercepts a request unless the complete file is
-// already in the browser's Cache Storage. Anything else — a first view, a
+// How it stays safe: a range request is answered from cache only when every
+// chunk covering the requested range is stored. A file larger than the budget
+// keeps a usable cached prefix, so the first fragments still start locally.
+// Anything else — a first view, a
 // seek past the cached footage, a navigation to the watch page, a full
 // download — is left untouched and goes to the network exactly as before. A
 // broken cache entry can therefore never be the reason playback fails; the
 // only possible outcomes are "served from cache" or "normal request".
 
-const CACHE_NAME = 'mewpocket-media-v2';
+const CACHE_NAME = 'mewpocket-media-v3';
 const CHUNK_BYTES = 4 * 1024 * 1024;
 const MAX_CACHED_BYTES = 64 * 1024 * 1024; // per file, keep browser quota sane
+const MAX_CACHED_CHUNKS = Math.ceil(MAX_CACHED_BYTES / CHUNK_BYTES);
 const MAX_FILES = 40;
 const CHUNK_TIMEOUT_MS = 30_000;
 
+// One prefetch per URL at a time: hover, focus and touch on the same card can
+// all fire before the first HEAD returns, and each would otherwise download
+// the same bytes again.
+const prefetches = new Map();
+
+// Prefetch is a background nicety, never a competitor to the player. The
+// player's own range requests go straight to the network; prefetch waits until
+// none are in flight and the connection has been idle for a moment before
+// pulling its next 4 MiB chunk. One chunk at a time, so a prefetch can never
+// occupy the whole connection or make a seek start later.
+const QUIET_TAIL_MS = 350;
+let activeRangeFetches = 0;
+let lastRangeFetchAt = 0;
+let prefetchLane = Promise.resolve();
+
+function sleep(ms) {
+  return new Promise(resolve => { setTimeout(resolve, ms); });
+}
+
+async function waitForQuiet() {
+  for (;;) {
+    if (activeRangeFetches > 0) {
+      await sleep(120);
+      continue;
+    }
+    const quietFor = Date.now() - lastRangeFetchAt;
+    if (quietFor >= QUIET_TAIL_MS) return;
+    await sleep(Math.min(QUIET_TAIL_MS - quietFor, 120));
+  }
+}
+
+// Run one background chunk fetch after all earlier ones, waiting for playback
+// traffic to settle first.
+function queueChunk(task) {
+  const run = prefetchLane.then(task, task);
+  prefetchLane = run.catch(() => {});
+  return run;
+}
+
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+self.addEventListener('activate', event => event.waitUntil((async () => {
+  // Drop media caches from earlier worker versions so their quota is released.
+  try {
+    const names = await caches.keys();
+    await Promise.all(names
+      .filter(name => name.startsWith('mewpocket-media-') && name !== CACHE_NAME)
+      .map(name => caches.delete(name).catch(() => false)));
+  } catch { /* best effort */ }
+  await self.clients.claim();
+})()));
 
 // Cache entries are keyed by a synthetic query parameter, never a fragment:
 // the Cache API drops the fragment from the match key, so every `#chunk-N`
@@ -98,51 +150,123 @@ async function cacheChunk(cache, url, index, total) {
   return true;
 }
 
-// Pull a whole file into the browser cache, chunk by chunk, stopping early if
-// the file is too large to be worth it or the connection drops.
-async function prefetchFile(url) {
-  if (!/^https?:$/.test(new URL(url).protocol)) return;
+async function writeMeta(cache, url, total, prefix) {
+  await cache.put(new Request(metaKey(url)), new Response(JSON.stringify({ total, prefix, at: Date.now() }), {
+    headers: { 'content-type': 'application/json' },
+  }));
+}
+
+// Pull the first bytes of a file into the browser cache, chunk by chunk. Small
+// files are cached whole; files above the per-file budget keep a contiguous
+// prefix up to that budget, which is enough to start playback locally.
+async function fetchPrefix(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.origin !== self.location.origin) return false;
   const cache = await caches.open(CACHE_NAME);
 
   const head = await timedFetch(url, { method: 'HEAD' }).catch(() => null);
   const reported = Number(head?.headers.get('content-length')) || 0;
   const total = reported || 0;
-  if (!total || total > MAX_CACHED_BYTES) return;
+  if (!total) return false;
 
-  // Already complete: nothing to do.
+  const chunks = Math.ceil(total / CHUNK_BYTES);
+  const wanted = Math.min(chunks, MAX_CACHED_CHUNKS);
+
+  // Already as complete as this worker is willing to cache: nothing to do.
   const meta = await cache.match(new Request(metaKey(url))).catch(() => null);
   if (meta) {
     const stored = await meta.json().catch(() => null);
-    if (stored && stored.total === total) return;
+    if (stored && Number(stored.total) === total && Number(stored.prefix) >= wanted) return true;
   }
 
-  const chunks = Math.ceil(total / CHUNK_BYTES);
-  for (let index = 0; index < chunks; index++) {
+  let prefix = 0;
+  for (let index = 0; index < wanted; index++) {
     const cached = await cache.match(new Request(chunkKey(url, index))).catch(() => null);
-    if (cached) continue;
-    const ok = await cacheChunk(cache, url, index, total).catch(() => false);
-    if (!ok) return; // network or origin said no: keep a partial prefix only
+    if (!cached) {
+      const ok = await queueChunk(async () => {
+        await waitForQuiet();
+        return cacheChunk(cache, url, index, total).catch(() => false);
+      });
+      if (!ok) break; // network or origin said no: keep the prefix fetched so far
+    }
+    prefix = index + 1;
+    // Publish after every chunk: a hover that turns into a click mid-prefetch
+    // can then start from the bytes already in browser storage.
+    await writeMeta(cache, url, total, prefix).catch(() => {});
   }
-  if (chunks === 1) {
-    // A single chunk IS the whole file, so make sure it is filed as chunk 0.
-    const only = await cache.match(new Request(chunkKey(url, 0))).catch(() => null);
-    if (!only) return;
-  }
+  if (prefix) await trim(cache, fileOf(url));
+  return prefix > 0;
+}
 
-  await cache.put(new Request(metaKey(url)), new Response(JSON.stringify({ total, at: Date.now() }), {
-    headers: { 'content-type': 'application/json' },
-  }));
-  await trim(cache);
+// One prefetch per URL at a time. Hover, focus and touch on the same card can
+// all fire before the first HEAD returns; without this they download the same
+// bytes in parallel.
+function prefetchFile(url) {
+  let key;
+  try {
+    key = fileOf(url);
+  } catch {
+    return Promise.resolve(false);
+  }
+  const inFlight = prefetches.get(key);
+  if (inFlight) return inFlight;
+  const run = fetchPrefix(url).catch(() => false).finally(() => {
+    if (prefetches.get(key) === run) prefetches.delete(key);
+  });
+  prefetches.set(key, run);
+  return run;
+}
+
+const HLS_MASTER_RE = /^\/api\/hls\/([^/]+)\/master\.m3u8$/;
+
+// HLS playback fetches byte ranges from `/files/<name>?stream=1&hls=1&q=<h>`,
+// not the progressive `/files/<name>?stream=1` URL. Prefetching the
+// progressive URL would warm bytes the player never asks for, so resolve the
+// master playlist to the first (highest) variant that hls.js starts on. When
+// the master or variant is missing (HLS is optional and many videos have only
+// the progressive file) the caller's progressive fallback is prefetched
+// instead, in the same 4 MiB aligned chunks.
+async function prefetchHls(masterUrl, fallbackUrl) {
+  let master;
+  try {
+    master = new URL(masterUrl, self.location.origin);
+  } catch {
+    return;
+  }
+  if (master.origin !== self.location.origin) return;
+  const match = HLS_MASTER_RE.exec(master.pathname);
+  if (!match) return;
+
+  const response = await timedFetch(master.href, { credentials: 'same-origin' }).catch(() => null);
+  if (!response || !response.ok) {
+    if (fallbackUrl) await prefetchFile(fallbackUrl);
+    return;
+  }
+  const text = await response.text().catch(() => '');
+  const variant = /(?:^|\n)(\d+)\.m3u8\s*(?:\n|$)/.exec(text);
+  if (!variant) {
+    if (fallbackUrl) await prefetchFile(fallbackUrl);
+    return;
+  }
+  const media = `/files/${match[1]}?stream=1&hls=1&q=${variant[1]}`;
+  const warmed = await prefetchFile(new URL(media, master.origin).href);
+  if (!warmed && fallbackUrl) await prefetchFile(fallbackUrl);
 }
 
 // Bounded cache: drop the least-recently used media entries once the count
 // grows past the cap. Cache Storage has no LRU of its own.
-async function trim(cache) {
+async function trim(cache, protect) {
   const keys = await cache.keys();
   const files = new Set(keys.map(request => fileOf(request.url)));
   if (files.size <= MAX_FILES) return;
   const extra = [...files].slice(0, files.size - MAX_FILES);
   for (const file of extra) {
+    if (protect && file === protect) continue;
     for (const entry of keys) {
       if (fileOf(entry.url) !== file) continue;
       await cache.delete(entry).catch(() => {});
@@ -158,8 +282,17 @@ async function cachedSlice(url, range) {
   if (!meta || !meta.total) return null;
 
   const total = Number(meta.total);
+  const chunks = Math.ceil(total / CHUNK_BYTES);
+  const prefix = Number.isFinite(Number(meta.prefix))
+    ? Math.max(0, Math.min(chunks, Number(meta.prefix)))
+    : 0;
+  if (!prefix) return null;
+  // Never promise bytes beyond the contiguous prefix on disk. A short 206 is
+  // valid HTTP, and the player's next request continues on the network.
+  const availableEnd = prefix * CHUNK_BYTES - 1;
   const start = range.start < 0 ? Math.max(0, total + range.start) : range.start;
-  const end = range.end === null ? total - 1 : Math.min(range.end, total - 1);
+  const requestedEnd = range.end === null ? total - 1 : Math.min(range.end, total - 1);
+  const end = Math.min(requestedEnd, availableEnd);
   if (start >= total || start > end) return null;
 
   const first = Math.floor(start / CHUNK_BYTES);
@@ -201,8 +334,13 @@ async function cachedSlice(url, range) {
 
 self.addEventListener('message', event => {
   const data = event.data;
-  if (!data || data.type !== 'mewpocket-prefetch' || typeof data.url !== 'string') return;
-  event.waitUntil(prefetchFile(data.url).catch(() => {}));
+  if (!data || typeof data.url !== 'string') return;
+  if (data.type === 'mewpocket-prefetch') {
+    event.waitUntil(prefetchFile(data.url).catch(() => {}));
+  } else if (data.type === 'mewpocket-prefetch-hls') {
+    const fallback = typeof data.fallback === 'string' && data.fallback ? data.fallback : '';
+    event.waitUntil(prefetchHls(data.url, fallback).catch(() => {}));
+  }
 });
 
 self.addEventListener('fetch', event => {
@@ -225,6 +363,13 @@ self.addEventListener('fetch', event => {
       const cached = await cachedSlice(url.href, range);
       if (cached) return cached;
     } catch { /* fall through to the network */ }
-    return fetch(request);
+    // Track authoritative range traffic so background prefetch yields to it.
+    activeRangeFetches += 1;
+    try {
+      return await fetch(request);
+    } finally {
+      activeRangeFetches = Math.max(0, activeRangeFetches - 1);
+      lastRangeFetchAt = Date.now();
+    }
   })());
 });

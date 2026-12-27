@@ -88,6 +88,18 @@ test('browser navigation gets the Plyr watch page', async () => {
   assert.match(html, /\?stream=1/);
 });
 
+test('/watch/<name> always returns the player, even without an HTML Accept header', async () => {
+  // The dedicated route is what album cards use. It must not depend on
+  // negotiated Accept values or a cacheable /files redirect.
+  const res = await fetch(`${BASE}/watch/${fileName}`, { headers: { Accept: '*/*' } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /text\/html/);
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
+  const html = await res.text();
+  assert.match(html, /plyr-player/);
+  assert.match(html, /\?stream=1/);
+});
+
 test('non-HTML clients keep raw delivery', async () => {
   const res = await fetch(`${BASE}/files/${fileName}`, { headers: { Accept: '*/*' } });
   assert.match(res.headers.get('content-type') || '', /video\/mp4/);

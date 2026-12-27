@@ -164,13 +164,21 @@ function getStorage() {
             // never be shared between requests.
             return { ...account.signedGetRequest(key, { range, method: verb }), ttlSeconds: 0 };
           }
+          // A presigned GET can be reused for every Range of the same resource:
+          // the S3 query signature binds the method and object, not the Range
+          // header. Keep it in the browser (private, never at a shared edge) for
+          // a short window so a player's range requests go straight to the CDN
+          // instead of crossing this origin/tunnel every megabyte. HEAD signs a
+          // different method and therefore is never shared with GET.
+          const shareTtl = Math.max(0, Math.min(300, Number(config.large.presignTtlSeconds) - 60));
           return {
             url: account.signedGetUrl(key, {
               expires: config.large.presignTtlSeconds,
               method: verb,
             }),
             headers: null,
-            ttlSeconds: 0,
+            signed: true,
+            ttlSeconds: verb === 'GET' ? shareTtl : 0,
           };
         }
       }

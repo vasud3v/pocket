@@ -10,10 +10,11 @@ test('an error on /files/ is never pinned at the edge', () => {
   assert.match(head, /Cache-Control', 'no-store'/);
 });
 
-test('a stable bucket redirect is cacheable, a signed one is not', () => {
+test('stable bucket redirects are edge-cacheable, signed ones are browser-only', () => {
   const block = server.slice(server.indexOf("if (row && row.storage === 'hf')"), server.indexOf("if (config.fileDelivery === 'redirect')"));
-  assert.match(block, /public, max-age=\$\{Math\.min\(60, redirectTtl\)\}/, 'stable target gets a short edge TTL');
-  assert.match(block, /'private, no-store'/, 'signed target stays private');
+  assert.match(block, /const cacheScope = resolved\.signed \? 'private' : 'public'/, 'signed target must stay out of shared caches');
+  assert.match(block, /\$\{cacheScope\}, max-age=\$\{Math\.min\(300, redirectTtl\)\}/, 'redirect TTL is bounded');
+  assert.match(block, /\$\{cacheScope\}, no-store/, 'request-bound redirects are never cached');
 });
 
 test('the watch page preconnects to the bucket host only for bucket files', () => {
