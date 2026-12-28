@@ -1142,9 +1142,13 @@ async function deriveOnce(job) {
     // Set KEEP_ORIGINAL_AFTER_ENCODE=1 to opt out and keep raw originals.
     const keepOriginalAfterEncode = process.env.KEEP_ORIGINAL_AFTER_ENCODE === '1';
     const distinctPreviewKey = Boolean(primary.key || previewKey) && (primary.key || previewKey) !== key;
-    // A remux can still transcode audio to AAC for MP4 compatibility; the MP4 is
-    // the complete playable replacement, so the original container is redundant.
-    const dropOriginal = distinctPreviewKey && !keepOriginalAfterEncode && (
+    // A remux can still transcode audio to AAC for MP4 compatibility. Only
+    // discard the original when every audio track was stream-copied; otherwise
+    // the original holds audio bytes that exist nowhere else. When the probe is
+    // missing we cannot prove that, so keep it.
+    const audioCopied = Boolean(probe && Array.isArray(probe.audioCodecs)
+      && probe.audioCodecs.every(codec => codec === 'aac' || codec === 'mp3'));
+    const dropOriginal = distinctPreviewKey && !keepOriginalAfterEncode && audioCopied && (
       mode === 'remux' || (mode === 'encode' && primarySize > 0)
     );
     let totalSize = primarySize;
