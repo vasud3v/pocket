@@ -102,6 +102,16 @@ function mimeFor(name) {
   return MIME_BY_EXT[extOf(name) || ''] || 'application/octet-stream';
 }
 
+// Types a browser can render as active documents (scripts, event handlers, or
+// embedded objects) when navigated to directly. Untrusted uploads must never be
+// displayed inline under our origin: that turns any upload into stored XSS.
+const ACTIVE_MIME_RE = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:application|text)\/(?:xml|(?:x-)?(?:java|ecma)script)|application\/pdf)$/;
+
+function isActiveContentMime(mime) {
+  const clean = String(mime || '').split(';')[0].trim().toLowerCase();
+  return ACTIVE_MIME_RE.test(clean);
+}
+
 // Container names a fallback may return. Anything else stays "bin": inventing
 // an extension from an arbitrary subtype token produces names like "clip.odd".
 const CONTAINER_TOKENS = new Set([
@@ -226,6 +236,7 @@ module.exports = {
   randomName, randomUserhash,
   extOf, sanitizeOriginalName, isBlockedUpload,
   mimeFor, extForMime, resolveMime, isImageMime, isVideoMime, isAudioMime,
+  isActiveContentMime,
   hashPassword, verifyPassword,
   parseCookies, serializeCookie,
   escapeHtml, isValidEmail, humanSize, hashFile, limitMessage,

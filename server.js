@@ -55,6 +55,39 @@ function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
 
+// Baseline protections for every response. Page-specific middleware below and
+// in adminSecurity may tighten these further.
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=(), payment=(), usb=()');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+
+// Content Security Policy for the public SPA. All of its scripts and styles are
+// same-origin files, so only the Turnstile widget needs an external allowance.
+const PAGE_CSP = [
+  "default-src 'self'",
+  "script-src 'self' https://challenges.cloudflare.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob: https:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "frame-src 'self' https://challenges.cloudflare.com",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
+
+function setPageCsp(res) {
+  res.setHeader('Content-Security-Policy', PAGE_CSP);
+}
+
 // Behind a reverse proxy, honour X-Forwarded-* so publicUrl builds correctly.
 // Exactly ONE proxy hop is trusted: with `true`, Express would take the
 // LEFTMOST X-Forwarded-For entry, which an attacker fully controls (Cloudflare
@@ -217,6 +250,8 @@ if (!config.nodeMode) {
 app.use(express.static(path.join(__dirname, 'public'), {
   setHeaders(res, filePath) {
     const name = path.basename(filePath).toLowerCase();
+    // The console and ops pages carry inline scripts and manage their own CSP.
+    if (name === 'index.html') setPageCsp(res);
     // The SPA shell and its entry scripts must revalidate so bugfix deploys
     // take effect immediately (a stale cached app.js caused misleading errors).
     // sw.js is in this list too: a stale media service worker would keep
@@ -1351,6 +1386,9 @@ async function serveFile(req, res) {
   }
   const target = resolved.url.startsWith('/') ? publicUrl(req, resolved.url) : resolved.url;
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  // Even if a browser ignores Content-Disposition and renders an uploaded
+  // document, nothing in it may run or load anything.
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
   // The bytes decide the type, not the name the user uploaded. A .mkv/.webm
   // served from its MP4 preview must not claim video/x-matroska: Safari refuses
   // to play a file whose type contradicts its contents.
@@ -1369,7 +1407,9 @@ async function serveFile(req, res) {
   // "film.mkv" while the content was an MP4 - most players and phones then show
   // it as broken, even though the bytes are fine.
   const savedName = downloadNameFor(row, servingPreview ? servedMime : null);
-  if (req.query.download === '1') {
+  if (req.query.download === '1' || util.isActiveContentMime(servedMime)) {
+    // Uploaded HTML/SVG/XML/PDF is untrusted input, not part of our UI. Force a
+    // download so it can never execute as a document on the MewPocket origin.
     res.setHeader('Content-Disposition', `attachment; filename="${savedName}"; filename*=UTF-8''${encodeURIComponent(savedName)}`);
   }
 
@@ -1561,6 +1601,7 @@ const browserPages = ['/', '/nofun.php', '/faq.php', '/tools.php', '/legal.php',
 app.get(browserPages, (req, res) => {
   // Same reason as the static handler: keep the CDN from rewriting the shell.
   res.setHeader('Cache-Control', 'no-cache, no-transform');
+  setPageCsp(res);
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 app.get('/ops', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ops.html')));
@@ -1658,6 +1699,7 @@ function notFound(req, res) {
   const acceptsHtml = String(req.headers.accept || '').includes('text/html');
   const looksLikeAsset = /\.[a-z0-9]{1,8}$/i.test(req.path || '');
   if (req.method === 'GET' && acceptsHtml && !looksLikeAsset) {
+    setPageCsp(res);
     return res.status(404).type('html').sendFile(path.join(__dirname, 'public', 'index.html'));
   }
   res.status(404).type('text/plain; charset=utf-8').send('Not found.');

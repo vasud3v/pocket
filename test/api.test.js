@@ -120,6 +120,27 @@ test('fileupload stores and serves a file', async () => {
   assert.equal(await served.text(), 'hello world');
 });
 
+test('uploaded HTML is forced to download and carries a sandbox CSP', async () => {
+  const up = await uploadFile([['reqtype', 'fileupload']], 'payload.html', '<script>document.body.textContent="pwned"</script>', 'text/html');
+  assert.equal(up.status, 200, up.text);
+  const res = await fetch(up.text.trim(), { redirect: 'manual' });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-disposition') || '', /^attachment;/i);
+  assert.match(res.headers.get('content-security-policy') || '', /sandbox/);
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  await res.body?.cancel();
+});
+
+test('public pages carry baseline security headers and a CSP', async () => {
+  const res = await fetch(`${BASE}/`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-security-policy') || '', /default-src 'self'/);
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(res.headers.get('x-frame-options'), 'SAMEORIGIN');
+  assert.match(res.headers.get('referrer-policy') || '', /strict-origin/);
+  await res.body?.cancel();
+});
+
 test('downloads stream bytes under our own domain and no permanent disk copy is made', async () => {
   const up = await uploadFile([['reqtype', 'fileupload']], 'redirect.txt', 'redirect body');
   assert.equal(up.status, 200, up.text);
