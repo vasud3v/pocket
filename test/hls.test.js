@@ -233,6 +233,10 @@ test('packing a real clip produces a playable single-file fMP4 variant', { skip:
 });
 
 test('derivative ladder rungs and their HLS variants are built in one pass', { skip: !ffmpegAvailable() }, async () => {
+  // HLS packaging writes a duplicate .hls.mp4 per rung and is opt-in in
+  // production to avoid doubling storage; exercise the enabled path here.
+  const previousHlsFlag = process.env.HLS_STORE_DUPLICATE;
+  process.env.HLS_STORE_DUPLICATE = '1';
   const derivative = require('../src/derivative');
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hls-ladder-test-'));
   const work = path.join(dir, 'work');
@@ -290,6 +294,8 @@ test('derivative ladder rungs and their HLS variants are built in one pass', { s
     }
     assert.equal(hls.hasHls({ name: 'clip.mov', preview_renditions: JSON.stringify(built.renditions) }), true);
   } finally {
+    if (previousHlsFlag === undefined) delete process.env.HLS_STORE_DUPLICATE;
+    else process.env.HLS_STORE_DUPLICATE = previousHlsFlag;
     await fsp.rm(dir, { recursive: true, force: true });
   }
 });
