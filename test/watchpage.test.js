@@ -80,6 +80,16 @@ test('browser navigation gets the Plyr watch page', async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') || '', /text\/html/);
   const html = await res.text();
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /script-src 'self' 'nonce-/);
+  // The inline bootstrap must carry the nonce the header allows.
+  const nonce = csp.match(/'nonce-([^']+)'/)?.[1];
+  assert.ok(nonce, 'expected a CSP nonce');
+  for (const match of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>/g)) {
+    assert.ok(match[0].includes(`nonce="${nonce}"`), 'inline script must carry the CSP nonce');
+  }
+  assert.match(html, /<h1 class="name">/);
   assert.match(html, /plyr-player/);
   assert.match(html, /\/vendor\/plyr\.min\.js/);
   assert.match(html, /\/timeline\.css/);
@@ -98,6 +108,18 @@ test('/watch/<name> always returns the player, even without an HTML Accept heade
   const html = await res.text();
   assert.match(html, /plyr-player/);
   assert.match(html, /\?stream=1/);
+  assert.match(html, /<h1 class="name">/);
+  assert.match(res.headers.get('content-security-policy') || '', /script-src 'self' 'nonce-/);
+});
+
+test('/watch/<missing> is an HTML not-found page, not bare text', async () => {
+  const res = await fetch(`${BASE}/watch/does-not-exist-12345.mp4`, { headers: { Accept: '*/*' } });
+  assert.equal(res.status, 404);
+  assert.match(res.headers.get('content-type') || '', /text\/html/);
+  assert.match(res.headers.get('content-security-policy') || '', /default-src 'none'/);
+  const html = await res.text();
+  assert.match(html, /<h1>File not found<\/h1>/);
+  assert.match(html, /href="\/"/);
 });
 
 test('non-HTML clients keep raw delivery', async () => {

@@ -1618,9 +1618,16 @@
     });
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    // A modal dialog must make the page behind it unreachable to keyboard and
+    // assistive technology, not just look dimmed. Remember prior state and
+    // restore it on close.
+    const background = Array.from(document.body.children)
+      .filter(el => el !== wrap)
+      .map(el => ({ el, inert: el.inert }));
+    background.forEach(({ el }) => { el.inert = true; });
     const video = wrap.querySelector('video');
     initVideoPlayers(wrap);
-    mediaModalState = { wrap, video, opener: opener || null, previousOverflow };
+    mediaModalState = { wrap, video, opener: opener || null, previousOverflow, background };
     wrap.addEventListener('click', event => {
       if (event.target.closest('[data-close]')) closeMediaPlayer();
     });
@@ -1636,7 +1643,7 @@
   }
   function closeMediaPlayer() {
     if (!mediaModalState) return;
-    const { wrap, video, opener, previousOverflow } = mediaModalState;
+    const { wrap, video, opener, previousOverflow, background } = mediaModalState;
     mediaModalState = null;
     if (video && window.MewPlayer && window.MewPlayer.destroy) window.MewPlayer.destroy(video);
     else {
@@ -1653,14 +1660,40 @@
     }
     wrap.remove();
     document.body.style.overflow = previousOverflow || '';
+    // Restore the background before moving focus back into it. An inert
+    // ancestor cannot receive focus, so the order matters.
+    (background || []).forEach(({ el, inert }) => { el.inert = inert; });
     if (opener && opener.isConnected) opener.focus();
   }
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !mediaModalState) return;
-    // In fullscreen the browser consumes the first Escape to leave it; closing
-    // the dialog on the same key press would tear the player down mid-exit.
-    if (document.fullscreenElement || document.webkitFullscreenElement) return;
-    closeMediaPlayer();
+    if (!mediaModalState) return;
+    if (event.key === 'Escape') {
+      // In fullscreen the browser consumes the first Escape to leave it; closing
+      // the dialog on the same key press would tear the player down mid-exit.
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      closeMediaPlayer();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    // Keep Tab/Shift+Tab inside the dialog; without this the focus ring walks
+    // onto inert background content that screen readers can no longer see.
+    const focusable = Array.from(mediaModalState.wrap.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])'
+    )).filter(el => !el.hidden && el.getClientRects().length > 0);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (!mediaModalState.wrap.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
   });
   function embedHint(file) {
     const name = String((file && (file.name || file.originalName)) || '').toLowerCase();
@@ -1669,6 +1702,12 @@
       : '';
   }
   async function getDashboard() {
+    // A fresh visitor has no userhash cookie; skip the guaranteed 401 and
+    // send them straight to sign-in instead of logging a console error.
+    if (!getCookie('userhash')) {
+      location.assign('/user/login.php');
+      throw new Error('Please sign in.');
+    }
     const response = await fetch('/api/dashboard');
     if (response.status === 401) { location.assign('/user/login.php'); throw new Error('Please sign in.'); }
     if (!response.ok) {
@@ -2593,16 +2632,15 @@
     if (!input) return;
     const filePanel = $('#panel-file'); const urlPanel = $('#url-form'); const urlTab = $('#tab-url'); const fileReturn = $('#tab-file-return');
     const status = $('#upload-status'); const result = $('#upload-result'); const progress = $('#progress-track'); const bar = $('#progress-bar'); const fileName = $('#file-name');
-    const fileTab = $('#tab-file');
     const dropzone = $('#dropzone');
     let uploadBusy = false;
     let request = null;
     function showFilePanel() {
       filePanel.hidden = false; urlPanel.hidden = true; fileReturn?.setAttribute('aria-expanded', 'false');
-      fileTab?.setAttribute('aria-selected', 'true'); urlTab?.setAttribute('aria-selected', 'false'); urlTab?.setAttribute('aria-expanded', 'false');
+      urlTab?.setAttribute('aria-expanded', 'false');
     }
     function showUrlPanel() {
-      filePanel.hidden = true; urlPanel.hidden = false; fileTab?.setAttribute('aria-selected', 'false'); urlTab?.setAttribute('aria-selected', 'true');
+      filePanel.hidden = true; urlPanel.hidden = false;
       urlTab?.setAttribute('aria-expanded', 'true');
       $('#file-url')?.focus();
     }
@@ -2854,7 +2892,7 @@
     const key = token || 'mwp_YOUR_TOKEN';
     const curl = `curl -F "reqtype=fileupload" \\\n  -F "fileToUpload=@screenshot.png" \\\n  -H "Authorization: Bearer ${key}" \\\n  ${endpoint}`;
     const powershell = `curl.exe -F "reqtype=fileupload" -F "fileToUpload=@screenshot.png" \`\n  -H "Authorization: Bearer ${key}" ${endpoint}`;
-    const block = (title, code) => `<div class="token-snippet"><div class="token-snippet-head"><span>${title}</span><button class="token-copy button button-quiet" type="button">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
+    const block = (title, code) => `<div class="token-snippet"><div class="token-snippet-head"><span>${title}</span><button class="token-copy button button-quiet" type="button">Copy</button></div><pre tabindex="0" aria-label="${title} upload example"><code>${esc(code)}</code></pre></div>`;
     return `<div class="token-snippets">${block('curl', curl)}${block('PowerShell', powershell)}<p class="field-hint">ShareX: create a token, download the <code>.sxcu</code> file, then open <strong>Destinations → Custom uploader settings → Import</strong> in ShareX. Any Catbox-compatible client also works — point it at <code>${esc(endpoint)}</code> and send the token as <code>Authorization: Bearer …</code>.</p></div>`;
   }
 
@@ -2979,6 +3017,9 @@
       });
     };
     (async () => {
+      // The userhash cookie is only set for a signed-in account. Avoid a
+      // guaranteed 401 console error (and wasted request) when signed out.
+      if (!getCookie('userhash')) { renderSignedOut(); return; }
       try {
         const response = await fetch('/api/tokens', { headers: { accept: 'application/json' }, cache: 'no-store' });
         if (response.status === 401) { renderSignedOut(); return; }
@@ -3818,9 +3859,10 @@
       const toggle = event.target.closest('[data-theme-toggle]');
       if (!toggle) return;
       const dark = document.documentElement.dataset.theme !== 'dark';
+      const secure = location.protocol === 'https:' ? '; Secure' : '';
       document.cookie = dark
-        ? 'darktheme=1; Max-Age=2678400; Path=/; SameSite=Lax'
-        : 'darktheme=; Max-Age=0; Path=/; SameSite=Lax';
+        ? `darktheme=1; Max-Age=2678400; Path=/; SameSite=Lax${secure}`
+        : `darktheme=; Max-Age=0; Path=/; SameSite=Lax${secure}`;
       applyTheme(dark);
     });
   }

@@ -27,11 +27,20 @@
     return completed(items).map(item => item.url);
   }
 
+  // A filename beginning with a spreadsheet formula marker must not execute
+  // when the export is opened in Excel/Sheets. Neutralize it with a leading
+  // apostrophe, then apply normal CSV quoting.
+  function csvCell(value) {
+    let text = String(value == null ? '' : value);
+    if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+
   function batchCsv(items) {
     const rows = completed(items);
     if (!rows.length) return null;
     return ['name,url,size', ...rows.map(item =>
-      `"${String(item.label || '').replace(/"/g, '""')}","${item.url}",${Number(item.total) || 0}`
+      `${csvCell(item.label || '')},${csvCell(item.url)},${Number(item.total) || 0}`
     )].join('\n');
   }
 

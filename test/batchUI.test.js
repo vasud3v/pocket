@@ -49,6 +49,17 @@ test('CSV quoting escapes names that contain quotes', () => {
   assert.match(csv, /"a ""quoted"" name.bin"/);
 });
 
+test('CSV export neutralizes spreadsheet formula payloads', () => {
+  const csv = BatchUI.batchCsv([
+    { label: '=CMD|"/c calc"!A1', status: 'done', url: 'https://example.test/x', total: 5 },
+    { label: '@SUM(1+1)', status: 'done', url: 'https://example.test/y', total: 6 },
+    { label: '+1+1', status: 'done', url: 'https://example.test/z', total: 7 },
+  ]);
+  assert.match(csv, /"'=CMD\|""\/c calc""!A1"/);
+  assert.match(csv, /"'@SUM\(1\+1\)"/);
+  assert.match(csv, /"'\+1\+1"/);
+});
+
 test('wire binds every visible batch control and tolerates missing ones', () => {
   const cancel = button();
   const copy = button();

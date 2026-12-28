@@ -1147,6 +1147,10 @@ function downloadNameFor(row, servedMime) {
 
 function sendWatchPage(req, res, row) {
   const kind = mediaKindOf(row);
+  // The view needs a few inline scripts (polling, source ordering, player
+  // bootstrap). Allow only those by nonce instead of permitting unsafe inline
+  // script execution on a page whose title comes from an uploaded filename.
+  const scriptNonce = crypto.randomBytes(16).toString('base64');
   // Start the seek-bar storyboard before the browser even asks for it:
   // rendering is a background job, so the first hover finds it ready.
   if (kind === 'video') storyboard.warm(row.name).catch(() => {});
@@ -1223,6 +1227,7 @@ figure{margin:0}
 .watch-image{display:block;max-width:100%;max-height:82vh;margin:0 auto;border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.5)}
 figcaption{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 4px 0}
 figcaption .name{font-size:14.5px;font-weight:650;line-height:1.35;word-break:break-all;color:rgba(255,255,255,.95)}
+figcaption h1{margin:0}
 figcaption nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 figcaption nav a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid rgba(255,255,255,.14);border-radius:999px;background:rgba(255,255,255,.06);color:#fff;font-size:12.5px;font-weight:600;text-decoration:none;transition:background-color .16s ease,border-color .16s ease}
 figcaption nav a:hover{background:rgba(255,255,255,.13);border-color:rgba(255,255,255,.24);text-decoration:none}
@@ -1243,13 +1248,13 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 <figure style="margin:0">
 ${processing ? `<div class="processing" id="processing" role="status" aria-live="polite"><strong id="processing-title">${escHtml(processing.title)}</strong><span id="processing-note">${escHtml(processing.note)}</span><div class="processing-track"><i id="processing-bar"></i></div></div>` : ''}
 ${media}
-<figcaption><span class="name">${title}</span><nav>${links}<a href="/">MewPocket home</a></nav></figcaption>
+<figcaption><h1 class="name">${title}</h1><nav>${links}<a href="/">MewPocket home</a></nav></figcaption>
 </figure>
 </main>
 <script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/timeline.js?v=mewpocket-13" defer></script>
-${pending ? `<script>
+${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){
   var name=${JSON.stringify(row.name)};
@@ -1275,7 +1280,7 @@ ${pending ? `<script>
   tick();
 })();
 </script>` : ''}
-<script>
+<script nonce="${scriptNonce}">
 // Start on the rendition that fits this connection instead of always the
 // highest: reorder the <source> elements before the browser picks one. The
 // quality menu still lists every rendition.
@@ -1357,6 +1362,7 @@ document.addEventListener('DOMContentLoaded',function(){
 </body>
 </html>`;
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${scriptNonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
   res.setHeader('Cache-Control', 'private, no-store');
   return res.status(200).type('text/html; charset=utf-8').send(html);
 }
@@ -1621,14 +1627,41 @@ function serveFileSafe(req, res) {
 // Dedicated watch-page URL. Unlike `/files/<name>`, this route is never
 // content-negotiated and never answers with a cacheable media redirect, so an
 // edge-cached bare file URL can no longer send a click straight to raw bytes.
+function sendWatchNotFound(res, message) {
+  res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'self'");
+  return res.status(404).type('text/html; charset=utf-8').send(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File not found · MewPocket</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(1100px 640px at 50% -12%,#2b1c34 0%,#171120 52%,#0b0810 100%)}
+main{max-width:460px;text-align:center}
+h1{font-size:1.5rem;margin:0 0 10px}
+p{margin:0 0 22px;color:rgba(255,255,255,.72);line-height:1.5}
+a{display:inline-flex;align-items:center;min-height:40px;padding:0 18px;border-radius:999px;background:#f472b6;color:#1a1020;font-weight:700;text-decoration:none}
+a:focus-visible{outline:2px solid #fdd5ea;outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+<h1>File not found</h1>
+<p>${escHtml(message)}</p>
+<a href="/">Go to MewPocket</a>
+</main>
+</body>
+</html>`);
+}
+
 async function watchPageSafe(req, res) {
   try {
     const name = String(req.params.name || '');
-    if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+    if (!NAME_RE.test(name)) return sendWatchNotFound(res, 'That file link is not valid.');
     const row = await mediaCache.getRow(name, () => db.getFile(name));
     if (!row || (row.expires_at && row.expires_at <= Date.now())) {
       mediaCache.invalidate(name).catch(() => {});
-      return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+      return sendWatchNotFound(res, 'This file does not exist or has been deleted.');
     }
     if (!mediaKindOf(row)) return res.redirect(302, `/files/${encodeURIComponent(name)}`);
     return sendWatchPage(req, res, row);
