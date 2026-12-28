@@ -211,7 +211,7 @@ function safeUpload(req, res, next) {
 function spokeAuth(req, res, next) {
   if (config.nodeMode) {
     const secret = process.env.NODE_UPLOAD_SECRET;
-    if (!secret || req.get('X-Catbox-Secret') !== secret) {
+    if (!secret || !util.safeEqual(req.get('X-Catbox-Secret'), secret)) {
       return res.status(403).type('text/plain').send('Forbidden.');
     }
   }
@@ -319,7 +319,7 @@ app.get('/api/config', (req, res) => {
 // Guarded by a shared secret; never exposed to browsers.
 app.post('/internal/files', express.json({ limit: '64kb' }), asyncRoute(async (req, res) => {
   const secret = process.env.NODE_UPLOAD_SECRET;
-  if (!secret || req.get('X-Catbox-Secret') !== secret) {
+  if (!secret || !util.safeEqual(req.get('X-Catbox-Secret'), secret)) {
     return res.status(401).type('text/plain').send('Unauthorized.');
   }
   const b = req.body || {};
@@ -370,7 +370,7 @@ app.post('/internal/files', express.json({ limit: '64kb' }), asyncRoute(async (r
 // sweep records the metadata from here (or flags it for manual cleanup).
 app.post('/internal/journal', express.json({ limit: '64kb' }), asyncRoute(async (req, res) => {
   const secret = process.env.NODE_UPLOAD_SECRET;
-  if (!secret || req.get('X-Catbox-Secret') !== secret) {
+  if (!secret || !util.safeEqual(req.get('X-Catbox-Secret'), secret)) {
     return res.status(401).type('text/plain').send('Unauthorized.');
   }
   const b = req.body || {};
@@ -385,12 +385,15 @@ app.post('/internal/journal', express.json({ limit: '64kb' }), asyncRoute(async 
 // Manually trigger a reconciliation pass (used by operators and tests).
 app.post('/internal/journal/reconcile', (req, res) => {
   const secret = process.env.NODE_UPLOAD_SECRET;
-  if (!secret || req.get('X-Catbox-Secret') !== secret) {
+  if (!secret || !util.safeEqual(req.get('X-Catbox-Secret'), secret)) {
     return res.status(401).type('text/plain').send('Unauthorized.');
   }
   jobs.reconcileJournal({ force: true })
     .then(() => res.json({ ok: true }))
-    .catch(err => res.status(500).json({ error: err.message }));
+    .catch(err => {
+      console.error('journal reconcile failed:', err && err.stack ? err.stack : err);
+      res.status(500).json({ error: 'Reconciliation failed.' });
+    });
 });
 
 // Operational metrics for dashboards and health checks. Aggregate counters
@@ -436,8 +439,8 @@ function isOpsAuthorized(req) {
   const adminToken = process.env.ADMIN_TOKEN;
   const gotSecret = req.get('X-Catbox-Secret') || '';
   const gotAdmin = req.get('X-Admin-Token') || '';
-  if (secret && gotSecret && gotSecret === secret) return true;
-  if (adminToken && gotAdmin && gotAdmin === adminToken) return true;
+  if (secret && gotSecret && util.safeEqual(gotSecret, secret)) return true;
+  if (adminToken && gotAdmin && util.safeEqual(gotAdmin, adminToken)) return true;
   return false;
 }
 
@@ -452,7 +455,8 @@ app.get('/api/conversions/failed', asyncRoute(async (req, res) => {
     }
     return res.json({ ok: true, count: 0, items: [] });
   } catch (err) {
-    return res.status(500).json({ ok: false, error: err.message });
+    console.error('failed conversions lookup failed:', err && err.stack ? err.stack : err);
+    return res.status(500).json({ ok: false, error: 'Could not load failed conversions.' });
   }
 }));
 
@@ -491,7 +495,8 @@ app.get('/api/files/search', asyncRoute(async (req, res) => {
   try {
     files = (typeof db.userFiles === 'function' ? await db.userFiles(user.userhash) : []) || [];
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    console.error('file search lookup failed:', err && err.stack ? err.stack : err);
+    return res.status(500).json({ error: 'Could not load files.' });
   }
 
   let filtered = files.filter(f => {
@@ -756,7 +761,7 @@ app.get('/api/nodes', asyncRoute(async (req, res) => {
 
 app.post('/internal/nodes/heartbeat', express.json({ limit: '16kb' }), asyncRoute(async (req, res) => {
   const secret = process.env.NODE_UPLOAD_SECRET;
-  if (!secret || req.get('X-Catbox-Secret') !== secret) {
+  if (!secret || !util.safeEqual(req.get('X-Catbox-Secret'), secret)) {
     return res.status(401).type('text/plain').send('Unauthorized.');
   }
   const b = req.body || {};

@@ -56,9 +56,11 @@ function asyncRoute(fn) {
 
 const json = express.json({ limit: '64kb' });
 
-function safeError(err) {
-  const message = String((err && err.message) || err || 'Action failed.');
-  return message.length > 300 ? message.slice(0, 300) + '…' : message;
+function safeError(err, operation = 'admin') {
+  // Keep provider/SDK details in the server log. Clients get a stable message
+  // because raw errors can expose SQL, storage URLs and internal identifiers.
+  console.error(`[admin] ${operation} failed:`, err && err.stack ? err.stack : err);
+  return 'Action failed.';
 }
 
 function record(req, action, detail = {}) {

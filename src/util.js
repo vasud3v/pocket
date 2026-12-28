@@ -232,12 +232,21 @@ function limitMessage() {
   return `That file is too big. The limit is ${humanSize(config.maxFileSize)}.`;
 }
 
+// Constant-time string comparison for shared secrets and tokens. Hash both
+// sides so differing lengths do not leak timing information or throw.
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const ah = crypto.createHash('sha256').update(a).digest();
+  const bh = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ah, bh);
+}
+
 module.exports = {
   randomName, randomUserhash,
   extOf, sanitizeOriginalName, isBlockedUpload,
   mimeFor, extForMime, resolveMime, isImageMime, isVideoMime, isAudioMime,
   isActiveContentMime,
-  hashPassword, verifyPassword,
+  hashPassword, verifyPassword, safeEqual,
   parseCookies, serializeCookie,
   escapeHtml, isValidEmail, humanSize, hashFile, limitMessage,
 };
