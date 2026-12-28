@@ -53,4 +53,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.HUB_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}
           SUPABASE_TRANSPORT: curl
-        run: node scripts/admin-set-password.js --username "${{ inputs.username }}" --password "${{ inputs.password }}"
+          ADMIN_USERNAME: ${{ inputs.username }}
+          ADMIN_PASSWORD: ${{ inputs.password }}
+        run: node scripts/admin-set-password.js

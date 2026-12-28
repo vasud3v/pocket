@@ -36,6 +36,9 @@ on:
   # the site - see the note at the top of this file.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: deploy-edge
   cancel-in-progress: true
@@ -66,7 +69,7 @@ jobs:
           # configuration gap for the operator, not a broken build: report it as
           # a notice and stay green instead of failing every push.
           set +e
-          npx -y wrangler@latest deploy 2>&1 | tee deploy.log
+          npx -y wrangler@4.177.0 deploy 2>&1 | tee deploy.log
           status=${PIPESTATUS[0]}
           if [ "$status" -eq 0 ]; then exit 0; fi
           if grep -qE 'No access to the specified service|Authentication error|code: 10000' deploy.log; then

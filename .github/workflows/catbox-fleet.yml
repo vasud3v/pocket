@@ -1013,7 +1013,7 @@ jobs:
           exit 0
         }
         $ErrorActionPreference = 'Continue'
-        $out = & npx -y wrangler@latest deploy 2>&1 | Tee-Object -Variable lines
+        $out = & npx -y wrangler@4.177.0 deploy 2>&1 | Tee-Object -Variable lines
         $lines | ForEach-Object { Write-Host $_ }
         if ($LASTEXITCODE -eq 0) {
           Write-Host "Frontend Worker deployed successfully."

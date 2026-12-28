@@ -4,6 +4,8 @@
 // Runs wherever the metadata credentials live (the Actions runner), never with
 // values logged from a shared machine. Usage:
 //   node scripts/admin-set-password.js --username <name> --password <new>
+// Or pass ADMIN_USERNAME / ADMIN_PASSWORD in the environment (preferred for
+// automation, where arguments can leak into process listings).
 
 const { hashPassword } = require('../src/util');
 
@@ -13,7 +15,10 @@ function parseArgs(argv) {
     if (argv[i] === '--username') args.username = argv[++i];
     else if (argv[i] === '--password') args.password = argv[++i];
   }
-  return args;
+  return {
+    username: args.username || process.env.ADMIN_USERNAME,
+    password: args.password || process.env.ADMIN_PASSWORD,
+  };
 }
 
 async function main() {
