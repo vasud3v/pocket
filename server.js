@@ -577,28 +577,76 @@ app.get('/api/progress', (req, res) => {
 // go through the shared brute-force limiter like every other credential.
 const logFeed = require('./src/logFeed');
 const LOG_IDENTITY = 'logs-userhash';
+const LOG_TICKET_TTL_MS = 60 * 1000;
+// EventSource cannot attach an X-Userhash header, so the ops console trades its
+// in-memory userhash for a short-lived ticket instead of putting the long-lived
+// account hash in a URL. Tickets are not persisted and expire on their own.
+const logTickets = new Map();
+function pruneLogTickets(now = Date.now()) {
+  for (const [ticket, entry] of logTickets) {
+    if (entry.expiresAt <= now) logTickets.delete(ticket);
+  }
+}
+function issueLogTicket(userhash) {
+  const now = Date.now();
+  pruneLogTickets(now);
+  // Keep the map bounded even under an authenticated ticket-issuance loop.
+  if (logTickets.size >= 1000) {
+    const oldest = logTickets.keys().next().value;
+    if (oldest) logTickets.delete(oldest);
+  }
+  const ticket = crypto.randomBytes(32).toString('hex');
+  logTickets.set(ticket, { userhash, expiresAt: now + LOG_TICKET_TTL_MS });
+  return ticket;
+}
 function userhashFromLogRequest(req) {
   return String(req.get('X-Userhash') || req.query.userhash
     || (req.body && req.body.userhash) || '').trim();
 }
-app.get('/api/logs', asyncRoute(async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
+function ticketFromLogRequest(req) {
+  const ticket = String(req.query.ticket || '').trim();
+  if (!ticket) return '';
+  const entry = logTickets.get(ticket);
+  if (!entry) return '';
+  if (entry.expiresAt <= Date.now()) {
+    logTickets.delete(ticket);
+    return '';
+  }
+  return entry.userhash;
+}
+async function authorizeLogRequest(req, res, allowTicket) {
   const ip = req.ip || 'unknown';
   const gate = bruteForce.check(ip, LOG_IDENTITY);
   if (gate.blocked) {
     res.setHeader('Retry-After', Math.ceil(gate.retryAfterMs / 1000));
-    return res.status(429).type('text/plain').send('Too many attempts. Try again later.');
+    res.status(429).type('text/plain').send('Too many attempts. Try again later.');
+    return null;
   }
-  const user = await db.findUserByHash(userhashFromLogRequest(req));
+  const hash = userhashFromLogRequest(req) || (allowTicket ? ticketFromLogRequest(req) : '');
+  const user = hash ? await db.findUserByHash(hash) : null;
   if (!user) {
     bruteForce.fail(ip, LOG_IDENTITY);
-    return res.status(401).type('text/plain').send('A valid userhash is required.');
+    res.status(401).type('text/plain').send('A valid userhash is required.');
+    return null;
   }
   if (user.role !== 'admin') {
     bruteForce.fail(ip, LOG_IDENTITY);
-    return res.status(403).type('text/plain').send('System logs are limited to admin accounts.');
+    res.status(403).type('text/plain').send('System logs are limited to admin accounts.');
+    return null;
   }
   bruteForce.clear(ip, LOG_IDENTITY);
+  return user;
+}
+app.post('/api/logs/ticket', asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const user = await authorizeLogRequest(req, res, false);
+  if (!user) return;
+  res.json({ ok: true, ticket: issueLogTicket(user.userhash), expiresIn: Math.floor(LOG_TICKET_TTL_MS / 1000) });
+}));
+app.get('/api/logs', asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const user = await authorizeLogRequest(req, res, true);
+  if (!user) return;
   const filter = { level: req.query.level, src: req.query.src, node: req.query.node, q: req.query.q };
   if (req.query.stream === '1') {
     logFeed.subscribe(res, filter, Number(req.query.since) || 0);

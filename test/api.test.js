@@ -726,6 +726,11 @@ test('admin mutations require a valid CSRF token and an allowed origin', async (
   assert.equal(badOrigin.status, 403);
 });
 
+test('normal accounts cannot open the admin log feed', async () => {
+  const regular = await fetch(`${BASE}/api/logs/ticket`, { method: 'POST', headers: { 'X-Userhash': userhash } });
+  assert.equal(regular.status, 403);
+});
+
 test('a normal account with the admin role can enter the console', async () => {
   const users = await fetch(`${BASE}/api/admin/tables/users`, { headers: { cookie: adminCookie } }).then(response => response.json());
   const target = users.rows.find(user => user.username === 'smoketester');
@@ -745,6 +750,23 @@ test('a normal account with the admin role can enter the console', async () => {
 
   const overview = await fetch(`${BASE}/api/admin/overview`, { headers: { cookie: sessionCookie } });
   assert.equal(overview.status, 200);
+});
+
+test('admin log streams use short-lived tickets', async () => {
+  const ticketRes = await fetch(`${BASE}/api/logs/ticket`, { method: 'POST', headers: { 'X-Userhash': userhash } });
+  assert.equal(ticketRes.status, 200);
+  const ticket = await ticketRes.json();
+  assert.match(ticket.ticket, /^[a-f0-9]{64}$/);
+
+  const logs = await fetch(`${BASE}/api/logs?limit=5&ticket=${ticket.ticket}`);
+  assert.equal(logs.status, 200);
+  const body = await logs.json();
+  assert.equal(body.ok, true);
+
+  const noAuth = await fetch(`${BASE}/api/logs?ticket=${'0'.repeat(64)}`);
+  assert.equal(noAuth.status, 401);
+  const noTicket = await fetch(`${BASE}/api/logs/ticket?ticket=${ticket.ticket}`, { method: 'POST' });
+  assert.equal(noTicket.status, 401);
 });
 
 test('admin overview and table listings expose metadata without password hashes', async () => {

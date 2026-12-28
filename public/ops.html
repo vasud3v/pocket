@@ -68,7 +68,7 @@
 
   <div class="card" style="margin-top:12px">
     <div class="label">Live logs</div>
-    <p class="sub" style="margin:6px 0 0">Streams every subsystem log — hub and all spokes — from <code>/api/logs</code>. Admin userhash only; it is kept in this browser's localStorage and sent only to this origin.</p>
+    <p class="sub" style="margin:6px 0 0">Streams every subsystem log — hub and all spokes — from <code>/api/logs</code>. This page is for admins only. The credentials below stay in this tab's memory, are never written to browser storage, and are cleared when you reload or close the page.</p>
     <div class="log-controls">
       <input type="password" id="loghash" placeholder="admin userhash" autocomplete="off">
       <button id="logconnect">Connect</button>
@@ -102,7 +102,7 @@
       <div class="card" style="background:#11151c"><div class="label">HF storage</div><div class="value" style="font-size:15px">Loading…</div></div>
     </div>
     <div class="log-controls">
-      <input type="password" id="ops-admin-token" placeholder="ADMIN_TOKEN (for failed jobs)" autocomplete="off">
+      <input type="password" id="ops-admin-token" placeholder="ADMIN_TOKEN (not saved)" autocomplete="off">
       <button id="failed-load">Load failed encodes</button>
       <button id="failed-retry" disabled>Retry selected</button>
       <span id="failed-status" class="label" style="margin-left:auto">idle</span>
@@ -119,6 +119,13 @@
   </main>
 
   <script>
+    // Previous builds saved admin secrets in localStorage. Remove those copies
+    // so a page update does not leave persistent credentials behind.
+    try {
+      localStorage.removeItem('opsLogUserhash');
+      localStorage.removeItem('mwp_ops_admin_token');
+    } catch { /* storage can be unavailable in private mode */ }
+
     const history = { rate: [], disk: [] };
     const el = id => document.getElementById(id);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -180,8 +187,8 @@
 
     /* ---------------- live logs ----------------
        One window onto /api/logs: SSE while it holds, polling fallback when a
-       proxy kills the stream. The userhash lives in localStorage only. */
-    const HASH_KEY = 'opsLogUserhash';
+       proxy kills the stream. Credentials are held in memory only; the stream
+       uses a short-lived ticket so the admin userhash never reaches a URL. */
     const MAX_DOM_ROWS = 500;
     const log = {
       es: null, poll: null, cursor: 0, paused: false, backlog: [],
@@ -233,8 +240,12 @@
       streamEl.scrollTop = streamEl.scrollHeight;
     }
 
+    function logHeaders() {
+      return { 'X-Userhash': log.hash };
+    }
+
     function query(extra = {}) {
-      const p = new URLSearchParams({ userhash: log.hash, limit: '400' });
+      const p = new URLSearchParams({ limit: '400' });
       if (log.filterLevel) p.set('level', log.filterLevel);
       if (log.filterQ) p.set('q', log.filterQ);
       if (log.filterNode) p.set('node', log.filterNode);
@@ -247,7 +258,7 @@
       setLogStatus('polling every 3s', true);
       log.poll = setInterval(async () => {
         try {
-          const r = await fetch(query({ since: log.cursor }), { cache: 'no-store' });
+          const r = await fetch(query({ since: log.cursor }), { cache: 'no-store', headers: logHeaders() });
           if (r.status === 401 || r.status === 403) { disconnect(); setLogStatus('rejected: check userhash/role', false); return; }
           const d = await r.json();
           (d.entries || []).forEach(see);
@@ -255,9 +266,18 @@
       }, 3000);
     }
 
-    function startStream() {
+    async function startStream() {
       stopStreams();
-      log.es = new EventSource(query({ since: log.cursor, stream: '1' }));
+      // A ticket authorizes the EventSource URL; it is short-lived and unlike
+      // the account userhash can be rotated by simply reconnecting.
+      let ticket = '';
+      try {
+        const tr = await fetch('/api/logs/ticket', { method: 'POST', cache: 'no-store', headers: logHeaders() });
+        if (!tr.ok) { startPolling(); return; }
+        ticket = (await tr.json()).ticket || '';
+      } catch { /* fall back to header-authenticated polling */ }
+      if (!ticket) { startPolling(); return; }
+      log.es = new EventSource(query({ since: log.cursor, stream: '1', ticket }));
       log.es.onopen = () => setLogStatus('live (SSE)', true);
       log.es.onmessage = ev => {
         try { see(JSON.parse(ev.data)); } catch { /* keepalive/comment */ }
@@ -291,7 +311,6 @@
       const hashInput = document.getElementById('loghash');
       if (hashInput.value.trim()) {
         log.hash = hashInput.value.trim();
-        try { localStorage.setItem(HASH_KEY, log.hash); } catch { /* private mode */ }
         hashInput.value = '';
       }
       if (!log.hash) { setLogStatus('enter a userhash first', false); return; }
@@ -306,7 +325,7 @@
       try {
         // One snapshot first: it both validates the hash/role and backfills
         // history, then the stream takes over from the returned cursor.
-        const r = await fetch(query(), { cache: 'no-store' });
+        const r = await fetch(query(), { cache: 'no-store', headers: logHeaders() });
         if (!r.ok) {
           setLogStatus(r.status === 401 ? 'invalid userhash' : r.status === 403 ? 'admin role required' : `HTTP ${r.status}`, false);
           return;
@@ -340,11 +359,6 @@
       pauseBtn.textContent = log.paused ? `Resume (${log.backlog.length})` : 'Pause';
       if (!log.paused) flushBacklog();
     });
-    try {
-      const saved = localStorage.getItem(HASH_KEY);
-      if (saved) { log.hash = saved; setLogStatus('saved hash found — press Connect', false); }
-    } catch { /* localStorage unavailable */ }
-
     // Storage & failed-job cleanup console.
     const fmtGiB = b => b == null ? '—' : `${(Number(b) / 1073741824).toFixed(2)} GiB`;
     async function refreshStorageUsage() {
@@ -373,9 +387,7 @@
     refreshStorageUsage();
     setInterval(refreshStorageUsage, 15000);
 
-    const ADMIN_KEY = 'mwp_ops_admin_token';
     const tokenInput = el('ops-admin-token');
-    try { const t = localStorage.getItem(ADMIN_KEY); if (t) tokenInput.value = t; } catch { /* ignore */ }
     const failedRows = el('failed-rows');
     const failedStatus = el('failed-status');
     const retryBtn = el('failed-retry');
@@ -389,7 +401,6 @@
     failedRows.addEventListener('change', syncRetryBtn);
     async function loadFailed() {
       const tok = tokenInput.value.trim();
-      if (tok) { try { localStorage.setItem(ADMIN_KEY, tok); } catch { /* ignore */ } }
       failedStatus.textContent = 'loading…';
       try {
         const res = await fetch('/api/conversions/failed?limit=100', { headers: tok ? { 'X-Admin-Token': tok } : {}, cache: 'no-store' });
