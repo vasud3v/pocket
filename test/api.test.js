@@ -877,3 +877,28 @@ test('an album created without a userhash is anonymous until an admin claims it'
   const gone = await postApi([['reqtype', 'deletealbum'], ['userhash', userhash], ['short', short]]);
   assert.equal(gone.status, 200, gone.text);
 });
+
+test('anonymous heatmap writes are rate limited per IP', async () => {
+  const up = await uploadFile([['reqtype', 'fileupload']], 'heat-limit.mp4', 'not really a video');
+  assert.equal(up.status, 200, up.text);
+  const name = up.text.trim().split('/').pop();
+  const post = () => fetch(`${BASE}/api/heatmap/${name}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ duration: 1, buckets: [[0, 1]] }),
+  });
+  let last;
+  for (let i = 0; i < 120; i++) {
+    last = await post();
+    assert.equal(last.status, 200, `write ${i + 1} should be accepted`);
+    await last.arrayBuffer();
+  }
+  const limited = await post();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('x-ratelimit-limit'), '120');
+  await limited.arrayBuffer();
+
+  // Reads are still cheap and available after the write budget is exhausted.
+  const read = await fetch(`${BASE}/api/heatmap/${name}`);
+  assert.equal(read.status, 200);
+});

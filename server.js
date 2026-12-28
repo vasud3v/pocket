@@ -533,7 +533,11 @@ app.get('/api/storyboard/:name/sheet.jpg', asyncRoute(storyboard.handleSheet));
 // "Most replayed" heat map: aggregate watch/rewind density per video.
 // See src/heatmap.js.
 app.get('/api/heatmap/:name', asyncRoute(heatmap.handleGet));
-app.post('/api/heatmap/:name', express.json({ limit: '8kb' }), asyncRoute(heatmap.handlePost));
+// Playback writes are anonymous by design, so cap them per IP. A normal
+// player flushes at most a few times a minute; 120 leaves room for shared
+// NATs while stopping trivial graph inflation/DoS.
+const heatmapThrottle = makeThrottle({ windowMs: 60_000, max: 120, name: 'heatmap' });
+app.post('/api/heatmap/:name', heatmapThrottle, express.json({ limit: '8kb' }), asyncRoute(heatmap.handlePost));
 
 // Personal API tokens for ShareX and scripts: list, create, revoke.
 apiTokens.register(app);
