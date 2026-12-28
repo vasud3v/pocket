@@ -1515,12 +1515,17 @@
     if (!target) return false;
     // The play control, preview <video> and its wrapping card can each carry
     // part of the media identity, so collect both URLs before choosing.
-    const holder = (target.closest && target.closest('[data-hls], [data-play]')) || target;
-    const hls = target.getAttribute('data-hls') || holder.getAttribute('data-hls') || '';
+    // `data-prefetch*` is the non-player hook: album cards use it to warm the
+    // stream while staying a plain link to the watch page.
+    const holder = (target.closest && target.closest('[data-hls], [data-play], [data-prefetch], [data-prefetch-hls]')) || target;
+    const hls = target.getAttribute('data-hls') || target.getAttribute('data-prefetch-hls')
+      || holder.getAttribute('data-hls') || holder.getAttribute('data-prefetch-hls') || '';
     const progressive = target.getAttribute('data-play')
+      || target.getAttribute('data-prefetch')
       || target.getAttribute('src')
       || target.querySelector?.('source')?.getAttribute('src')
       || holder.getAttribute('data-play')
+      || holder.getAttribute('data-prefetch')
       || '';
     if (hls) return prefetchMedia(progressive, hls);
     return prefetchMedia(progressive);
@@ -1532,7 +1537,7 @@
   registerMediaWorker();
   ['focusin', 'touchstart'].forEach(type => {
     document.addEventListener(type, event => {
-      const target = event.target && event.target.closest && event.target.closest('[data-play], video[data-hls], video');
+      const target = event.target && event.target.closest && event.target.closest('[data-play], [data-prefetch], video[data-hls], video');
       if (!target) return;
       prefetchTarget(target);
     }, { passive: true });
@@ -1541,7 +1546,7 @@
   // one the visitor actually rests on starts a download.
   let hoverTimer = 0;
   document.addEventListener('pointerover', event => {
-    const target = event.target && event.target.closest && event.target.closest('[data-play], video[data-hls], video');
+    const target = event.target && event.target.closest && event.target.closest('[data-play], [data-prefetch], video[data-hls], video');
     if (!target) return;
     clearTimeout(hoverTimer);
     hoverTimer = setTimeout(() => prefetchTarget(target), 120);
@@ -1562,7 +1567,7 @@
     let mediaObserver = null;
     const observeMediaTargets = root => {
       if (!mediaObserver || !root || !root.querySelectorAll) return;
-      root.querySelectorAll('video[data-hls], video[src], [data-play]').forEach(target => {
+      root.querySelectorAll('video[data-hls], video[src], [data-play], [data-prefetch]').forEach(target => {
         if (seenTargets.has(target)) return;
         seenTargets.add(target);
         mediaObserver.observe(target);
@@ -3142,7 +3147,7 @@
           // HLS URLs ride along only as hover/focus prefetch hints for the
           // service worker; nothing here fetches media on its own.
           const thumbSrc = `/api/storyboard/${encodeURIComponent(file.name)}/sheet.jpg?i=0`;
-          const prefetchAttrs = `data-play="${esc(file.streamUrl || file.url)}"${file.hlsUrl ? ` data-hls="${esc(file.hlsUrl)}"` : ''}`;
+          const prefetchAttrs = `data-prefetch="${esc(file.streamUrl || file.url)}"${file.hlsUrl ? ` data-prefetch-hls="${esc(file.hlsUrl)}"` : ''}`;
           stageMarkup = `<div class="album-item-stage is-video">${selectControl}<span class="album-item-badge" data-duration-badge>${esc(knownDur ? formatDuration(knownDur) : ext)}</span><a class="album-item-video-link" href="${esc(watchHref)}" ${prefetchAttrs} aria-label="Play ${esc(file.originalName)}"><span class="album-item-thumb" data-video-thumb="${esc(file.name || '')}" style="background-image:url('${esc(thumbSrc)}')"></span><span class="album-item-play" aria-hidden="true">${icon('play', true)}</span></a></div>`;
         } else if (kind === 'image') {
           stageMarkup = `<div class="album-item-stage is-image">${selectControl}${badgeMarkup}<button class="album-item-preview" type="button" data-preview-file="${esc(file.name)}" aria-label="Preview ${esc(file.originalName)}"><img class="album-item-img" src="${esc(file.url)}" alt="${esc(file.originalName)}" loading="lazy"><span class="album-item-expand" aria-hidden="true">${icon('expand', true)}</span></button></div>`;
@@ -3628,6 +3633,9 @@
         }
       });
       albumView.addEventListener('click', async event => {
+        // Video cards are plain links to the dedicated watch page. Return
+        // before any preview/player handling can swallow that navigation.
+        if (event.target.closest('.album-item-video-link')) return;
         if (event.target.closest('#album-reset-filters')) {
           activeType = 'all';
           activeQuery = '';
