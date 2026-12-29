@@ -323,7 +323,30 @@ async function findFileBySha256(sha256, ownerHash) {
 }
 
 async function filesByOwner(ownerHash) {
-  return rawSelect('files', `owner_hash=eq.${encodeURIComponent(ownerHash)}&${aliveFilter()}&order=uploaded_at.desc`);
+  return rawSelectAll(
+    'files',
+    `owner_hash=eq.${encodeURIComponent(ownerHash)}&${aliveFilter()}&order=uploaded_at.desc,name.asc`
+  );
+}
+
+// Per-owner live file count and byte total for the admin Users table.
+async function usageByOwner(ownerHashes) {
+  const hashes = [...new Set((ownerHashes || []).filter(Boolean).map(String))];
+  const out = {};
+  for (const hash of hashes) out[hash] = { files: 0, bytes: 0 };
+  if (!hashes.length) return out;
+  const values = `(${hashes.map(h => `"${h.replace(/"/g, '')}"`).join(',')})`;
+  const rows = await rawSelectAll(
+    'files',
+    `select=owner_hash,size,preview_size&owner_hash=in.${values}&${aliveFilter()}&order=name.asc`
+  );
+  for (const row of rows) {
+    const entry = out[row.owner_hash];
+    if (!entry) continue;
+    entry.files += 1;
+    entry.bytes += (Number(row.size) || 0) + (Number(row.preview_size) || 0);
+  }
+  return out;
 }
 
 // Large-path helpers; same contract as the SQLite adapter.
@@ -505,7 +528,7 @@ async function deleteConversion(name) {
 // rows are summed here. Only large-path rows are fetched, which is a small set
 // even at hobby scale.
 async function storageUsage() {
-  const rows = await rawSelect('files', 'select=account_id,size,preview_size&storage=eq.hf&account_id=not.is.null');
+  const rows = await rawSelectAll('files', 'select=account_id,size,preview_size&storage=eq.hf&account_id=not.is.null&order=name.asc');
   const totals = new Map();
   for (const row of rows) {
     const id = String(row.account_id || '');
@@ -522,9 +545,9 @@ async function hfBytesForOwner(ownerHash) {
   if (!ownerHash) return 0;
   // Expired rows are deleted by the hourly sweep; not counting them keeps a
   // user from being blocked by files that are already unreachable.
-  const rows = await rawSelect(
+  const rows = await rawSelectAll(
     'files',
-    `select=size,expires_at&storage=eq.hf&owner_hash=eq.${encodeURIComponent(ownerHash)}`
+    `select=size,expires_at&storage=eq.hf&owner_hash=eq.${encodeURIComponent(ownerHash)}&order=name.asc`
   );
   const now = Date.now();
   return rows.reduce((total, row) => {
@@ -550,7 +573,7 @@ async function deleteFilesOwnedBy(names, ownerHash) {
 }
 
 async function expiredFiles() {
-  return rawSelect('files', `expires_at=lte.${Date.now()}`);
+  return rawSelectAll('files', `expires_at=lte.${Date.now()}&order=name.asc`);
 }
 
 async function deleteFileRows(names) {
@@ -590,14 +613,14 @@ async function setAlbumMeta(short, title, description) {
 }
 
 async function albumFileNames(short) {
-  const rows = await rawSelect('album_files', `album_short=eq.${encodeURIComponent(short)}&order=position.asc`);
+  const rows = await rawSelectAll('album_files', `album_short=eq.${encodeURIComponent(short)}&order=position.asc,file_name.asc`);
   return rows.map(r => r.file_name);
 }
 
 async function albumFiles(short) {
-  const links = await rawSelect(
+  const links = await rawSelectAll(
     'album_files',
-    `select=files(*)&album_short=eq.${encodeURIComponent(short)}&order=position.asc`
+    `select=files(*)&album_short=eq.${encodeURIComponent(short)}&order=position.asc,file_name.asc`
   );
   const now = Date.now();
   return links
@@ -640,11 +663,17 @@ async function removeFromAlbum(short, names) {
 }
 
 async function albumCount(short) {
-  const rows = await select('album_files', { album_short: `eq.${short}`, select: 'file_name' });
+  const rows = await rawSelectAll(
+    'album_files',
+    `album_short=eq.${encodeURIComponent(short)}&select=file_name&order=file_name.asc`
+  );
   return rows.length;
 }
 
-const albumsByOwner = ownerHash => rawSelect('albums', `owner_hash=eq.${encodeURIComponent(ownerHash)}&order=created_at.desc`);
+const albumsByOwner = ownerHash => rawSelectAll(
+  'albums',
+  `owner_hash=eq.${encodeURIComponent(ownerHash)}&order=created_at.desc,short.asc`
+);
 
 /* ---------------- messages ---------------- */
 
@@ -923,7 +952,7 @@ module.exports = {
   createUser, findUserByName, findUserByEmail, findUserByHash, findUserById, setUserRole, setPassword,
   createSession, getSession, destroySession,
   createApiToken, apiTokensByUser, findApiTokenByHash, touchApiToken, deleteApiToken, deleteApiTokensForUser,
-  recordFile, getFile, filesByOwner, deleteFilesOwnedBy, recentFiles,
+  recordFile, getFile, filesByOwner, usageByOwner, deleteFilesOwnedBy, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,

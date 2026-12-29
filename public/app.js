@@ -1327,7 +1327,7 @@
   }
 
   function renderLibrary() {
-    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>My files</h1><p>Files uploaded while you were signed in. Signed-out uploads do not appear here.</p></div><button class="button button-primary" type="button" data-open-library-upload aria-expanded="false" aria-controls="library-upload-panel">${icon('upload', true)} Upload a file</button></section><section class="library-upload-panel" id="library-upload-panel" aria-labelledby="library-upload-title" hidden><div class="library-upload-heading"><div><span class="eyebrow">ADD TO YOUR LIBRARY</span><h2 id="library-upload-title">Upload a file</h2><p>Files uploaded here are saved to your account. Up to ${formatBytes(MAX_UPLOAD_BYTES)} per file.</p></div><button class="button button-quiet button-small" id="library-upload-close" type="button">Close</button></div><label class="library-upload-dropzone" id="library-upload-dropzone" for="library-file-input"><input class="library-upload-input" id="library-file-input" type="file" multiple aria-describedby="library-upload-hint"><span class="library-upload-prompt">${icon('upload', true)} Choose a file or drop it here</span><span class="field-hint" id="library-upload-hint">The file will be added to your account library.</span><span class="library-upload-filename" id="library-upload-filename"></span></label><div class="upload-status" id="library-upload-status" role="status" aria-live="polite"></div><div class="progress-track" id="library-upload-progress" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" hidden><span id="library-upload-progress-bar"></span></div><div id="library-upload-result"></div></section><section class="metric-row" id="metrics"><div class="metric-card"><div class="metric-label">Files</div><div class="metric-value" id="file-count">—</div><div class="metric-foot">Available in your library</div></div><div class="metric-card"><div class="metric-label">Albums</div><div class="metric-value" id="album-count">—</div><div class="metric-foot"><a href="/user/albums.php">View albums</a></div></div><div class="metric-card"><div class="metric-label">Sharing reminder</div><div class="metric-value metric-note">${icon('shield', true)} Link access</div><div class="metric-foot">Anyone with a link can open that file</div></div></section><section class="library-card"><div class="library-head"><div><h2>Your uploads</h2><p>Search, open, copy, or remove a file you own.</p></div><label class="search-label" for="file-search">Find a file<input class="search-box" id="file-search" type="search" placeholder="Search filenames" autocomplete="off"></label></div><div class="bulk-bar" id="file-bulk-bar" role="region" aria-label="Bulk file actions" hidden><label class="bulk-check"><input type="checkbox" id="file-select-all"><span>Select all</span></label><span class="bulk-count" id="file-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="file-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="file-bulk-delete" type="button" disabled>Delete selected</button></div><div class="table-labels" id="file-table-head" hidden><span class="select-cell" aria-hidden="true"></span><span>File</span><span>Size</span><span>Added</span><span class="actions-label">Actions</span></div><div class="file-list" id="file-list" aria-live="polite"><div class="loading-state" role="status">Loading your files…</div></div><p class="search-empty" id="file-search-empty" hidden>No files match that search. Try another filename.</p></section>`;
+    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>My files</h1><p>Files uploaded while you were signed in. Signed-out uploads do not appear here.</p></div><button class="button button-primary" type="button" data-open-library-upload aria-expanded="false" aria-controls="library-upload-panel">${icon('upload', true)} Upload a file</button></section><section class="library-upload-panel" id="library-upload-panel" aria-labelledby="library-upload-title" hidden><div class="library-upload-heading"><div><span class="eyebrow">ADD TO YOUR LIBRARY</span><h2 id="library-upload-title">Upload a file</h2><p>Files uploaded here are saved to your account. Up to ${formatBytes(MAX_UPLOAD_BYTES)} per file.</p></div><button class="button button-quiet button-small" id="library-upload-close" type="button">Close</button></div><label class="library-upload-dropzone" id="library-upload-dropzone" for="library-file-input"><input class="library-upload-input" id="library-file-input" type="file" multiple aria-describedby="library-upload-hint"><span class="library-upload-prompt">${icon('upload', true)} Choose a file or drop it here</span><span class="field-hint" id="library-upload-hint">The file will be added to your account library.</span><span class="library-upload-filename" id="library-upload-filename"></span></label><div class="upload-status" id="library-upload-status" role="status" aria-live="polite"></div><div class="progress-track" id="library-upload-progress" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" hidden><span id="library-upload-progress-bar"></span></div><div id="library-upload-result"></div></section><section class="metric-row" id="metrics"><div class="metric-card"><div class="metric-label">Files</div><div class="metric-value" id="file-count">—</div><div class="metric-foot" id="file-storage">Available in your library</div></div><div class="metric-card"><div class="metric-label">Albums</div><div class="metric-value" id="album-count">—</div><div class="metric-foot"><a href="/user/albums.php">View albums</a></div></div><div class="metric-card"><div class="metric-label">Sharing reminder</div><div class="metric-value metric-note">${icon('shield', true)} Link access</div><div class="metric-foot">Anyone with a link can open that file</div></div></section><section class="library-card"><div class="library-head"><div><h2>Your uploads</h2><p>Search, open, copy, or remove a file you own.</p></div><label class="search-label" for="file-search">Find a file<input class="search-box" id="file-search" type="search" placeholder="Search filenames" autocomplete="off"></label></div><div class="bulk-bar" id="file-bulk-bar" role="region" aria-label="Bulk file actions" hidden><label class="bulk-check"><input type="checkbox" id="file-select-all"><span>Select all</span></label><span class="bulk-count" id="file-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="file-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="file-bulk-delete" type="button" disabled>Delete selected</button></div><div class="table-labels" id="file-table-head" hidden><span class="select-cell" aria-hidden="true"></span><span>File</span><span>Size</span><span>Added</span><span class="actions-label">Actions</span></div><div class="file-list" id="file-list" aria-live="polite"><div class="loading-state" role="status">Loading your files…</div></div><p class="search-empty" id="file-search-empty" hidden>No files match that search. Try another filename.</p></section>`;
     return shell('library', content);
   }
 
@@ -1708,7 +1708,7 @@
       location.assign('/user/login.php');
       throw new Error('Please sign in.');
     }
-    const response = await fetch('/api/dashboard');
+    const response = await fetch('/api/dashboard', { cache: 'no-store' });
     if (response.status === 401) { location.assign('/user/login.php'); throw new Error('Please sign in.'); }
     if (!response.ok) {
       const body = (await response.text()).trim();
@@ -1768,8 +1768,22 @@
 
   // A finished conversion changes the bytes behind the URL, so the list is
   // rebuilt once instead of leaving a stale thumbnail in place.
+  function updateLibraryMetrics(data) {
+    const files = (data && Array.isArray(data.files)) ? data.files : [];
+    const fileCount = $('#file-count');
+    if (fileCount) fileCount.textContent = files.length;
+    const fileStorage = $('#file-storage');
+    if (fileStorage) {
+      const totalBytes = files.reduce((sum, f) => sum + (Number(f && f.size) || 0), 0);
+      fileStorage.textContent = files.length ? `${formatBytes(totalBytes)} stored in your library` : 'Available in your library';
+    }
+    const albumCount = $('#album-count');
+    if (albumCount) albumCount.textContent = (data && Array.isArray(data.albums)) ? data.albums.length : 0;
+  }
+
   async function refreshLibrary() {
     const data = await getDashboard();
+    updateLibraryMetrics(data);
     renderFileList(data.files);
     const query = $('#file-search');
     if (query && query.value.trim()) query.dispatchEvent(new Event('input'));
@@ -1934,8 +1948,7 @@
       const data = await getDashboard();
       $('[data-username]').textContent = data.user.username;
       $('[data-avatar]').textContent = data.user.username.slice(0, 1).toUpperCase();
-      $('#file-count').textContent = data.files.length;
-      $('#album-count').textContent = data.albums.length;
+      updateLibraryMetrics(data);
       renderFileList(data.files);
       const applySearch = () => {
         const query = $('#file-search').value.trim().toLowerCase();

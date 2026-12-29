@@ -421,9 +421,17 @@ function register(app) {
     const options = { q: req.query.q, limit: req.query.limit, offset: req.query.offset };
     const rows = await db.adminQuery(table, options);
     const total = await db.adminCount(table, { q: req.query.q });
+    let cleaned = rows.map(row => cleanRow(table, row));
+    if (table === 'users' && typeof db.usageByOwner === 'function') {
+      const usage = await db.usageByOwner(rows.map(row => row.userhash));
+      cleaned = cleaned.map(row => {
+        const entry = usage[row.userhash] || { files: 0, bytes: 0 };
+        return { ...row, file_count: entry.files, used_bytes: entry.bytes };
+      });
+    }
     res.json({
       table,
-      rows: rows.map(row => cleanRow(table, row)),
+      rows: cleaned,
       total,
       key: TABLE_KEYS[table],
       editable: PATCHABLE[table] || [],

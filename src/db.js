@@ -488,6 +488,26 @@ function filesByOwner(ownerHash) {
   ).all(ownerHash, Date.now());
 }
 
+// Per-owner live file count and byte total for the admin Users table.
+function usageByOwner(ownerHashes) {
+  const hashes = [...new Set((ownerHashes || []).filter(Boolean).map(String))];
+  const out = {};
+  for (const hash of hashes) out[hash] = { files: 0, bytes: 0 };
+  if (!hashes.length) return out;
+  const placeholders = hashes.map(() => '?').join(',');
+  const rows = getDb().prepare(
+    `SELECT owner_hash, COUNT(*) AS files, COALESCE(SUM(size + COALESCE(preview_size, 0)), 0) AS bytes
+       FROM files
+      WHERE owner_hash IN (${placeholders})
+        AND (expires_at IS NULL OR expires_at > ?)
+      GROUP BY owner_hash`
+  ).all(...hashes, Date.now());
+  for (const row of rows) {
+    out[row.owner_hash] = { files: Number(row.files) || 0, bytes: Number(row.bytes) || 0 };
+  }
+  return out;
+}
+
 // Deletes rows for the given names that belong to ownerHash.
 // Returns the number of rows actually removed.
 function deleteFilesOwnedBy(names, ownerHash) {
@@ -1042,7 +1062,7 @@ module.exports = {
   createUser, findUserByName, findUserByEmail, findUserByHash, findUserById, setUserRole, setPassword,
   createSession, getSession, destroySession,
   createApiToken, apiTokensByUser, findApiTokenByHash, touchApiToken, deleteApiToken, deleteApiTokensForUser,
-  recordFile, getFile, filesByOwner, deleteFilesOwnedBy,
+  recordFile, getFile, filesByOwner, usageByOwner, deleteFilesOwnedBy,
   expiredFiles, deleteFileRows, purgeExpiredFiles, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus,
   getHeatmap, saveHeatmap,

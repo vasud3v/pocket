@@ -745,25 +745,6 @@
     try { pvCtx = pvCanvas.getContext('2d'); } catch { pvCtx = null; }
     progress.appendChild(preview);
 
-    // ---- DOM: timeline filmstrip (visible trail of video moments) ----
-    let filmstrip = null;
-    let filmCanvas = null;
-    let filmCtx = null;
-    let filmHead = null;
-    let filmResizeObserver = null;
-    let filmResizeTimer = 0;
-    let filmDrawToken = 0;
-    if (canPersist) {
-      filmstrip = make('div', 'mwp-tl__filmstrip');
-      filmstrip.setAttribute('aria-hidden', 'true');
-      filmstrip.innerHTML = '<canvas class="mwp-tl__film-canvas"></canvas>'
-        + '<span class="mwp-tl__film-head"></span>';
-      filmCanvas = filmstrip.querySelector('.mwp-tl__film-canvas');
-      filmHead = filmstrip.querySelector('.mwp-tl__film-head');
-      try { filmCtx = filmCanvas.getContext('2d'); } catch { filmCtx = null; }
-      progress.appendChild(filmstrip);
-    }
-
     // ---- DOM: chapter markers ----
     const chaptersBox = make('div', 'mwp-tl__chapters');
     chaptersBox.hidden = true;
@@ -1405,7 +1386,6 @@
       storyboard.meta = data;
       storyboard.state = 'ready';
       setStoryboardState('ready');
-      scheduleFilmstrip();
       // Warm the sheet under the playhead first (that is where the first hover
       // usually lands), then sheet 0, all at high/low priority respectively.
       const at = storyboardTileAt(data, Number(video.currentTime) || 0);
@@ -1529,110 +1509,6 @@
         failStoryboard();
         return false;
       }
-    }
-
-    // ---- Timeline filmstrip ----
-    // Draws a row of sampled storyboard frames above the rail. It gives the
-    // seek bar a "preview of every moment" even before the pointer touches the
-    // rail, and doubles as a quick visual map of the whole video.
-    function positionFilmHead() {
-      if (!filmHead) return;
-      const total = Number(video.duration) || 0;
-      const current = Number(video.currentTime) || 0;
-      const ratio = total > 0 ? Math.min(1, Math.max(0, current / total)) : 0;
-      filmHead.style.left = (ratio * 100).toFixed(2) + '%';
-    }
-
-    async function drawFilmstrip() {
-      if (!filmstrip || !filmCtx || !storyboardReady()) return;
-      const meta = storyboard.meta;
-      if (!meta || !meta.count || !meta.cols || !meta.tileW || !meta.tileH) return;
-      const width = Math.round(progress.clientWidth || 0);
-      const height = Math.round(filmstrip.clientHeight || 52);
-      if (width < 120 || height < 24) return;
-      const token = ++filmDrawToken;
-      const frames = Math.max(4, Math.min(16, Math.round(width / (height * 1.78))));
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const tiles = [];
-      for (let i = 0; i < frames; i += 1) {
-        const ratio = frames > 1 ? i / (frames - 1) : 0;
-        const time = Math.min(Math.max(0, Number(video.duration) || meta.duration || 0) * ratio,
-          Math.max(0, (Number(meta.duration) || 0) - 0.05));
-        const tile = storyboardTileAt(meta, time);
-        tiles.push(tile);
-      }
-      // Kick off (and await) the small set of sheets the strip needs.
-      const waiting = [];
-      const seen = new Set();
-      for (const tile of tiles) {
-        if (seen.has(tile.url)) continue;
-        seen.add(tile.url);
-        const entry = loadSheetImage(tile.url, { high: true });
-        if (entry && entry.ready) waiting.push(entry.ready);
-      }
-      try {
-        await Promise.all(waiting);
-      } catch {
-        /* fall through: whichever sheets loaded can still be drawn */
-      }
-      if (destroyed || token !== filmDrawToken || storyboard.meta !== meta) return;
-      try {
-        const canvas = filmCanvas;
-        canvas.width = Math.round(width * dpr);
-        canvas.height = Math.round(height * dpr);
-        filmCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        filmCtx.clearRect(0, 0, width, height);
-        const gap = 2;
-        const cellW = (width - gap * (frames - 1)) / frames;
-        const radius = Math.min(4, Math.max(2, cellW * 0.04));
-        for (let i = 0; i < frames; i += 1) {
-          const tile = tiles[i];
-          const entry = loadSheetImage(tile.url, { high: true });
-          const image = entry && entry.image;
-          const x = i * (cellW + gap);
-          filmCtx.save();
-          filmCtx.beginPath();
-          if (typeof filmCtx.roundRect === 'function') {
-            filmCtx.roundRect(x, 0, cellW, height, radius);
-          } else {
-            filmCtx.rect(x, 0, cellW, height);
-          }
-          filmCtx.clip();
-          filmCtx.fillStyle = 'rgba(255,255,255,0.06)';
-          filmCtx.fillRect(x, 0, cellW, height);
-          if (image && image.complete && image.naturalWidth) {
-            filmCtx.drawImage(
-              image,
-              tile.col * meta.tileW,
-              tile.row * meta.tileH,
-              meta.tileW,
-              meta.tileH,
-              x, 0, cellW, height
-            );
-          }
-          filmCtx.restore();
-        }
-        // Subtle dark band at the bottom so the red playhead stays legible.
-        const fade = filmCtx.createLinearGradient(0, height * 0.62, 0, height);
-        fade.addColorStop(0, 'rgba(0,0,0,0)');
-        fade.addColorStop(1, 'rgba(0,0,0,0.42)');
-        filmCtx.fillStyle = fade;
-        filmCtx.fillRect(0, height * 0.62, width, height * 0.38);
-        filmstrip.classList.add('is-ready');
-        progress.classList.add('has-filmstrip');
-        positionFilmHead();
-      } catch {
-        filmstrip.classList.remove('is-ready');
-      }
-    }
-
-    function scheduleFilmstrip() {
-      if (!filmstrip || !filmCtx) return;
-      if (filmResizeTimer) clearTimeout(filmResizeTimer);
-      filmResizeTimer = setTimeout(() => {
-        filmResizeTimer = 0;
-        if (!destroyed) drawFilmstrip();
-      }, 120);
     }
 
     // ---- "Most replayed" heat map ----
@@ -3486,13 +3362,6 @@
     listen(video, 'loadedmetadata', onLoadedMetadata);
     listen(video, 'durationchange', onDurationChange);
     listen(video, 'timeupdate', onTimeUpdate);
-    listen(video, 'timeupdate', positionFilmHead);
-    listen(video, 'seeked', positionFilmHead);
-    listen(video, 'loadedmetadata', positionFilmHead);
-    listen(video, 'durationchange', function () {
-      positionFilmHead();
-      if (filmstrip) scheduleFilmstrip();
-    });
     listen(video, 'progress', onProgress);
     listen(video, 'play', onPlay);
     listen(video, 'playing', onPlaying);
@@ -3551,14 +3420,6 @@
       cleanups.push(() => {
         if (prefetchTimer) { clearTimeout(prefetchTimer); prefetchTimer = 0; }
         try { prefetchObserver.disconnect(); } catch { /* ignore */ }
-      });
-    }
-    if (filmstrip && typeof window.ResizeObserver === 'function') {
-      const filmObserver = new window.ResizeObserver(() => scheduleFilmstrip());
-      try { filmObserver.observe(progress); } catch { /* observer optional */ }
-      cleanups.push(() => {
-        if (filmResizeTimer) { clearTimeout(filmResizeTimer); filmResizeTimer = 0; }
-        try { filmObserver.disconnect(); } catch { /* ignore */ }
       });
     }
     listen(progress, 'pointerenter', onPointerEnter, passive);

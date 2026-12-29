@@ -139,6 +139,50 @@ test('owner listings include the alive filter', async () => {
   assert.match(url, /order=uploaded_at\.desc/);
 });
 
+test('filesByOwner pages past PostgREST 1000-row cap with deterministic order', async () => {
+  const urls = [];
+  global.fetch = async (target) => {
+    const url = String(target);
+    urls.push(url);
+    const offset = Number(new URL(url).searchParams.get('offset') || 0);
+    if (offset === 0) {
+      return json(Array.from({ length: 1000 }, (_, i) => ({ name: `f-${i}` })));
+    }
+    if (offset === 1000) {
+      return json(Array.from({ length: 250 }, (_, i) => ({ name: `f-${1000 + i}` })));
+    }
+    return json([]);
+  };
+  const files = await db.filesByOwner('hash-big');
+  assert.equal(files.length, 1250);
+  assert.equal(urls.length, 2);
+  assert.equal(new URL(urls[0]).searchParams.get('limit'), '1000');
+  assert.equal(new URL(urls[0]).searchParams.get('offset'), '0');
+  assert.equal(new URL(urls[1]).searchParams.get('limit'), '1000');
+  assert.equal(new URL(urls[1]).searchParams.get('offset'), '1000');
+  assert.match(urls[0], /order=uploaded_at\.desc,name\.asc/);
+});
+
+test('usageByOwner aggregates live file counts and bytes per owner', async () => {
+  let seenUrl;
+  global.fetch = async (target) => {
+    seenUrl = decodeURIComponent(String(target));
+    return json([
+      { owner_hash: 'u1', size: 1000, preview_size: 250 },
+      { owner_hash: 'u1', size: 500, preview_size: null },
+      { owner_hash: 'u2', size: 2048, preview_size: 0 },
+    ]);
+  };
+  const usage = await db.usageByOwner(['u1', 'u2', 'u3']);
+  assert.match(seenUrl, /owner_hash=in\.\("u1","u2","u3"\)/);
+  assert.match(seenUrl, /or=\(expires_at\.is\.null,expires_at\.gt\.\d+\)/);
+  assert.deepEqual(usage, {
+    u1: { files: 2, bytes: 1750 },
+    u2: { files: 1, bytes: 2048 },
+    u3: { files: 0, bytes: 0 },
+  });
+});
+
 test('backend errors surface with status and body detail', async () => {
   global.fetch = async () => new Response('permission denied', { status: 403 });
   await assert.rejects(

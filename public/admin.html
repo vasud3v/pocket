@@ -329,6 +329,8 @@
           ['id', 'ID', v => esc(v)],
           ['username', 'Username', v => esc(v)],
           ['email', 'Email', v => esc(v)],
+          ['file_count', 'Files', v => esc(Number(v) || 0)],
+          ['used_bytes', 'Storage', v => human(Number(v) || 0)],
           ['userhash', 'User hash', v => `<span class="mono truncate" title="${esc(v || '')}">${esc(v || '')}</span>`],
           ['created_at', 'Joined', v => date(v)],
         ],
