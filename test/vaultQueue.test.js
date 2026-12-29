@@ -297,3 +297,32 @@ test('expired trash is purged after its objects are removed; a storage failure k
   assert.equal(db.getFile('trashtest.mp4'), undefined);
   db.closeDb();
 });
+
+test('cancelling an active transfer releases its reservation so a free plan can fetch again', async () => {
+  const { db, queue } = freshEnv();
+  db.createUser('alice', 'alice@example.com', 'x', 'owner-a');
+
+  const first = await queue.enqueueTransfer({ owner: 'owner-a', url: 'https://example.com/one.mp4' });
+  assert.equal(first.transfer.state, 'queued');
+  const before = db.vaultUsage('owner-a', first.periodKey);
+  assert.equal(Number(before.reserved_bytes), Number(first.transfer.reserved_bytes));
+
+  const cancelled = await queue.cancelTransfer(first.transfer.id, 'owner-a');
+  assert.equal(cancelled.state, 'cancelled');
+  assert.equal(cancelled.cancel_requested, 1);
+  assert.equal(Number(cancelled.reserved_bytes), 0);
+  const after = db.vaultUsage('owner-a', first.periodKey);
+  assert.equal(Number(after.reserved_bytes), 0);
+  assert.equal(Number(after.fetched_bytes), 0);
+
+  // Free plan has room again: a second transfer does not hit quota_exceeded.
+  const second = await queue.enqueueTransfer({ owner: 'owner-a', url: 'https://example.com/two.mp4' });
+  assert.equal(second.duplicate, false);
+  assert.equal(second.transfer.state, 'queued');
+
+  // Cancelling twice keeps the refund idempotent.
+  const again = await queue.cancelTransfer(first.transfer.id, 'owner-a');
+  assert.equal(again.state, 'cancelled');
+  assert.equal(Number(db.vaultUsage('owner-a', first.periodKey).reserved_bytes), Number(second.transfer.reserved_bytes));
+  db.closeDb();
+});

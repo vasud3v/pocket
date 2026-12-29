@@ -1339,21 +1339,41 @@ function vaultHeartbeatTransfer(id, worker, leaseUntil, patch = {}) {
 }
 
 function vaultCancelTransfer(id, ownerHash) {
-  const now = Date.now();
-  const row = vaultGetTransfer(id, ownerHash);
-  if (!row) return null;
-  const terminal = ['done', 'failed', 'cancelled'].includes(row.state);
-  getDb().prepare(`
-    UPDATE vault_transfers SET cancel_requested = 1,
-      state = CASE WHEN state IN ('done','failed') THEN state ELSE 'cancelled' END,
-      finished_at = CASE WHEN state IN ('done','failed') THEN finished_at ELSE ? END,
-      updated_at = ? WHERE id = ? AND owner_hash = ?
-  `).run(now, now, id, ownerHash);
-  if (!terminal) {
-    getDb().prepare("UPDATE vault_items SET status = 'cancelled', updated_at = ? WHERE id = ? AND owner_hash = ? AND status NOT IN ('ready','takedown')")
-      .run(now, row.item_id, ownerHash);
+  const d = getDb();
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const row = d.prepare('SELECT * FROM vault_transfers WHERE id = ? AND owner_hash = ?').get(id, ownerHash);
+    if (!row) { d.exec('COMMIT'); return null; }
+    const now = Date.now();
+    const active = ['queued', 'fetching', 'uploading', 'finalizing'].includes(row.state);
+    if (active) {
+      d.prepare(`
+        UPDATE vault_transfers SET cancel_requested = 1, state = 'cancelled', finished_at = ?,
+          lease_owner = NULL, lease_until = 0, updated_at = ? WHERE id = ? AND owner_hash = ?
+      `).run(now, now, id, ownerHash);
+      d.prepare("UPDATE vault_items SET status = 'cancelled', updated_at = ? WHERE id = ? AND owner_hash = ? AND status NOT IN ('ready','takedown')")
+        .run(now, row.item_id, ownerHash);
+      // Release the reservation now so a cancel frees the plan quota even if
+      // no worker ever calls failTransfer for this row.
+      if (row.period_key && (row.reserved_bytes || row.bytes_fetched)) {
+        d.prepare('INSERT OR IGNORE INTO vault_usage (owner_hash, period_key) VALUES (?, ?)').run(row.owner_hash, row.period_key);
+        d.prepare(`
+          UPDATE vault_usage SET fetched_bytes = fetched_bytes + ?,
+            reserved_bytes = MAX(0, reserved_bytes - ?) WHERE owner_hash = ? AND period_key = ?
+        `).run(row.bytes_fetched || 0, row.reserved_bytes || 0, row.owner_hash, row.period_key);
+      }
+      // Zero the amounts so a later failTransfer cannot refund twice.
+      d.prepare('UPDATE vault_transfers SET reserved_bytes = 0, bytes_fetched = 0 WHERE id = ?').run(id);
+    } else {
+      d.prepare('UPDATE vault_transfers SET cancel_requested = 1, updated_at = ? WHERE id = ? AND owner_hash = ?')
+        .run(now, id, ownerHash);
+    }
+    d.exec('COMMIT');
+    return d.prepare('SELECT * FROM vault_transfers WHERE id = ?').get(id) || null;
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
   }
-  return vaultGetTransfer(id, ownerHash);
 }
 
 function vaultCreateTransferFile(f) {

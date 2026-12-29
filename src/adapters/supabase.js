@@ -1102,17 +1102,33 @@ async function vaultCancelTransfer(id, ownerHash) {
   const row = await vaultGetTransfer(id, ownerHash);
   if (!row) return null;
   const now = Date.now();
-  const terminal = ['done', 'failed', 'cancelled'].includes(row.state);
-  const nextState = ['done', 'failed'].includes(row.state) ? row.state : 'cancelled';
-  await patch('vault_transfers', { id: `eq.${id}`, owner_hash: `eq.${ownerHash}` }, {
-    cancel_requested: true,
-    state: nextState,
-    finished_at: ['done', 'failed'].includes(row.state) ? row.finished_at : now,
-    updated_at: now,
-  });
-  if (!terminal) {
+  const active = ['queued', 'fetching', 'uploading', 'finalizing'].includes(row.state);
+  if (active) {
+    // fail_vault_transfer releases the usage reservation atomically; then
+    // relabel the row as cancelled and zero the amounts so a later worker
+    // pass cannot refund twice.
+    await rpc('fail_vault_transfer', {
+      p_transfer_id: id,
+      p_code: 'cancelled',
+      p_message: 'Transfer cancelled.',
+      p_retry: false,
+      p_backoff_ms: 0,
+    });
+    await patch('vault_transfers', { id: `eq.${id}`, owner_hash: `eq.${ownerHash}` }, {
+      cancel_requested: true,
+      state: 'cancelled',
+      finished_at: now,
+      reserved_bytes: 0,
+      bytes_fetched: 0,
+      updated_at: now,
+    });
     await patch('vault_items', { id: `eq.${row.item_id}`, owner_hash: `eq.${ownerHash}` }, {
       status: 'cancelled',
+      updated_at: now,
+    });
+  } else {
+    await patch('vault_transfers', { id: `eq.${id}`, owner_hash: `eq.${ownerHash}` }, {
+      cancel_requested: true,
       updated_at: now,
     });
   }
