@@ -67,7 +67,7 @@ const PROXY_EXACT = new Set([
 // (X-Catbox-Secret -> 401 without the shared secret), but it MUST be proxied:
 // the spokes' CONTROL_PLANE_URL points at this worker host, and dropping the
 // prefix silently strands every spoke's heartbeat (2026-12-16 regression).
-const PROXY_PREFIXES = ['/api/', '/files/', '/i/', '/internal/'];
+const PROXY_PREFIXES = ['/api/', '/files/', '/i/', '/internal/', '/vault/'];
 const MEDIA_PREFIXES = ['/files/', '/i/'];
 
 // SPA routes: the browser pages Express serves from index.html on the API
@@ -174,6 +174,10 @@ const MEDIA_STATUS_TTL = {
 // the execution context through every call.
 let _waitUntil = null;
 function ctxWaitFor(promise) { if (_waitUntil) _waitUntil(promise.catch(() => {})); }
+
+function isVaultPath(pathname) {
+  return pathname === '/vault' || pathname.startsWith('/vault/');
+}
 
 function isProxyPath(pathname) {
   if (PROXY_EXACT.has(pathname)) return true;
@@ -566,6 +570,12 @@ export default {
     _waitUntil = ctx && ctx.waitUntil ? ctx.waitUntil.bind(ctx) : null;
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
+
+    // Vault delivery is never cached at the edge: media tickets are bearer
+    // tokens in the path and must not become a shared cache key.
+    if (isVaultPath(path)) {
+      return withOneTimeCacheReset(request, await proxyWithResilience(request, url));
+    }
 
     // Media first: bytes are the whole point of the site and they must not
     // wait on the generic proxy path.

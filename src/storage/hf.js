@@ -328,7 +328,10 @@ class HfAccount {
     return `${this.publicBase}/${uriEncode(this.namespace)}/${uriEncode(this.bucket)}/resolve/${clean.split('/').map(uriEncode).join('/')}`;
   }
 
-  signedGetUrl(key, { expires = 60 * 60, method = 'GET' } = {}) {
+  signedGetUrl(key, { expires = 60 * 60, method = 'GET', responseContentDisposition, responseContentType } = {}) {
+    const query = {};
+    if (responseContentDisposition) query['response-content-disposition'] = responseContentDisposition;
+    if (responseContentType) query['response-content-type'] = responseContentType;
     return presignUrl({
       method,
       endpoint: this.endpoint,
@@ -337,6 +340,7 @@ class HfAccount {
       secretKey: this.secretKey,
       region: this.region,
       expires,
+      query,
     });
   }
 
@@ -344,13 +348,17 @@ class HfAccount {
   // (the browser fetches from the CDN directly), but header signing is the path
   // every S3 SDK uses, so it is the guaranteed fallback for a private bucket
   // whose gateway does not accept query-string authentication.
-  signedGetRequest(key, { range, method = 'GET' } = {}) {
+  signedGetRequest(key, { range, method = 'GET', responseContentDisposition, responseContentType } = {}) {
     const headers = {};
     if (range) headers.Range = range;
+    const query = {};
+    if (responseContentDisposition) query['response-content-disposition'] = responseContentDisposition;
+    if (responseContentType) query['response-content-type'] = responseContentType;
     return signedRequest({
       method,
       endpoint: this.endpoint,
       path: this.objectPath(key),
+      query,
       headers,
       accessKey: this.accessKey,
       secretKey: this.secretKey,

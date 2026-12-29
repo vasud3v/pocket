@@ -1,0 +1,375 @@
+'use strict';
+
+// In-process vault worker (Task 1.5, Task 3.4). Runs inside the existing hub
+// when VAULT_WORKER_ENABLED=1: claim a transfer, fetch through the SSRF-guarded
+// source, upload in parallel multipart parts, then finalize the private file.
+// Also sweeps expired trash.
+
+const crypto = require('crypto');
+const os = require('os');
+const { openVaultSource, extensionOf } = require('./fetch');
+const { createVaultUploader } = require('./upload');
+const { classifyError, VaultError } = require('./errors');
+const queue = require('./queue');
+
+function envInt(name, fallback) {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function backend() { return require('../dbAdapter'); }
+
+function makeFileName(ext) {
+  const cleanExt = /^\.[a-z0-9]{1,10}$/i.test(ext || '') ? ext.toLowerCase() : '';
+  return crypto.randomBytes(4).toString('hex') + cleanExt;
+}
+
+async function uniqueFileName(db, ext) {
+  for (let i = 0; i < 10; i++) {
+    const name = makeFileName(ext);
+    const existing = await db.getFile(name);
+    if (!existing) return name;
+  }
+  return makeFileName(ext);
+}
+
+async function removeStoredObject(storage, fileRow) {
+  if (!fileRow || fileRow.storage !== 'hf' || !fileRow.object_key) return true;
+  const hf = storage && (storage.hf || (typeof storage.hfPool === 'function' ? storage.hfPool() : null));
+  if (!hf || typeof hf.removeObject !== 'function') return false;
+  try {
+    await hf.removeObject(fileRow.account_id, fileRow.object_key, Number(fileRow.size) || 0);
+    return true;
+  } catch (err) {
+    const status = Number(err && err.status);
+    if (status === 404 || (err && err.code === 'NoSuchKey')) return true;
+    console.warn('[vault] object remove failed:', err && err.message);
+    return false;
+  }
+}
+
+// Removes trashed items past the retention window: object first, then rows.
+async function purgeExpiredTrash({ db, storage, now = Date.now(), trashDays = envInt('VAULT_TRASH_DAYS', 30), limit = 100 } = {}) {
+  const cutoff = now - trashDays * 24 * 60 * 60 * 1000;
+  const items = await db.vaultTrashItemsOlderThan(cutoff, limit);
+  let purged = 0;
+  let kept = 0;
+  for (const item of items) {
+    const files = await db.vaultFilesForItemAll(item.id, item.owner_hash);
+    let ok = true;
+    for (const file of files) {
+      if (file.storage === 'hf' && file.object_key) {
+        const removed = await removeStoredObject(storage, file);
+        if (!removed) ok = false;
+      }
+    }
+    if (!ok) { kept += 1; continue; }
+    try {
+      await db.vaultPurgeItem(item.id, item.owner_hash);
+      purged += 1;
+    } catch (err) {
+      kept += 1;
+      console.warn('[vault] purge failed for item', item.id, err && err.message);
+    }
+  }
+  return { purged, kept };
+}
+
+// Account deletion: cancel live transfers, purge every vault item and object.
+// Idempotent: a second run finds nothing to do.
+async function purgeAccount({ db, storage, ownerHash } = {}) {
+  if (!ownerHash) return { cancelled: 0, purged: 0, failed: 0 };
+  const active = await db.vaultListTransfers(ownerHash, { active: true, limit: 200 });
+  for (const t of active) {
+    try { await db.vaultCancelTransfer(t.id, ownerHash); } catch { /* keep going */ }
+  }
+  let purged = 0;
+  let failed = 0;
+  for (let page = 0; page < 10000; page++) {
+    const items = await db.vaultListItems(ownerHash, { trashed: true, limit: 200 });
+    if (!items.length) break;
+    let progressed = false;
+    for (const item of items) {
+      const files = await db.vaultFilesForItemAll(item.id, ownerHash);
+      let ok = true;
+      for (const file of files) {
+        if (file.storage === 'hf' && file.object_key) {
+          const removed = await removeStoredObject(storage, file);
+          if (!removed) ok = false;
+        }
+      }
+      if (!ok) { failed += 1; continue; }
+      await db.vaultPurgeItem(item.id, ownerHash);
+      purged += 1;
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
+  // Live (non-trashed) items too.
+  for (let page = 0; page < 10000; page++) {
+    const items = await db.vaultListItems(ownerHash, { trashed: false, limit: 200 });
+    if (!items.length) break;
+    let progressed = false;
+    for (const item of items) {
+      const files = await db.vaultFilesForItemAll(item.id, ownerHash);
+      let ok = true;
+      for (const file of files) {
+        if (file.storage === 'hf' && file.object_key) {
+          const removed = await removeStoredObject(storage, file);
+          if (!removed) ok = false;
+        }
+      }
+      if (!ok) { failed += 1; continue; }
+      await db.vaultPurgeItem(item.id, ownerHash);
+      purged += 1;
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
+  return { cancelled: active.length, purged, failed };
+}
+
+async function pumpRanged(source, uploader, partSize, onBytes) {
+  let offset = 0;
+  let partNumber = 1;
+  if (source.first && source.first.length) {
+    await uploader.putRange(partNumber, source.first);
+    offset = source.first.length;
+    partNumber += 1;
+    if (onBytes) onBytes(offset);
+  }
+  while (offset < source.totalSize) {
+    const end = Math.min(offset + partSize - 1, source.totalSize - 1);
+    const buf = await source.fetchRange(offset, end);
+    await uploader.putRange(partNumber, buf);
+    offset = end + 1;
+    partNumber += 1;
+    if (onBytes) onBytes(offset);
+  }
+  return uploader.finish({ totalSize: source.totalSize });
+}
+
+async function pumpStream(source, uploader, onBytes) {
+  let received = 0;
+  for await (const chunk of source.stream) {
+    await uploader.write(chunk);
+    received += chunk.length;
+    if (onBytes) onBytes(received);
+  }
+  return uploader.finish({ totalSize: source.totalSize });
+}
+
+// Processes one claimed transfer end to end. Always settles through the queue.
+async function processTransfer(transfer, deps = {}) {
+  const db = deps.db || backend();
+  const storage = deps.storage || (deps.getStorage ? deps.getStorage() : require('../storage').getStorage());
+  const workerId = deps.workerId || transfer.lease_owner || 'worker';
+  const leaseMs = deps.leaseMs || envInt('VAULT_LEASE_MS', 120000);
+  const maxAttempts = deps.maxAttempts || envInt('VAULT_MAX_ATTEMPTS', 3);
+  const partSize = deps.partSize || envInt('VAULT_PART_SIZE_MB', 16) * 1024 * 1024;
+  const rangeConcurrency = deps.rangeConcurrency || envInt('VAULT_RANGE_CONCURRENCY', 8);
+  const partConcurrency = deps.partConcurrency || envInt('VAULT_PART_CONCURRENCY', 8);
+  const totalMs = deps.totalMs || envInt('VAULT_FETCH_TOTAL_MS', 60 * 60 * 1000);
+  const idleMs = deps.idleMs || envInt('VAULT_FETCH_IDLE_MS', 30000);
+  const signal = deps.signal;
+  const transferId = transfer.id;
+
+  let source = null;
+  let uploader = null;
+  let bytesFetched = 0;
+  let lastLeaseBeat = Date.now();
+  const beat = async (patch = {}) => {
+    const ok = await db.vaultHeartbeatTransfer(transferId, workerId, Date.now() + leaseMs, patch);
+    if (!ok) throw new VaultError('lease_lost', 'Lost the transfer lease.', { retryable: false });
+    lastLeaseBeat = Date.now();
+  };
+  const onBytes = (n) => {
+    bytesFetched = Math.max(bytesFetched, Number(n) || 0);
+    if (Date.now() - lastLeaseBeat >= 1000) beat({ bytesFetched }).catch(() => {});
+  };
+
+  try {
+    if (transfer.cancel_requested) {
+      await queue.failTransfer({ transferId, code: 'cancelled', message: 'Transfer cancelled.', retry: false, backoffMs: 0 });
+      return { status: 'cancelled' };
+    }
+    if (Number(transfer.attempts) > maxAttempts) {
+      await queue.failTransfer({ transferId, code: 'source_unavailable', message: 'Transfer exceeded its retry limit.', retry: false, backoffMs: 0 });
+      return { status: 'failed' };
+    }
+    const item = await db.vaultGetItem(transfer.item_id, transfer.owner_hash, { includeDeleted: true });
+    if (!item || item.deleted_at || item.status === 'takedown') {
+      await queue.failTransfer({ transferId, code: 'not_found', message: 'Item was removed.', retry: false, backoffMs: 0 });
+      return { status: 'failed' };
+    }
+    const transferFileId = crypto.randomUUID();
+    let sourceOpts = {
+      url: transfer.source_url,
+      maxBytes: Number(transfer.max_bytes) || Number.MAX_SAFE_INTEGER,
+      partSize,
+      concurrency: rangeConcurrency,
+      idleMs,
+      totalMs,
+      signal,
+      resolve: deps.resolve,
+      allowPrivate: deps.allowPrivate,
+      allowedPorts: deps.allowedPorts,
+    };
+
+    source = await openVaultSource(sourceOpts);
+    await beat({ state: 'uploading', bytesFetched: 0 });
+
+    const originalName = transfer.requested_name || source.filename || 'vault-file';
+    const ext = extensionOf(originalName) || extensionOf(source.filename || '');
+    const fileName = await uniqueFileName(db, ext);
+    const fileId = transferFileId;
+    const objectKey = `vault/${transfer.owner_hash}/${transfer.item_id}/${fileId}${ext}`;
+    const mime = source.mime || 'application/octet-stream';
+    await db.vaultCreateTransferFile({
+      id: fileId, transferId, itemId: transfer.item_id, fileName,
+      originalName, mime, size: 0, objectKey, state: 'pending',
+    });
+
+    let result;
+    try {
+      uploader = createVaultUploader({
+        ownerHash: transfer.owner_hash, itemId: transfer.item_id, fileId,
+        mime, ext, objectKey, storage, partSize,
+        concurrency: partConcurrency, signal, putImpl: deps.putImpl,
+      });
+      uploader.setLimit(sourceOpts.maxBytes);
+      result = source.mode === 'ranged'
+        ? await pumpRanged(source, uploader, partSize, onBytes)
+        : await pumpStream(source, uploader, onBytes);
+    } catch (err) {
+      // Range integrity failure: abort and restart once as a single stream.
+      if (err && err.code === 'integrity_error' && source.mode === 'ranged' && !deps._restarted) {
+        if (uploader) await uploader.abort().catch(() => {});
+        try { source.close(); } catch { /* ignore */ }
+        source = await openVaultSource({ ...sourceOpts, forceStream: true });
+        uploader = createVaultUploader({
+          ownerHash: transfer.owner_hash, itemId: transfer.item_id, fileId,
+          mime: source.mime || mime, ext, objectKey, storage, partSize,
+          concurrency: partConcurrency, signal, putImpl: deps.putImpl,
+        });
+        uploader.setLimit(sourceOpts.maxBytes);
+        result = await pumpStream(source, uploader, onBytes);
+      } else {
+        throw err;
+      }
+    }
+
+    try { source.close(); } catch { /* ignore */ }
+    const size = result.size || bytesFetched;
+    try { await beat({ bytesFetched: size, state: 'finalizing' }); } catch { /* finalize still checks cancel */ }
+    const finalized = await queue.finalizeTransfer({
+      transferId, worker: workerId, fileName, ownerHash: transfer.owner_hash,
+      originalName, mime, size, objectKey: result.key || objectKey,
+      accountId: result.accountId || null, sha256: null,
+    });
+    if (!finalized) {
+      // Cancelled between last byte and finalize.
+      await db.vaultHeartbeatTransfer(transferId, workerId, Date.now() + leaseMs, { bytesFetched: size }).catch(() => {});
+      await queue.failTransfer({ transferId, code: 'cancelled', message: 'Transfer cancelled.', retry: false, backoffMs: 0 });
+      return { status: 'cancelled' };
+    }
+    try {
+      await db.vaultEvent(transfer.owner_hash, {
+        itemId: transfer.item_id, transferId, type: 'ready', data: { bytes: size, mode: source.mode, ranged: source.mode === 'ranged' },
+      });
+    } catch { /* events are best effort */ }
+    return { status: 'done', file: finalized.file, transfer: finalized.transfer };
+  } catch (err) {
+    try { if (source) source.close(); } catch { /* ignore */ }
+    try { if (uploader) await uploader.abort(); } catch { /* ignore */ }
+    const cls = classifyError(err);
+    try {
+      await db.vaultHeartbeatTransfer(transferId, workerId, Date.now() + leaseMs, { bytesFetched }).catch(() => {});
+    } catch { /* ignore */ }
+    const retry = cls.retryable && Number(transfer.attempts) < maxAttempts;
+    const backoffMs = retry
+      ? Math.min(30000 * Math.pow(2, Math.max(0, Number(transfer.attempts) - 1)), 30 * 60 * 1000) * (1 + Math.random() * 0.25)
+      : 0;
+    const failCode = cls.code === 'integrity_error' ? 'source_unavailable' : cls.code;
+    try {
+      await queue.failTransfer({ transferId, code: failCode, message: err && err.message, retry, backoffMs });
+    } catch (failErr) {
+      console.warn('[vault] failed to record failure:', failErr && failErr.message);
+    }
+    return { status: 'failed', code: failCode };
+  }
+}
+
+async function runVaultWorkerOnce(deps = {}) {
+  const db = deps.db || backend();
+  const workerId = deps.workerId || process.env.VAULT_WORKER_ID || `hub-${os.hostname()}-${process.pid}-${crypto.randomBytes(2).toString('hex')}`;
+  const leaseMs = deps.leaseMs || envInt('VAULT_LEASE_MS', 120000);
+  const transfer = await db.vaultClaimTransfer(workerId, leaseMs);
+  if (!transfer) return { worked: false };
+  const result = await processTransfer(transfer, { ...deps, db, workerId, leaseMs });
+  return { worked: true, transferId: transfer.id, ...result };
+}
+
+function startVaultWorker(options = {}) {
+  const concurrency = options.concurrency || envInt('VAULT_WORKER_CONCURRENCY', 2);
+  const pollMs = options.pollMs || envInt('VAULT_POLL_MS', 2000);
+  const workerId = options.workerId || process.env.VAULT_WORKER_ID
+    || `hub-${os.hostname()}-${process.pid}-${crypto.randomBytes(2).toString('hex')}`;
+  let stopped = false;
+  let timer = null;
+  let sweepTimer = null;
+  const loops = [];
+  const active = new Set();
+
+  async function sweep() {
+    try {
+      const db = options.db || backend();
+      const result = await purgeExpiredTrash({
+        db, storage: options.storage || require('../storage').getStorage(), now: Date.now(),
+        trashDays: options.trashDays || envInt('VAULT_TRASH_DAYS', 30),
+      });
+      if (result.purged || result.kept) console.log(`[vault] trash sweep: purged=${result.purged} kept=${result.kept}`);
+    } catch (err) {
+      console.warn('[vault] trash sweep failed:', err && err.message);
+    }
+  }
+
+  async function loop() {
+    while (!stopped) {
+      try {
+        const result = await runVaultWorkerOnce({ ...options, db: options.db || backend(), workerId });
+        if (result.worked) {
+          console.log(`[vault] transfer ${result.transferId} ${result.status}${result.code ? ` (${result.code})` : ''}`);
+        }
+      } catch (err) {
+        console.warn('[vault] worker tick failed:', err && err.message);
+      }
+      if (stopped) break;
+      await new Promise(resolve => {
+        timer = setTimeout(resolve, pollMs);
+        if (timer.unref) timer.unref();
+      });
+    }
+  }
+
+  for (let i = 0; i < concurrency; i++) loops.push(loop());
+  sweep();
+  sweepTimer = setInterval(sweep, 60 * 60 * 1000);
+  if (sweepTimer.unref) sweepTimer.unref();
+  console.log(`[vault] worker started: slots=${concurrency} pollMs=${pollMs} id=${workerId}`);
+
+  async function stop() {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    if (sweepTimer) clearInterval(sweepTimer);
+    await Promise.race([
+      Promise.allSettled(loops),
+      new Promise(resolve => { const t = setTimeout(resolve, 15000); if (t.unref) t.unref(); }),
+    ]);
+  }
+  return { stop, workerId, concurrency, pollMs };
+}
+
+module.exports = {
+  runVaultWorkerOnce, startVaultWorker, processTransfer, purgeExpiredTrash, purgeAccount,
+};

@@ -1,0 +1,1718 @@
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------ *
+   *  MewPocket Vault — page controller
+   *  Reads /api/vault/*, renders the page, mints tickets just in time.
+   *  No dependencies; build DOM nodes with textContent only.
+   * ------------------------------------------------------------------ */
+
+  var root = document.querySelector('[data-vault-app]');
+  if (!root) return;
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  var ACTIVE_TRANSFER_STATES = { queued: 1, fetching: 1, uploading: 1, finalizing: 1 };
+  var EXISTS_ITEM_STATES = { queued: 1, fetching: 1 };
+  var MEDIA_EXT = {
+    mp4: 'video', m4v: 'video', webm: 'video', mov: 'video', ogv: 'video', mkv: 'video',
+    mp3: 'audio', m4a: 'audio', wav: 'audio', ogg: 'audio', oga: 'audio', flac: 'audio', aac: 'audio', opus: 'audio'
+  };
+  var POLL_FAST = 2000;
+  var POLL_SLOW = 10000;
+  var MAX_POLL_ERRORS = 3;
+
+  var state = {
+    usage: null,
+    usagePlan: null,
+    plans: [],
+    transfers: [],
+    items: [],
+    itemIds: [],
+    tab: 'library',
+    query: '',
+    itemsLoading: false,
+    itemSignature: '',
+    pollTimer: null,
+    pollBusy: false,
+    pollErrors: 0,
+    itemPollOnly: false,
+    toastTimer: null,
+    formBusy: false,
+    formErrorRetry: null,
+    pollStartedAt: 0
+  };
+
+  var player = {
+    open: false,
+    item: null,
+    file: null,
+    mediaKind: null,
+    media: null,
+    seq: 0,
+    retryUsed: false,
+    expiresAt: 0,
+    refreshTimer: null
+  };
+
+  var pendingTransfers = {};
+  var pendingSeq = 0;
+  var transferRows = {};
+  var confirmAction = null;
+  var searchTimer = null;
+
+  /* ------------------------------------------------------------------ *
+   *  Small helpers
+   * ------------------------------------------------------------------ */
+
+  function el(tag, props, children) {
+    var node = document.createElement(tag);
+    if (props) {
+      Object.keys(props).forEach(function (key) {
+        var value = props[key];
+        if (value == null || value === false) return;
+        if (key === 'class') node.className = value;
+        else if (key === 'text') node.textContent = value;
+        else if (key === 'dataset') {
+          Object.keys(value).forEach(function (k) { node.dataset[k] = value[k]; });
+        } else if (key.slice(0, 2) === 'on' && typeof value === 'function') {
+          node.addEventListener(key.slice(2).toLowerCase(), value);
+        } else if (key === 'attrs') {
+          Object.keys(value).forEach(function (k) {
+            if (value[k] == null || value[k] === false) return;
+            node.setAttribute(k, value[k] === true ? '' : value[k]);
+          });
+        } else if (key in node) {
+          node[key] = value;
+        } else {
+          node.setAttribute(key, value);
+        }
+      });
+    }
+    (children || []).forEach(function (child) {
+      if (child == null || child === false) return;
+      node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+    });
+    return node;
+  }
+
+  function svgIcon(name, cls) {
+    var icons = {
+      play: ['polygon', { points: '6 4 20 12 6 20 6 4' }],
+      download: [['path', { d: 'M12 3v12' }], ['path', { d: 'm7 10 5 5 5-5' }], ['path', { d: 'M5 21h14' }]],
+      trash: [['path', { d: 'M4 7h16' }], ['path', { d: 'M9 7V4h6v3' }], ['path', { d: 'M6 7l1 13h10l1-13' }], ['path', { d: 'M10 11v6M14 11v6' }]],
+      restore: [['path', { d: 'M3 12a9 9 0 1 0 3-6.7' }], ['path', { d: 'M3 4v5h5' }]],
+      x: [['path', { d: 'M6 6l12 12M18 6 6 18' }]],
+      music: [['path', { d: 'M9 18V5l10-2v13' }], ['circle', { cx: '6', cy: '18', r: '3' }], ['circle', { cx: '16', cy: '16', r: '3' }]],
+      file: [['path', { d: 'M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z' }], ['path', { d: 'M14 3v6h6' }]],
+      film: [['rect', { x: '3', y: '4', width: '18', height: '16', rx: '2' }], ['path', { d: 'M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4' }]]
+    };
+    var def = icons[name] || icons.file;
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'icon' + (cls ? ' ' + cls : ''));
+    var parts = Array.isArray(def[0]) ? def : [def];
+    parts.forEach(function (part) {
+      var shape = document.createElementNS(ns, part[0]);
+      Object.keys(part[1] || {}).forEach(function (attr) { shape.setAttribute(attr, part[1][attr]); });
+      svg.appendChild(shape);
+    });
+    return svg;
+  }
+
+  function uid() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    return 'id-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function num() {
+    for (var i = 0; i < arguments.length; i += 1) {
+      var v = arguments[i];
+      if (v == null || v === '') continue;
+      var n = typeof v === 'number' ? v : Number(v);
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  }
+
+  function isActiveTransfer(t) {
+    return Boolean(t && ACTIVE_TRANSFER_STATES[t.state]);
+  }
+
+  function isActiveItem(item) {
+    return Boolean(item && EXISTS_ITEM_STATES[item.status]);
+  }
+
+  function formatBytes(value) {
+    var n = num(value);
+    if (n == null) return '—';
+    if (n < 1024) return Math.max(0, Math.round(n)) + ' B';
+    var units = ['KB', 'MB', 'GB', 'TB'];
+    var v = n / 1024;
+    var i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+    var digits = v >= 100 ? 0 : v >= 10 ? 1 : 2;
+    return v.toFixed(digits).replace(/\.0+$|(\.\d*?)0+$/, '$1') + ' ' + units[i];
+  }
+
+  function parseDate(value) {
+    if (value == null || value === '') return null;
+    if (typeof value === 'number') {
+      var ms = value < 1e12 ? value * 1000 : value;
+      var d = new Date(ms);
+      return isNaN(d.getTime()) ? null : d;
+    }
+    var parsed = new Date(value);
+    if (!isNaN(parsed.getTime())) return parsed;
+    // SQLite style "YYYY-MM-DD HH:MM:SS" (UTC)
+    if (/^\d{4}-\d{2}-\d{2} /.test(String(value))) {
+      var asUtc = new Date(String(value).replace(' ', 'T') + 'Z');
+      if (!isNaN(asUtc.getTime())) return asUtc;
+    }
+    return null;
+  }
+
+  function formatDate(value) {
+    var d = parseDate(value);
+    if (!d) return null;
+    try {
+      return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    } catch (e) { return d.toISOString().slice(0, 10); }
+  }
+
+  function formatDateTime(value) {
+    var d = parseDate(value);
+    if (!d) return null;
+    try {
+      return d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    } catch (e) { return d.toISOString().slice(0, 16).replace('T', ' '); }
+  }
+
+  function formatPrice(cents) {
+    var n = num(cents);
+    if (n == null) return '—';
+    if (n === 0) return 'Free';
+    return '$' + (n / 100).toFixed(2);
+  }
+
+  function plural(n, one, many) {
+    return n === 1 ? one : (many || one + 's');
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  API + error mapping
+   * ------------------------------------------------------------------ */
+
+  function ApiError(status, code, message, retryable) {
+    this.name = 'ApiError';
+    this.status = status || 0;
+    this.code = code || 'unknown';
+    this.retryable = retryable != null ? Boolean(retryable) : (status === 0 || status === 429 || status >= 500);
+    this.message = message || '';
+  }
+  ApiError.prototype = Object.create(Error.prototype);
+  ApiError.prototype.constructor = ApiError;
+
+  function api(path, options) {
+    var opts = options || {};
+    var headers = { Accept: 'application/json' };
+    var init = { method: opts.method || 'GET', credentials: 'same-origin', headers: headers };
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(opts.body);
+    }
+    return fetch(path, init).then(function (res) {
+      var contentType = res.headers.get('content-type') || '';
+      var parse = contentType.indexOf('json') !== -1 || res.status === 204
+        ? res.json().catch(function () { return null; })
+        : res.text().catch(function () { return null; });
+      return parse.then(function (data) {
+        if (res.ok) return data == null ? {} : data;
+        var env = data && data.error ? data.error : null;
+        if (!env && data && typeof data === 'object') env = data;
+        throw new ApiError(
+          res.status,
+          env && env.code ? env.code : 'http_' + res.status,
+          env && env.message ? env.message : '',
+          env && typeof env.retryable === 'boolean' ? env.retryable : undefined
+        );
+      });
+    }, function () {
+      throw new ApiError(0, 'network', '', true);
+    });
+  }
+
+  var ERROR_COPY = {
+    invalid_url: 'That does not look like a valid file link. Check the address and try again.',
+    blocked_target: 'That link is not allowed. The vault only accepts public file addresses.',
+    quota_exceeded: 'This file would go over your monthly fetch allowance. It will be available again when your period resets.',
+    storage_exceeded: 'There is not enough storage left for this file. Move something to the trash or clear old files.',
+    too_many_transfers: 'You already have the maximum number of transfers running. Wait for one to finish before adding another.',
+    plan_required: 'Your account needs a storage plan before you can add files.',
+    not_found: 'That item is no longer available. It may have been deleted or removed.',
+    cancelled: 'The transfer was cancelled.',
+    source_unavailable: 'The source did not respond in a usable way. Try the link again later.',
+    too_large: 'This file is larger than the limit for your plan.',
+    empty_file: 'The link points to an empty file, so there is nothing to save.',
+    storage_unavailable: 'The vault had a problem saving the file. Try again in a moment.'
+  };
+
+  function describeError(error, cat) {
+    var category = cat || 'generic';
+    var code = error && error.code ? error.code : 'unknown';
+    var status = error && error.status ? error.status : 0;
+
+    if (code === 'auth_required' || status === 401) {
+      return category === 'form'
+        ? 'Your session has expired. Sign in again in another tab, then retry.'
+        : 'Your session has expired. Sign in again to continue.';
+    }
+    if (status === 403) return 'You do not have permission to do that. If this seems wrong, sign in again.';
+    if (status === 429 || code === 'rate_limited') {
+      return 'Too many requests just now. Give it a few seconds and try again.';
+    }
+    if (ERROR_COPY[code]) return ERROR_COPY[code];
+    if (status === 404) return 'We could not find that. It may have been removed.';
+    if (status === 409) return 'That could not be done because the item changed. Refresh and try again.';
+    if (status === 0) return 'The vault could not be reached. Check your connection and try again.';
+    if (status >= 500) return 'The vault had a problem on its side. Try again in a moment.';
+    return 'Something went wrong. Try again in a moment.';
+  }
+
+  function announce(text, tone) {
+    var toast = $('toast');
+    if (!toast) return;
+    clearTimeout(state.toastTimer);
+    toast.textContent = text;
+    toast.dataset.tone = tone || '';
+    toast.classList.add('show');
+    state.toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 4200);
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Usage + plans
+   * ------------------------------------------------------------------ */
+
+  function findPlanRow(code) {
+    if (!code) return null;
+    for (var i = 0; i < state.plans.length; i += 1) {
+      if (state.plans[i].code === code) return state.plans[i];
+    }
+    return null;
+  }
+
+  function planCodeFrom(value) {
+    if (value == null) return null;
+    if (typeof value === 'string') return value;
+    if (typeof value === 'object') {
+      return value.code || value.plan_code || value.id || value.name || null;
+    }
+    return null;
+  }
+
+  function planNameOf(code, fallback) {
+    var row = findPlanRow(code);
+    if (row && row.display_name) return row.display_name;
+    if (row && row.name) return row.name;
+    if (fallback && typeof fallback === 'object') {
+      return fallback.display_name || fallback.name || fallback.label || code || 'Plan';
+    }
+    if (fallback) return String(fallback);
+    return code || 'Plan';
+  }
+
+  function normaliseUsage(raw) {
+    var u = raw || {};
+    var limits = (u.limits && typeof u.limits === 'object') ? u.limits : {};
+    var planObj = (u.plan && typeof u.plan === 'object') ? u.plan : null;
+    var code = planCodeFrom(u.plan) || planCodeFrom(u.plan_code) || planCodeFrom(limits.plan) || null;
+    var row = findPlanRow(code);
+
+    var fetched = num(u.fetchedBytes, u.fetched_bytes, limits.fetchedBytes, limits.fetched_bytes) || 0;
+    var reserved = num(u.reservedBytes, u.reserved_bytes, limits.reservedBytes, limits.reserved_bytes) || 0;
+    var monthlyLimit = num(
+      u.monthlyFetchBytes, u.monthly_fetch_bytes, limits.monthlyFetchBytes, limits.monthly_fetch_bytes,
+      row && row.monthly_fetch_bytes, planObj && planObj.monthly_fetch_bytes
+    );
+    var softLimit = num(
+      u.softFetchBytes, u.soft_fetch_bytes, limits.softFetchBytes, limits.soft_fetch_bytes,
+      row && row.soft_fetch_bytes, planObj && planObj.soft_fetch_bytes
+    );
+
+    var storageUsed = null;
+    if (u.storageUsedBytes != null || u.storage_used_bytes != null || limits.storageUsedBytes != null) {
+      storageUsed = num(u.storageUsedBytes, u.storage_used_bytes, limits.storageUsedBytes, limits.storage_used_bytes);
+    } else if (u.storageBytes != null && !(row || planObj || limits.storage_bytes != null)) {
+      // Older shape where storageBytes meant "used".
+      storageUsed = num(u.storageBytes);
+    } else if (u.storageBytes != null && (row || planObj || limits.storage_bytes != null)) {
+      storageUsed = 0;
+    }
+    if (storageUsed == null) storageUsed = 0;
+
+    var storageLimit = num(
+      u.storageLimitBytes, u.storage_limit_bytes, limits.storageBytes, limits.storage_bytes,
+      row && row.storage_bytes, planObj && planObj.storage_bytes
+    );
+    if (storageLimit == null && u.storageBytes != null && u.storageUsedBytes == null) {
+      storageLimit = num(u.storageBytes);
+    }
+
+    var remaining = num(u.remainingBytes, u.remaining_bytes);
+    if (remaining == null && monthlyLimit != null) remaining = Math.max(0, monthlyLimit - fetched - reserved);
+
+    return {
+      code: code,
+      planName: planNameOf(code, planObj || u.plan),
+      fetched: fetched,
+      reserved: reserved,
+      monthlyLimit: monthlyLimit,
+      softLimit: softLimit,
+      remaining: remaining,
+      storageUsed: storageUsed,
+      storageLimit: storageLimit,
+      deliveryBps: num(u.deliveryBps, u.delivery_bps, limits.deliveryBps, limits.delivery_bps, row && row.delivery_bps),
+      periodKey: u.periodKey || u.period_key || (u.period && (u.period.key || u.period.start)) || null,
+      throttled: Boolean(u.throttled)
+    };
+  }
+
+  function setMeter(barId, meterId, ratio) {
+    var bar = $(barId);
+    var meter = $(meterId);
+    if (!bar || !meter) return;
+    if (ratio == null || !Number.isFinite(ratio)) {
+      bar.style.width = '0%';
+      meter.setAttribute('aria-valuenow', '0');
+      meter.classList.remove('over');
+      return;
+    }
+    var clamped = Math.max(0, Math.min(1, ratio));
+    bar.style.width = (clamped * 100).toFixed(1) + '%';
+    meter.setAttribute('aria-valuenow', String(Math.round(clamped * 100)));
+    meter.classList.toggle('over', ratio >= 1);
+  }
+
+  function renderUsage() {
+    var u = state.usage;
+    if (!u) return;
+    $('usagePlan').textContent = u.planName;
+    $('usagePeriod').textContent = u.periodKey ? 'This period · ' + u.periodKey : 'This period';
+
+    var fetchTotal = u.monthlyLimit;
+    var fetchUsed = u.fetched;
+    var reserved = u.reserved;
+    var fetchLeft = u.remaining;
+    if (fetchLeft != null) {
+      $('fetchLeft').replaceChildren(document.createTextNode(formatBytes(fetchLeft)), el('small', { text: 'left' }));
+    } else {
+      $('fetchLeft').textContent = '—';
+    }
+
+    var ratio = null;
+    if (fetchTotal != null && fetchTotal > 0) ratio = (fetchUsed + reserved) / fetchTotal;
+    else if (fetchTotal != null && fetchTotal === 0) ratio = 1;
+    setMeter('fetchBar', 'fetchMeter', ratio);
+
+    var parts = [formatBytes(fetchUsed) + ' used'];
+    if (reserved > 0) parts.push(formatBytes(reserved) + ' reserved');
+    if (fetchTotal != null) parts.push('of ' + formatBytes(fetchTotal));
+    else parts.push('limits unavailable');
+    $('fetchNote').textContent = parts.join(' · ');
+
+    // storage
+    var storageLimit = u.storageLimit;
+    var storageUsed = u.storageUsed;
+    $('storageUsed').replaceChildren(document.createTextNode(formatBytes(storageUsed)));
+    var storageRatio = storageLimit != null && storageLimit > 0 ? storageUsed / storageLimit : null;
+    setMeter('storageBar', 'storageMeter', storageRatio);
+    if (storageLimit != null && storageLimit > 0) {
+      $('storageNote').textContent = formatBytes(storageLimit - storageUsed) + ' free of ' + formatBytes(storageLimit) + ' · trashed files count until purged';
+    } else if (storageLimit === 0) {
+      $('storageNote').textContent = 'Your plan does not include storage.';
+    } else {
+      $('storageNote').textContent = 'Storage used · limit unavailable';
+    }
+
+    var note = $('usageNote');
+    var noteParts = ['Caps are enforced by the server when you add files.'];
+    if (u.deliveryBps != null && u.deliveryBps > 0) noteParts.push('Delivery is capped at ' + formatBytes(u.deliveryBps) + '/s.');
+    note.textContent = noteParts.join(' ');
+    note.classList.remove('warn');
+    if (u.throttled) {
+      note.textContent = 'Delivery is currently slowed for this period. Caps are enforced by the server.';
+      note.classList.add('warn');
+    } else if (u.softLimit != null && u.softLimit > 0 && (fetchUsed + reserved) >= u.softLimit) {
+      note.textContent = 'You have passed the soft fetch level for this period. New fetches may be slowed once you go over the hard limit.';
+      note.classList.add('warn');
+    }
+  }
+
+  function loadUsage(silent) {
+    return api('/api/vault/usage').then(function (data) {
+      state.usage = normaliseUsage(data);
+      renderUsage();
+      hideError('usageError');
+      return state.usage;
+    }).catch(function (err) {
+      if (!silent || !state.usage) {
+        showError('usageError', 'usageErrorText', describeError(err, 'usage'));
+      }
+      return null;
+    });
+  }
+
+  function loadPlans() {
+    return api('/api/vault/plans').then(function (data) {
+      var rows = data && (data.plans || data.items);
+      if (Array.isArray(rows)) {
+        state.plans = rows;
+        renderPlans();
+        if (state.usage) {
+          state.usage.planName = planNameOf(state.usage.code, state.usage.planName);
+          renderUsage();
+        }
+      }
+      return rows;
+    }).catch(function () {
+      var list = $('planList');
+      if (list && !state.plans.length) {
+        list.replaceChildren(el('p', { class: 'plans-error', text: 'Plan details are unavailable right now. Your limits still apply. Try refreshing in a moment.' }));
+      }
+    });
+  }
+
+  function renderPlans() {
+    var list = $('planList');
+    if (!list) return;
+    var kept = state.plans.filter(function (p) { return p && typeof p === 'object'; });
+    if (!kept.length) {
+      list.replaceChildren(el('p', { class: 'plans-error', text: 'Plan details are unavailable right now. Your limits still apply.' }));
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    kept.forEach(function (plan) {
+      var current = state.usage && plan.code && state.usage.code === plan.code;
+      var name = plan.display_name || plan.name || plan.code || 'Plan';
+      var card = el('article', { class: 'plan-card' + (current ? ' current' : '') }, [
+        el('div', { class: 'plan-name' }, [
+          el('h3', { text: name }),
+          current ? el('span', { class: 'plan-tag', text: 'Current' }) : null
+        ]),
+        el('p', { class: 'plan-price' }, [
+          document.createTextNode(formatPrice(plan.price_cents)),
+          num(plan.price_cents) > 0 ? el('small', { text: '/month' }) : null
+        ]),
+        el('ul', { class: 'plan-list' }, [
+          plan.monthly_fetch_bytes != null
+            ? el('li', { text: formatBytes(plan.monthly_fetch_bytes) + ' fetched each period' })
+            : null,
+          plan.storage_bytes != null
+            ? el('li', { text: formatBytes(plan.storage_bytes) + ' of storage' })
+            : null,
+          plan.max_file_bytes != null
+            ? el('li', { text: 'Up to ' + formatBytes(plan.max_file_bytes) + ' per file' })
+            : null,
+          plan.max_active_transfers != null
+            ? el('li', { text: String(plan.max_active_transfers) + ' ' + plural(Number(plan.max_active_transfers), 'transfer') + ' at once' })
+            : null,
+          plan.delivery_bps != null && plan.delivery_bps > 0
+            ? el('li', { text: 'Delivery up to ' + formatBytes(plan.delivery_bps) + '/s' })
+            : null
+        ])
+      ]);
+      frag.appendChild(card);
+    });
+    list.replaceChildren(frag);
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Error display helpers
+   * ------------------------------------------------------------------ */
+
+  function showError(boxId, textId, message) {
+    var box = $(boxId);
+    var text = $(textId);
+    if (!box || !text) return;
+    text.textContent = message;
+    box.hidden = false;
+  }
+
+  function hideError(boxId) {
+    var box = $(boxId);
+    if (box) box.hidden = true;
+  }
+
+  function showGlobalError(err) {
+    var box = $('globalError');
+    var text = $('globalErrorText');
+    if (!box || !text) return;
+    if (err && (err.status === 401 || err.code === 'auth_required')) {
+      text.textContent = 'Your session has expired. Sign in again to use your vault.';
+      box.hidden = false;
+    }
+  }
+
+  function hideGlobalError() {
+    var box = $('globalError');
+    if (box) box.hidden = true;
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Transfers
+   * ------------------------------------------------------------------ */
+
+  function normaliseTransfer(raw) {
+    var t = raw || {};
+    return {
+      id: t.id || t.transfer_id || null,
+      itemId: t.itemId != null ? t.itemId : (t.item_id != null ? t.item_id : null),
+      kind: t.kind || null,
+      sourceUrl: t.sourceUrl || t.source_url || null,
+      requestedName: t.requestedName || t.requested_name || null,
+      maxBytes: num(t.maxBytes, t.max_bytes),
+      reservedBytes: num(t.reservedBytes, t.reserved_bytes),
+      state: String(t.state || t.status || 'queued').toLowerCase(),
+      bytesFetched: num(t.bytesFetched, t.bytes_fetched) || 0,
+      errorCode: t.errorCode || t.error_code || null,
+      errorMessage: t.errorMessage || t.error_message || null,
+      cancelRequested: Boolean(t.cancelRequested != null ? t.cancelRequested : t.cancel_requested),
+      createdAt: t.createdAt || t.created_at || null,
+      raw: t
+    };
+  }
+
+  function transferLabel(t) {
+    if (t.requestedName) return t.requestedName;
+    if (t.sourceUrl) {
+      try {
+        var u = new URL(t.sourceUrl);
+        var base = u.pathname.split('/').filter(Boolean).pop();
+        if (base) { try { return decodeURIComponent(base); } catch (e) { return base; } }
+        return u.hostname;
+      } catch (e) { return t.sourceUrl; }
+    }
+    return 'File';
+  }
+
+  function transferStateLabel(t) {
+    if (t.state === 'queued') return 'Waiting';
+    if (t.state === 'fetching') return 'Downloading';
+    if (t.state === 'uploading') return 'Saving';
+    if (t.state === 'finalizing') return 'Finishing';
+    if (t.state === 'failed') return 'Failed';
+    if (t.state === 'cancelled') return 'Cancelled';
+    return t.state;
+  }
+
+  function transferProgress(t) {
+    var max = t.maxBytes;
+    var fetched = t.bytesFetched || 0;
+    if (max != null && max > 0) return Math.max(0, Math.min(1, fetched / max));
+    return null;
+  }
+
+  function createTransferRow(t, pending) {
+    var name = transferLabel(t);
+    var iconName = t.kind === 'upload' ? 'file' : 'download';
+    var icon = svgIcon(iconName, 'transfer-svg');
+    var iconWrap = el('span', { class: 'transfer-icon', attrs: { 'aria-hidden': 'true' } }, [icon]);
+    var nameEl = el('span', { class: 'transfer-name', text: name, attrs: { title: name } });
+    var stateEl = el('span', { class: 'transfer-state', text: pending ? 'Starting' : transferStateLabel(t) });
+    var bar = el('span');
+    var meter = el('div', { class: 'meter', attrs: { role: 'progressbar', 'aria-label': 'Transfer progress for ' + name, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0' } }, [bar]);
+    var metaLeft = el('span', { class: 'transfer-meta-left' });
+    var metaRight = el('span', { class: 'transfer-meta-right' });
+    var meta = el('div', { class: 'transfer-meta' }, [metaLeft, metaRight]);
+    var main = el('div', { class: 'transfer-main' }, [el('div', { class: 'transfer-top' }, [nameEl, stateEl]), meter, meta]);
+    var actions = el('div', { class: 'transfer-actions' });
+    var row = el('li', { class: 'transfer', dataset: { state: pending ? 'queued' : t.state } }, [iconWrap, main, actions]);
+
+    if (!pending) {
+      var cancelBtn = el('button', {
+        type: 'button', class: 'btn ghost small', text: t.cancelRequested ? 'Cancelling…' : 'Cancel'
+      });
+      cancelBtn.disabled = t.cancelRequested;
+      cancelBtn.addEventListener('click', function () { cancelTransfer(t, cancelBtn); });
+      actions.appendChild(cancelBtn);
+    }
+
+    var refs = {
+      row: row, nameEl: nameEl, stateEl: stateEl, bar: bar, meter: meter,
+      metaLeft: metaLeft, metaRight: metaRight, actions: actions, pending: Boolean(pending), cancelBtn: null
+    };
+    if (!pending) refs.cancelBtn = actions.querySelector('button');
+    return refs;
+  }
+
+  function paintTransferRow(refs, t, pending) {
+    var pct = pending ? null : transferProgress(t);
+    if (pct == null) {
+      refs.bar.style.width = '0%';
+      refs.meter.classList.add('indeterminate');
+      refs.meter.setAttribute('aria-valuenow', '0');
+    } else {
+      refs.meter.classList.remove('indeterminate');
+      refs.bar.style.width = (pct * 100).toFixed(1) + '%';
+      refs.meter.setAttribute('aria-valuenow', String(Math.round(pct * 100)));
+    }
+    if (pending) {
+      refs.metaLeft.textContent = 'Contacting the vault…';
+      refs.metaRight.textContent = '';
+      return;
+    }
+    refs.metaLeft.textContent = '';
+    refs.metaRight.textContent = '';
+    if (t.state === 'failed') {
+      refs.metaLeft.textContent = describeError(new ApiError(0, t.errorCode, t.errorMessage, true), 'transfer');
+      refs.metaLeft.classList.add('bad');
+      refs.metaRight.textContent = '';
+    } else if (t.state === 'cancelled') {
+      refs.metaLeft.textContent = 'Cancelled before it finished.';
+      refs.metaRight.textContent = '';
+    } else if (t.state === 'done') {
+      refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' saved';
+      refs.metaRight.textContent = '';
+    } else {
+      refs.metaLeft.textContent = formatBytes(t.bytesFetched) + (t.maxBytes != null ? ' of ' + formatBytes(t.maxBytes) : '');
+      refs.metaRight.textContent = t.maxBytes != null ? Math.round(pct * 100) + '%' : '';
+    }
+  }
+
+  function renderTransfers() {
+    var section = $('transfersSection');
+    var list = $('transferList');
+    if (!section || !list) return;
+
+    var rows = [];
+    Object.keys(pendingTransfers).forEach(function (key) {
+      rows.push({ t: pendingTransfers[key], pending: true, key: key });
+    });
+    state.transfers.forEach(function (t) {
+      // Terminal transfers that are done do not need to stay on screen.
+      if (!isActiveTransfer(t) && t.state !== 'failed' && t.state !== 'cancelled') return;
+      rows.push({ t: t, pending: false, key: t.id });
+    });
+
+    if (!rows.length) {
+      section.hidden = true;
+      list.replaceChildren();
+      transferRows = {};
+      return;
+    }
+    section.hidden = false;
+
+    var active = rows.filter(function (r) { return r.pending || isActiveTransfer(r.t); }).length;
+    $('transfersSummary').textContent = active
+      ? active + ' ' + plural(active, 'transfer') + ' running. You can keep using the page while files arrive.'
+      : 'Nothing is running right now. Failed transfers stay here so you can see what happened.';
+
+    var seen = {};
+    rows.forEach(function (entry) {
+      seen[entry.key] = true;
+      var refs = transferRows[entry.key];
+      if (!refs) {
+        refs = createTransferRow(entry.t, entry.pending);
+        transferRows[entry.key] = refs;
+      }
+      refs.row.dataset.state = entry.pending ? 'queued' : entry.t.state;
+      refs.nameEl.textContent = transferLabel(entry.t);
+      refs.nameEl.title = transferLabel(entry.t);
+      refs.stateEl.textContent = entry.pending ? 'Starting' : transferStateLabel(entry.t);
+      if (!entry.pending && refs.cancelBtn) {
+        refs.cancelBtn.hidden = !isActiveTransfer(entry.t);
+      }
+      paintTransferRow(refs, entry.t, entry.pending);
+    });
+    Object.keys(transferRows).forEach(function (key) {
+      if (!seen[key]) delete transferRows[key];
+    });
+
+    // Append/order rows without rebuilding nodes that are already mounted.
+    rows.forEach(function (entry, index) {
+      var refs = transferRows[entry.key];
+      if (!refs) return;
+      var current = list.children[index];
+      if (current !== refs.row) list.insertBefore(refs.row, current || null);
+    });
+    while (list.children.length > rows.length) list.removeChild(list.lastElementChild);
+  }
+
+  function loadTransfers(silent) {
+    return api('/api/vault/transfers').then(function (data) {
+      var rows = data && (data.transfers || data.items);
+      if (!Array.isArray(rows)) rows = [];
+      var next = rows.map(normaliseTransfer);
+      var hadActive = state.transfers.some(isActiveTransfer);
+      state.transfers = next;
+      hideError('transfersError');
+      renderTransfers();
+
+      var hasActive = next.some(isActiveTransfer);
+      if (hadActive && !hasActive) {
+        // Something finished — bring the library and usage up to date.
+        refreshLibrarySilently();
+        loadUsage(true);
+      }
+      return next;
+    }).catch(function (err) {
+      if (!silent) showError('transfersError', 'transfersErrorText', describeError(err, 'transfers'));
+      return null;
+    });
+  }
+
+  function cancelTransfer(t, button) {
+    if (!t || !t.id) return;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Cancelling…';
+    api('/api/vault/transfers/' + encodeURIComponent(t.id), { method: 'DELETE' }).then(function (data) {
+      var next = data && data.transfer ? data.transfer : data;
+      if (next && typeof next === 'object') {
+        var norm = normaliseTransfer(next);
+        state.transfers = state.transfers.map(function (x) { return x.id === t.id ? norm : x; });
+      } else {
+        state.transfers = state.transfers.map(function (x) {
+          return x.id === t.id ? Object.assign({}, x, { state: 'cancelled', cancelRequested: true }) : x;
+        });
+      }
+      renderTransfers();
+      announce('Transfer cancelled.', 'neutral');
+      schedulePoll(0);
+    }).catch(function (err) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.textContent = 'Cancel';
+      if (err && err.status === 409) {
+        announce('That transfer already finished. Refreshing list.', 'neutral');
+        schedulePoll(0);
+      } else {
+        announce(describeError(err, 'transfer'), 'bad');
+      }
+    });
+  }
+
+  function submitTransfer(event) {
+    event.preventDefault();
+    if (state.formBusy) return;
+    var urlInput = $('urlInput');
+    var nameInput = $('nameInput');
+    var url = urlInput.value.trim();
+    var name = nameInput.value.trim();
+
+    $('formRetry').hidden = true;
+    state.formErrorRetry = null;
+    if (!url) {
+      showFormError('Enter the link of the file you want to add.', null);
+      urlInput.focus();
+      return;
+    }
+    var parsed;
+    try { parsed = new URL(url); } catch (e) { parsed = null; }
+    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+      showFormError('Enter a full http or https link to a file.', null);
+      urlInput.focus();
+      return;
+    }
+
+    state.formBusy = true;
+    var submitBtn = $('transferSubmit');
+    submitBtn.disabled = true;
+    submitBtn.setAttribute('aria-busy', 'true');
+    $('transferSubmitLabel').textContent = 'Adding…';
+    $('addStatus').textContent = '';
+
+    var tempKey = 'pending-' + (pendingSeq += 1);
+    var temp = {
+      id: tempKey, state: 'queued', requestedName: name || null, sourceUrl: url,
+      maxBytes: null, bytesFetched: 0
+    };
+    pendingTransfers[tempKey] = temp;
+    renderTransfers();
+    $('transfersSection').scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+
+    api('/api/vault/transfers', { method: 'POST', body: name ? { url: url, name: name } : { url: url } }).then(function (data) {
+      delete pendingTransfers[tempKey];
+      var transfer = data && data.transfer ? data.transfer : data;
+      if (transfer && typeof transfer === 'object' && (transfer.id || transfer.state)) {
+        var norm = normaliseTransfer(transfer);
+        if (norm.id) {
+          state.transfers = state.transfers.filter(function (x) { return x.id !== norm.id; });
+          state.transfers.unshift(norm);
+        }
+      }
+      renderTransfers();
+      urlInput.value = '';
+      nameInput.value = '';
+      $('addStatus').textContent = 'Added. The transfer is running in the background.';
+      schedulePoll(0);
+    }).catch(function (err) {
+      delete pendingTransfers[tempKey];
+      renderTransfers();
+      if (err && err.status === 409) {
+        // Duplicate live URL — the server already has it; show the current state.
+        $('addStatus').textContent = 'That link is already queued or downloading.';
+        schedulePoll(0);
+      } else {
+        var message = describeError(err, 'form');
+        showFormError(message, function () {
+          hideError('formError');
+          submitTransfer({ preventDefault: function () {}, retry: true, rawUrl: url, rawName: name });
+        }, err && (err.status === 401 || err.code === 'auth_required'));
+        $('formErrorText').focus();
+      }
+    }).then(function () {
+      state.formBusy = false;
+      submitBtn.disabled = false;
+      submitBtn.removeAttribute('aria-busy');
+      $('transferSubmitLabel').textContent = 'Add to vault';
+    });
+  }
+
+  function showFormError(message, retry, auth) {
+    showError('formError', 'formErrorText', message);
+    var btn = $('formRetry');
+    if (auth) {
+      btn.hidden = true;
+    } else if (typeof retry === 'function') {
+      btn.hidden = false;
+      btn.onclick = retry;
+    } else {
+      btn.hidden = true;
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Items (library and trash)
+   * ------------------------------------------------------------------ */
+
+  function normaliseItem(raw) {
+    var it = raw || {};
+    var files = Array.isArray(it.files) ? it.files.map(function (f) {
+      f = f || {};
+      var nm = f.name || f.filename || f.file_name || '';
+      return {
+        name: nm,
+        size: num(f.size, f.bytes, f.byte_size),
+        mime: f.mime || f.mime_type || f.content_type || '',
+        state: f.state || null
+      };
+    }) : [];
+    var title = it.title || it.name || it.display_name || null;
+    if (!title && files.length && files[0].name) title = files[0].name;
+    return {
+      id: it.id || it.item_id || null,
+      title: title || 'Untitled file',
+      sourceKind: it.sourceKind || it.source_kind || null,
+      sourceUrl: it.sourceUrl || it.source_url || null,
+      status: String(it.status || it.state || 'ready').toLowerCase(),
+      totalBytes: num(it.totalBytes, it.total_bytes, it.size, files.length ? files[0].size : null),
+      createdAt: it.createdAt || it.created_at || null,
+      updatedAt: it.updatedAt || it.updated_at || null,
+      deletedAt: it.deletedAt || it.deleted_at || null,
+      takedownReason: it.takedownReason || it.takedown_reason || it.takedownMessage || it.takedown_message || null,
+      files: files,
+      raw: it
+    };
+  }
+
+  function mediaKindOf(item, file) {
+    var mime = String((file && file.mime) || '').toLowerCase();
+    if (mime.indexOf('video/') === 0) return 'video';
+    if (mime.indexOf('audio/') === 0) return 'audio';
+    var name = String((file && file.name) || item.title || '');
+    var ext = name.indexOf('.') !== -1 ? name.split('.').pop().toLowerCase() : '';
+    return MEDIA_EXT[ext] || null;
+  }
+
+  var STATUS_LABEL = {
+    queued: 'Queued', fetching: 'Downloading', ready: 'Ready', partial: 'Partial',
+    failed: 'Failed', cancelled: 'Cancelled', takedown: 'Removed'
+  };
+
+  function statusLabel(status) {
+    if (status === 'takedown') return 'Unavailable';
+    return STATUS_LABEL[status] || String(status || '').replace(/_/g, ' ');
+  }
+
+  function fileExtension(name) {
+    var base = String(name || '').split('/').pop();
+    var idx = base.lastIndexOf('.');
+    if (idx <= 0 || idx === base.length - 1) return '';
+    return base.slice(idx + 1).slice(0, 4).toUpperCase();
+  }
+
+  function createItemRow(item) {
+    var file = item.files && item.files.length ? item.files[0] : null;
+    var ext = fileExtension(file && file.name) || fileExtension(item.title) || 'FILE';
+    var isTrash = state.tab === 'trash';
+    var kind = mediaKindOf(item, file);
+
+    var tile = el('div', { class: 'type-tile', attrs: { 'aria-hidden': 'true' } }, [ext]);
+    var name = el('h3', { class: 'item-name', text: item.title, attrs: { title: item.title } });
+
+    var metaParts = [];
+    if (item.totalBytes != null) metaParts.push(formatBytes(item.totalBytes));
+    else if (file && file.size != null) metaParts.push(formatBytes(file.size));
+    if (file && file.mime) metaParts.push(file.mime);
+    var dateStr = isTrash ? formatDateTime(item.deletedAt) : formatDate(item.createdAt);
+    if (dateStr) metaParts.push((isTrash ? 'Trashed ' : 'Added ') + dateStr);
+
+    var status = el('span', { class: 'status ' + item.status, text: statusLabel(item.status) });
+    var metaChildren = [];
+    metaParts.forEach(function (text, i) {
+      if (i > 0) metaChildren.push(el('span', { class: 'sep', text: '·', attrs: { 'aria-hidden': 'true' } }));
+      metaChildren.push(el('span', { text: text }));
+    });
+    if (metaParts.length) metaChildren.push(el('span', { class: 'sep', text: '·', attrs: { 'aria-hidden': 'true' } }));
+    metaChildren.push(status);
+
+    var policyNote = null;
+    if (item.status === 'takedown') {
+      policyNote = el('p', { class: 'item-meta', text: 'This item was removed and can no longer be played or downloaded.' });
+    } else if (item.status === 'failed') {
+      policyNote = el('p', { class: 'item-meta', text: 'The download did not finish, so there is no file to play.' });
+    } else if (item.status === 'partial') {
+      policyNote = el('p', { class: 'item-meta', text: 'Only part of this file was saved. What is here can still be played or downloaded.' });
+    }
+
+    var main = el('div', { class: 'item-main' }, [
+      name,
+      el('div', { class: 'item-meta' }, metaChildren),
+      policyNote
+    ]);
+
+    var actions = el('div', { class: 'item-actions' });
+    var canUseFile = Boolean(file && file.name) && !isTrash && item.status !== 'takedown' && item.status !== 'failed';
+    if (canUseFile && kind) {
+      var playBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('play'), document.createTextNode('Play')]);
+      playBtn.addEventListener('click', function () { openPlayer(item, file); });
+      actions.appendChild(playBtn);
+    }
+    if (canUseFile) {
+      var dlBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('download'), document.createTextNode('Download')]);
+      dlBtn.addEventListener('click', function () { downloadItem(item, file, dlBtn); });
+      actions.appendChild(dlBtn);
+    }
+    if (isTrash) {
+      var restoreBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('restore'), document.createTextNode('Restore')]);
+      restoreBtn.addEventListener('click', function () { restoreItem(item, restoreBtn); });
+      actions.appendChild(restoreBtn);
+    } else {
+      var trashBtn = el('button', { type: 'button', class: 'btn quiet small', attrs: { 'aria-label': 'Move ' + item.title + ' to trash' } }, [svgIcon('trash')]);
+      trashBtn.addEventListener('click', function () { askDelete(item); });
+      actions.appendChild(trashBtn);
+    }
+
+    return el('li', { class: 'item', dataset: { id: item.id || '' } }, [tile, main, actions]);
+  }
+
+  function itemSignature(items) {
+    return items.map(function (it) {
+      return [it.id, it.title, it.status, it.totalBytes, it.createdAt, it.deletedAt,
+        it.files.map(function (f) { return f.name + ':' + f.size + ':' + f.mime; }).join(',')].join('|');
+    }).join(';');
+  }
+
+  function renderItems() {
+    var list = $('itemList');
+    var empty = $('itemsEmpty');
+    var loading = $('libraryLoading');
+    var isTrash = state.tab === 'trash';
+    var q = state.query.trim();
+    loading.hidden = true;
+    $('libraryCount').textContent = String(state.items.length);
+
+    if (state.usage) {
+      // Count is shown only for the current view; totals are only known for the loaded list.
+    }
+
+    $('librarySummary').textContent = isTrash
+      ? (state.items.length ? state.items.length + ' ' + plural(state.items.length, 'item') + ' waiting to be purged.' : 'Nothing in the trash.')
+      : (q
+        ? (state.items.length ? state.items.length + ' ' + plural(state.items.length, 'match') + ' for “' + q + '”.' : 'No matches for “' + q + '”.')
+        : 'Everything you have saved. Use the buttons on a file to play, download or remove it.');
+
+    if (!state.items.length) {
+      empty.hidden = false;
+      if (isTrash) {
+        $('emptyTitle').textContent = 'The trash is empty';
+        $('emptyText').textContent = 'Files you remove will wait here for 30 days before they are purged.';
+      } else if (q) {
+        $('emptyTitle').textContent = 'No files match that search';
+        $('emptyText').textContent = 'Try a different word, or clear the search box to see the whole library.';
+      } else {
+        $('emptyTitle').textContent = 'Nothing saved yet';
+        $('emptyText').textContent = 'Paste a file link in the box above to add your first file.';
+      }
+      list.replaceChildren();
+      return;
+    }
+    empty.hidden = true;
+    var frag = document.createDocumentFragment();
+    state.items.forEach(function (item) { frag.appendChild(createItemRow(item)); });
+    list.replaceChildren(frag);
+  }
+
+  function loadItems(options) {
+    var opts = options || {};
+    var isTrash = state.tab === 'trash';
+    var q = isTrash ? '' : state.query.trim();
+    var params = [];
+    if (isTrash) params.push('trashed=1');
+    if (q) params.push('q=' + encodeURIComponent(q));
+    var path = '/api/vault/items' + (params.length ? '?' + params.join('&') : '');
+
+    if (!opts.silent) {
+      var loading = $('libraryLoading');
+      if (loading) loading.hidden = false;
+    }
+
+    state.itemsLoading = true;
+    return api(path).then(function (data) {
+      var rows = data && (data.items || data);
+      state.items = (Array.isArray(rows) ? rows : []).map(normaliseItem);
+      state.itemSignature = itemSignature(state.items);
+      hideError('libraryError');
+      renderItems();
+      hideGlobalError();
+      return state.items;
+    }).catch(function (err) {
+      if (err && (err.status === 401 || err.code === 'auth_required')) {
+        showGlobalError(err);
+      }
+      showError('libraryError', 'libraryErrorText', describeError(err, 'library'));
+      var loading = $('libraryLoading');
+      if (loading) loading.hidden = true;
+      return null;
+    }).then(function (result) {
+      state.itemsLoading = false;
+      return result;
+    });
+  }
+
+  function refreshLibrarySilently() {
+    if (document.hidden) return;
+    loadItems({ silent: true });
+  }
+
+  function setTab(tab) {
+    if (tab !== 'library' && tab !== 'trash') return;
+    if (state.tab === tab) return;
+    state.tab = tab;
+    var libTab = $('tabLibrary');
+    var trashTab = $('tabTrash');
+    libTab.setAttribute('aria-selected', tab === 'library' ? 'true' : 'false');
+    trashTab.setAttribute('aria-selected', tab === 'trash' ? 'true' : 'false');
+    libTab.tabIndex = tab === 'library' ? 0 : -1;
+    trashTab.tabIndex = tab === 'trash' ? 0 : -1;
+    $('itemsPanel').setAttribute('aria-labelledby', tab === 'trash' ? 'tabTrash' : 'tabLibrary');
+    $('trashNote').hidden = tab !== 'trash';
+    $('searchForm').hidden = tab !== 'library';
+    if (tab === 'trash') {
+      $('librarySummary').textContent = 'Loading the trash…';
+    }
+    loadItems({});
+  }
+
+  function askDelete(item) {
+    var body = el('div');
+    body.appendChild(el('p', {}, [
+      document.createTextNode('Move '),
+      el('strong', { text: item.title }),
+      document.createTextNode(' to the trash?')
+    ]));
+    body.appendChild(el('p', {
+      text: 'It will be permanently removed after 30 days, and it still counts toward your storage until then. This takes effect immediately.'
+    }));
+    openConfirm({
+      title: 'Move to trash?',
+      body: body,
+      okText: 'Move to trash',
+      okClass: 'btn danger',
+      onOk: function () { return deleteItem(item); }
+    });
+  }
+
+  function deleteItem(item) {
+    return api('/api/vault/items/' + encodeURIComponent(item.id), { method: 'DELETE' }).then(function () {
+      state.items = state.items.filter(function (x) { return x.id !== item.id; });
+      state.itemSignature = itemSignature(state.items);
+      renderItems();
+      announce('Moved to trash. It will be purged after 30 days.', 'good');
+      loadUsage(true);
+      return loadItems({ silent: true });
+    }).catch(function (err) {
+      if (err && err.status === 404) {
+        announce('That item was already removed. Refreshing the library.');
+        loadItems({ silent: true });
+        return null;
+      }
+      announce(describeError(err, 'library'), 'bad');
+      return null;
+    });
+  }
+
+  function restoreItem(item, button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    api('/api/vault/items/' + encodeURIComponent(item.id) + '/restore', { method: 'POST', body: {} }).then(function () {
+      state.items = state.items.filter(function (x) { return x.id !== item.id; });
+      state.itemSignature = itemSignature(state.items);
+      renderItems();
+      announce('Restored to your library.', 'good');
+      loadUsage(true);
+      loadItems({ silent: true });
+    }).catch(function (err) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      if (err && err.status === 404) {
+        announce('That item is no longer in the trash. Refreshing.');
+        loadItems({ silent: true });
+      } else {
+        announce(describeError(err, 'library'), 'bad');
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Confirm dialog
+   * ------------------------------------------------------------------ */
+
+  function openConfirm(options) {
+    var dialog = $('confirmDialog');
+    $('confirmTitle').textContent = options.title || 'Are you sure?';
+    var body = $('confirmBody');
+    if (options.body && options.body.nodeType) body.replaceChildren(options.body);
+    else body.textContent = options.body || '';
+    var ok = $('confirmOk');
+    ok.textContent = options.okText || 'Confirm';
+    ok.className = 'btn ' + (options.okClass || '');
+    confirmAction = null;
+    dialog.__onOk = options.onOk || null;
+    dialog.showModal();
+    $('confirmCancel').focus();
+  }
+
+  function closeConfirm() {
+    var dialog = $('confirmDialog');
+    confirmAction = null;
+    if (dialog.open) dialog.close();
+  }
+
+  function confirmOk() {
+    var dialog = $('confirmDialog');
+    var fn = dialog.__onOk;
+    dialog.__onOk = null;
+    var ok = $('confirmOk');
+    ok.disabled = true;
+    ok.setAttribute('aria-busy', 'true');
+    Promise.resolve().then(function () { return typeof fn === 'function' ? fn() : null; })
+      .catch(function () { /* handled by the action */ })
+      .then(function () {
+        ok.disabled = false;
+        ok.removeAttribute('aria-busy');
+        if (dialog.open) dialog.close();
+      });
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Tickets, player and download
+   * ------------------------------------------------------------------ */
+
+  function mintTicket(fileName, kind) {
+    return api('/api/vault/files/' + encodeURIComponent(fileName) + '/ticket', {
+      method: 'POST', body: { kind: kind }
+    }).then(function (data) {
+      var url = data && (data.url || data.ticketUrl || data.href);
+      if (!url) throw new ApiError(500, 'ticket_missing', '', true);
+      var expiresAt = num(data.expiresAt, data.expires_at);
+      var expiryDate = expiresAt != null ? parseDate(expiresAt) : parseDate(data.expiresAt || data.expires_at);
+      return {
+        url: url,
+        expiresAt: expiryDate ? expiryDate.getTime() : null
+      };
+    });
+  }
+
+  function resolveFile(item) {
+    if (item.files && item.files.length && item.files[0].name) return Promise.resolve(item.files[0]);
+    return api('/api/vault/items/' + encodeURIComponent(item.id)).then(function (data) {
+      var raw = data && data.item ? data.item : data;
+      var files = data && Array.isArray(data.files) ? data.files : (raw && Array.isArray(raw.files) ? raw.files : []);
+      var norm = normaliseItem(Object.assign({}, raw, { files: files }));
+      item.files = norm.files;
+      if (norm.title) item.title = norm.title;
+      if (!item.files.length || !item.files[0].name) {
+        throw new ApiError(404, 'not_found', '', false);
+      }
+      return item.files[0];
+    });
+  }
+
+  function prefersReducedMotion() {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function downloadItem(item, file, button) {
+    if (button) {
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+    }
+    resolveFile(item).then(function (f) {
+      return mintTicket(f.name, 'download');
+    }).then(function (ticket) {
+      announce('Your download is starting.', 'neutral');
+      window.location.assign(ticket.url);
+      if (button) {
+        setTimeout(function () {
+          button.disabled = false;
+          button.removeAttribute('aria-busy');
+        }, 2500);
+      }
+    }).catch(function (err) {
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+      }
+      announce(describeError(err, 'download'), 'bad');
+    });
+  }
+
+  function clearPlayerTimer() {
+    if (player.refreshTimer) {
+      clearTimeout(player.refreshTimer);
+      player.refreshTimer = null;
+    }
+  }
+
+  function showPlayerError(message, showRetry) {
+    showError('playerError', 'playerErrorText', message);
+    var retry = $('playerRetry');
+    if (retry) retry.hidden = !showRetry;
+  }
+
+  function hidePlayerError() {
+    hideError('playerError');
+  }
+
+  function replaceStage(node) {
+    var stage = $('playerStage');
+    if (!stage) return;
+    if (player.media) {
+      try {
+        player.media.pause();
+        player.media.removeAttribute('src');
+        player.media.load();
+      } catch (e) { /* noop */ }
+      player.media = null;
+    }
+    stage.replaceChildren(node);
+  }
+
+  function buildMediaElement(kind) {
+    var media;
+    if (kind === 'video') {
+      media = document.createElement('video');
+      media.setAttribute('playsinline', '');
+      media.setAttribute('controls', '');
+      media.setAttribute('preload', 'metadata');
+      media.setAttribute('aria-label', 'Video player');
+    } else {
+      media = document.createElement('audio');
+      media.setAttribute('controls', '');
+      media.setAttribute('preload', 'metadata');
+      media.setAttribute('aria-label', 'Audio player');
+    }
+    return media;
+  }
+
+  function openPlayer(item, file) {
+    var dialog = $('playerDialog');
+    if (!dialog) return;
+    player.open = true;
+    player.item = item;
+    player.file = file;
+    player.mediaKind = mediaKindOf(item, file) || 'video';
+    player.retryUsed = false;
+    clearPlayerTimer();
+    hidePlayerError();
+    $('playerTitle').textContent = item.title;
+    var meta = [];
+    if (file.mime) meta.push(file.mime);
+    if (file.size != null) meta.push(formatBytes(file.size));
+    $('playerSub').textContent = meta.join(' · ') || 'Private stream';
+    replaceStage(el('p', { class: 'player-wait', text: 'Preparing your file…' }));
+    if (!dialog.open) dialog.showModal();
+    startPlayback({ resumeAt: 0, autoPlay: true, retried: false });
+  }
+
+  function currentPlaybackTime() {
+    try {
+      if (player.media && Number.isFinite(player.media.currentTime)) return player.media.currentTime;
+    } catch (e) { /* noop */ }
+    return 0;
+  }
+
+  function wasPlaying() {
+    try { return Boolean(player.media && !player.media.paused && !player.media.ended); } catch (e) { return false; }
+  }
+
+  function startPlayback(opts) {
+    var options = opts || {};
+    var resumeAt = options.resumeAt || 0;
+    var shouldPlay = options.autoPlay !== false;
+    var retried = Boolean(options.retried);
+    var token = (player.seq += 1);
+    var file = player.file;
+    if (!player.open || !file) return Promise.resolve();
+    hidePlayerError();
+    clearPlayerTimer();
+
+    if (!state.mediaElementVisible) {
+      $('playerStage').replaceChildren(el('p', { class: 'player-wait', text: 'Preparing your file…' }));
+    }
+
+    return mintTicket(file.name, 'stream').then(function (ticket) {
+      if (token !== player.seq || !player.open) return;
+      player.retryUsed = retried;
+      player.expiresAt = ticket.expiresAt || 0;
+
+      var media = buildMediaElement(player.mediaKind);
+      player.media = media;
+
+      media.addEventListener('loadedmetadata', function () {
+        if (token !== player.seq || !player.open) return;
+        if (resumeAt > 0) {
+          try {
+            var duration = Number.isFinite(media.duration) ? media.duration : null;
+            var target = duration != null ? Math.min(resumeAt, Math.max(0, duration - 0.25)) : resumeAt;
+            if (target > 0) media.currentTime = target;
+          } catch (e) { /* seeking before metadata can fail; ignore */ }
+        }
+        if (shouldPlay) {
+          var attempt = media.play();
+          if (attempt && typeof attempt.catch === 'function') attempt.catch(function () { /* keep controls available */ });
+        }
+      }, { once: true });
+
+      media.addEventListener('error', function () {
+        handleMediaError(token);
+      });
+
+      media.addEventListener('playing', function () {
+        if (token !== player.seq) return;
+        hidePlayerError();
+        scheduleTicketRefresh(token);
+      });
+
+      media.addEventListener('waiting', function () {
+        // no-op; the native control shows its own spinner
+      });
+
+      $('playerStage').replaceChildren(media);
+      media.src = ticket.url;
+      try { media.load(); } catch (e) { /* noop */ }
+
+      // If a browser allows autoplay we can start even before metadata arrives.
+      if (!ticket.expiresAt) scheduleTicketRefresh(token);
+    }).catch(function (err) {
+      if (token !== player.seq) return;
+      showPlayerError(describeError(err, 'player'), true);
+    });
+  }
+
+  function handleMediaError(token) {
+    if (token !== player.seq || !player.open) return;
+    if (!player.retryUsed) {
+      // The ticket may have expired under the player. Re-ticket once and keep the position.
+      retryMedia({ manual: false });
+    } else {
+      showPlayerError('This file could not be played. It may be damaged or in a format the browser cannot play.', true);
+    }
+  }
+
+  function retryMedia(opts) {
+    var options = opts || {};
+    if (!player.open) return;
+    var at = currentPlaybackTime();
+    var shouldPlay = wasPlaying() || options.manual;
+    var manual = Boolean(options.manual);
+    player.retryUsed = manual ? false : true;
+    return startPlayback({ resumeAt: at, autoPlay: shouldPlay, retried: !manual }).then(function () {
+      // startPlayback handles its own error rendering.
+    });
+  }
+
+  function scheduleTicketRefresh(token) {
+    clearPlayerTimer();
+    if (!player.open || !player.expiresAt) return;
+    var remaining = player.expiresAt - Date.now() - 15000;
+    var delay = Math.max(1000, Math.min(remaining, 10 * 60 * 1000));
+    player.refreshTimer = setTimeout(function () {
+      if (token !== player.seq || !player.open) return;
+      refreshTicket();
+    }, delay);
+  }
+
+  function refreshTicket() {
+    if (!player.open || !player.file) return;
+    var token = player.seq;
+    var at = currentPlaybackTime();
+    var playing = wasPlaying();
+    // Only refresh if we are still on the same playback session.
+    mintTicket(player.file.name, 'stream').then(function (ticket) {
+      if (token !== player.seq || !player.open || !player.media) return;
+      var media = player.media;
+      var wasAt = at;
+      // Swap the source without tearing down the element, so the current
+      // timestamp and playback position are preserved.
+      function onLoaded() {
+        media.removeEventListener('loadedmetadata', onLoaded);
+        if (token !== player.seq) return;
+        try { if (wasAt > 0) media.currentTime = wasAt; } catch (e) { /* noop */ }
+        if (playing) {
+          var p = media.play();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        }
+        player.expiresAt = ticket.expiresAt || 0;
+        scheduleTicketRefresh(token);
+      }
+      media.addEventListener('loadedmetadata', onLoaded);
+      media.src = ticket.url;
+      try { media.load(); } catch (e) { /* noop */ }
+    }).catch(function (err) {
+      if (token !== player.seq) return;
+      showPlayerError(describeError(err, 'player'), true);
+    });
+  }
+
+  function closePlayer() {
+    var dialog = $('playerDialog');
+    player.open = false;
+    player.seq += 1;
+    clearPlayerTimer();
+    hidePlayerError();
+    if (player.media) {
+      try {
+        player.media.pause();
+        player.media.removeAttribute('src');
+        player.media.load();
+      } catch (e) { /* noop */ }
+      player.media = null;
+    }
+    $('playerStage').replaceChildren();
+    player.item = null;
+    player.file = null;
+    if (dialog.open) dialog.close();
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Polling
+   * ------------------------------------------------------------------ */
+
+  function hasActiveWork() {
+    return state.transfers.some(isActiveTransfer) || state.items.some(isActiveItem);
+  }
+
+  function schedulePoll(delay) {
+    if (document.hidden) return;
+    if (state.pollTimer) {
+      if (delay == null || delay >= 0) {
+        if (delay == null) return;
+        clearTimeout(state.pollTimer);
+      }
+    }
+    var wait = delay != null ? delay : POLL_FAST;
+    state.pollTimer = setTimeout(pollTick, wait);
+  }
+
+  function pollTick() {
+    state.pollTimer = null;
+    if (document.hidden) return;
+    if (state.pollBusy) { schedulePoll(POLL_FAST); return; }
+    state.pollBusy = true;
+
+    var tasks = [];
+    var activeTransfers = state.transfers.some(isActiveTransfer);
+    if (activeTransfers) tasks.push(loadTransfers(true).then(function () { return true; }));
+    else if (state.items.some(isActiveItem)) tasks.push(Promise.resolve(false));
+
+    // While a transfer runs, refresh items too, so the library shows what arrived.
+    if (activeTransfers || state.items.some(isActiveItem)) {
+      tasks.push(loadItems({ silent: true }).then(function (items) {
+        if (!items) return items;
+        // Show the library list while transfers are still running, but do not
+        // re-render the trash tab with the active library list.
+        return items;
+      }));
+    }
+
+    Promise.all(tasks).then(function () {
+      state.pollErrors = 0;
+      var active = hasActiveWork();
+      if (active) {
+        var elapsed = Date.now() - (state.pollStartedAt || Date.now());
+        var delay = (activeTransfers && !state.itemPollOnly) ? POLL_FAST : POLL_FAST;
+        if (elapsed > 120000) delay = 4000;
+        schedulePoll(delay);
+        if (!state.pollStartedAt) state.pollStartedAt = Date.now();
+      } else {
+        state.pollStartedAt = 0;
+        // One last refresh of usage when everything settles.
+        loadUsage(true);
+      }
+    }).catch(function () {
+      state.pollErrors += 1;
+      if (hasActiveWork()) {
+        var delay = state.pollErrors >= MAX_POLL_ERRORS ? POLL_SLOW : Math.min(POLL_SLOW, POLL_FAST * Math.pow(2, state.pollErrors));
+        schedulePoll(delay);
+      }
+    }).then(function () {
+      state.pollBusy = false;
+    });
+  }
+
+  function ensurePolling() {
+    if (hasActiveWork()) {
+      if (!state.pollStartedAt) state.pollStartedAt = Date.now();
+      schedulePoll(0);
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Initial load and wiring
+   * ------------------------------------------------------------------ */
+
+  function refreshAll() {
+    hideGlobalError();
+    return Promise.all([
+      loadTransfers(false),
+      loadItems({}),
+      loadUsage(false),
+      loadPlans()
+    ]).then(function () {
+      var active = hasActiveWork();
+      if (active) {
+        state.pollErrors = 0;
+        state.pollStartedAt = Date.now();
+        schedulePoll(POLL_FAST);
+      } else {
+        state.pollStartedAt = 0;
+      }
+    });
+  }
+
+  function wire() {
+    $('transferForm').addEventListener('submit', submitTransfer);
+    $('formRetry').addEventListener('click', function () {
+      if (state.formErrorRetry) state.formErrorRetry();
+    });
+    $('urlInput').addEventListener('input', function () {
+      $('urlInput').removeAttribute('aria-invalid');
+      if (!$('formError').hidden) hideError('formError');
+    });
+    $('refreshBtn').addEventListener('click', function () {
+      refreshAll();
+      announce('Refreshing your vault…', 'neutral');
+    });
+    $('usageRetry').addEventListener('click', function () {
+      hideError('usageError');
+      loadUsage(false);
+    });
+    $('transfersRetry').addEventListener('click', function () {
+      hideError('transfersError');
+      loadTransfers(false);
+    });
+    $('libraryRetry').addEventListener('click', function () {
+      hideError('libraryError');
+      loadItems({});
+    });
+
+    $('tabLibrary').addEventListener('click', function () { setTab('library'); });
+    $('tabTrash').addEventListener('click', function () { setTab('trash'); });
+    [$('tabLibrary'), $('tabTrash')].forEach(function (tab, idx, arr) {
+      tab.addEventListener('keydown', function (event) {
+        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+          event.preventDefault();
+          var next = arr[(idx + 1) % arr.length];
+          next.focus();
+          next.click();
+        }
+      });
+    });
+
+    $('searchForm').addEventListener('submit', function (event) {
+      event.preventDefault();
+      clearTimeout(searchTimer);
+      state.query = $('searchInput').value;
+      loadItems({});
+    });
+    $('searchInput').addEventListener('input', function () {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () {
+        var next = $('searchInput').value;
+        if (next === state.query) return;
+        state.query = next;
+        loadItems({ silent: true });
+      }, 320);
+    });
+
+    $('confirmCancel').addEventListener('click', closeConfirm);
+    $('confirmCancelX').addEventListener('click', closeConfirm);
+    $('confirmOk').addEventListener('click', confirmOk);
+    $('confirmDialog').addEventListener('close', function () {
+      $('confirmDialog').__onOk = null;
+      confirmAction = null;
+    });
+    $('confirmDialog').addEventListener('cancel', function () {
+      $('confirmDialog').__onOk = null;
+      confirmAction = null;
+    });
+
+    $('playerClose').addEventListener('click', closePlayer);
+    $('playerRetry').addEventListener('click', function () {
+      hidePlayerError();
+      retryMedia({ manual: true });
+    });
+    $('playerDialog').addEventListener('close', function () {
+      if (player.open) closePlayer();
+    });
+    $('playerDialog').addEventListener('cancel', function () {
+      // Native cancel closes the dialog; 'close' listener cleans up the media.
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        if (state.pollTimer) {
+          clearTimeout(state.pollTimer);
+          state.pollTimer = null;
+        }
+      } else if (!player.open) {
+        ensurePolling();
+      }
+    });
+
+    window.addEventListener('pagehide', function () {
+      clearPlayerTimer();
+    });
+  }
+
+  function init() {
+    wire();
+    refreshAll();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

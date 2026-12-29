@@ -1,0 +1,387 @@
+'use strict';
+
+// /api/vault/* — the vault API. server.js only loads this module when
+// VAULT_ENABLED=1, so an unflagged deployment has no vault routes at all.
+//
+// Auth mirrors the file API: a browser session (req.user from
+// sessionMiddleware) or a personal token (Authorization: Bearer / X-API-Key).
+// Every query downstream is scoped by the owner's userhash.
+
+const express = require('express');
+const apiTokens = require('../apiTokens');
+const plans = require('./plans');
+const usage = require('./usage');
+const queue = require('./queue');
+const tickets = require('./tickets');
+const { VaultError } = require('./errors');
+
+function backend() { return require('../dbAdapter'); }
+
+function vaultError(res, status, code, message, extra = {}) {
+  return res.status(status).json({ error: { code, message, ...extra } });
+}
+
+const ERROR_STATUS = {
+  invalid_url: 400, blocked_target: 400, invalid_kind: 400, invalid_cursor: 400, invalid_plan: 400,
+  unauthorized: 401, forbidden: 403, plan_required: 403, quota_exceeded: 403,
+  storage_exceeded: 403, too_many_transfers: 403, not_found: 404,
+  too_large: 413, too_many_parts: 413, empty_file: 422, cancelled: 409, duplicate: 409,
+  storage_unavailable: 503, storage_rejected: 502, source_unavailable: 502,
+  source_denied: 502, source_missing: 502, source_rejected: 502,
+};
+
+function wrap(fn) {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(err => {
+      if (res.headersSent) return next(err);
+      const code = (err && err.code) || 'internal';
+      const status = ERROR_STATUS[code];
+      if (status) return vaultError(res, status, code, err.message || 'Vault request failed.');
+      return next(err);
+    });
+  };
+}
+
+// Returns the caller's userhash, or null. A request with no credentials never
+// touches the database.
+async function ownerForRequest(req) {
+  if (req.user && req.user.userhash) return req.user.userhash;
+  const resolved = await apiTokens.resolveRequestToken(req);
+  if (!resolved || resolved.invalid) return null;
+  req.user = resolved.user;
+  return resolved.user && resolved.user.userhash ? resolved.user.userhash : null;
+}
+
+function requireVaultUser(req, res, next) {
+  ownerForRequest(req)
+    .then(owner => {
+      if (!owner) return vaultError(res, 401, 'unauthorized', 'Sign in to use the vault.');
+      req.vaultOwner = owner;
+      next();
+    })
+    .catch(next);
+}
+
+// Shape check only; DNS/private-address guarding belongs to the worker's
+// resolveSafeTarget so a name that changes between submit and fetch is still
+// checked at connection time.
+function normalizeSourceUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  if (!value || value.length > 4096) return null;
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username || url.password) return null;
+  return url.toString();
+}
+
+const readJson = express.json({ limit: '16kb' });
+function jsonBody(req, res, next) {
+  readJson(req, res, err => {
+    if (!err) return next();
+    if (err.type === 'entity.parse.failed') {
+      return vaultError(res, 400, 'invalid_url', 'Send a JSON body containing a url.');
+    }
+    if (err.type === 'entity.too.large') {
+      return vaultError(res, 413, 'too_large', 'That request is too large.');
+    }
+    return next(err);
+  });
+}
+
+function maskUrl(raw) {
+  if (!raw) return raw;
+  try {
+    const url = new URL(raw);
+    return `${url.origin}${url.pathname}`;
+  } catch { return raw; }
+}
+
+function publicTransfer(row, full = false) {
+  if (!row) return row;
+  const out = { ...row };
+  if (!full && out.source_url) out.source_url = maskUrl(out.source_url);
+  return out;
+}
+
+function publicPlan(plan) {
+  return {
+    code: plan.code,
+    display_name: plan.displayName,
+    monthly_fetch_bytes: plan.monthlyFetchBytes,
+    soft_fetch_bytes: plan.softFetchBytes,
+    storage_bytes: plan.storageBytes,
+    max_file_bytes: plan.maxFileBytes,
+    max_active_transfers: plan.maxActiveTransfers,
+    delivery_bps: plan.deliveryBps,
+    price_cents: plan.priceCents,
+  };
+}
+
+function vaultOrigin(env) {
+  const raw = String((env.VAULT_ORIGIN || env.PUBLIC_BASE_URL) || '').trim();
+  if (!raw) throw new VaultError('internal', 'PUBLIC_BASE_URL or VAULT_ORIGIN is not configured.');
+  return raw.replace(/\/+$/, '');
+}
+
+function register(app) {
+  const router = express.Router();
+
+  router.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  // Public plan catalog (authenticated like the rest of /api/vault).
+  router.get('/plans', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const rows = await db.vaultPlans();
+    const list = (Array.isArray(rows) && rows.length ? rows.map(plans.normalizePlan) : Object.values(plans.PLANS));
+    res.json({ plans: list.map(publicPlan) });
+  }));
+
+  router.get('/usage', requireVaultUser, wrap(async (req, res) => {
+    const snap = await usage.snapshot(req.vaultOwner);
+    res.json(snap);
+  }));
+
+  /* ------------------------------ transfers ------------------------------ */
+
+  router.post('/transfers', requireVaultUser, jsonBody, wrap(async (req, res) => {
+    const body = req.body || {};
+    const url = normalizeSourceUrl(body.url);
+    if (!url) return vaultError(res, 400, 'invalid_url', 'Enter a valid http(s) URL without credentials.');
+    const name = body.name ? String(body.name).slice(0, 200) : null;
+    const idempotencyKey = (body.idempotencyKey || req.get('Idempotency-Key') || '').toString().trim().slice(0, 200) || null;
+    // Duplicate/idempotent requests return the existing row before plan
+    // limits are checked: they never create a new transfer or reservation.
+    const db = backend();
+    if (idempotencyKey) {
+      const existing = await db.vaultGetTransferByIdempotency(req.vaultOwner, idempotencyKey);
+      if (existing) {
+        const item = await db.vaultGetItem(existing.item_id, req.vaultOwner, { includeDeleted: true });
+        return res.status(200).json({ duplicate: true, reason: 'idempotency', transfer: publicTransfer(existing), item });
+      }
+    }
+    const liveItem = await db.vaultGetItemLiveBySource(req.vaultOwner, 'url', url);
+    if (liveItem) {
+      const live = await db.vaultGetLiveTransferForItem(liveItem.id);
+      if (live) {
+        return res.status(200).json({ duplicate: true, reason: 'live_source', transfer: publicTransfer(live), item: liveItem });
+      }
+    }
+    const gate = await usage.assertCanStartTransfer(req.vaultOwner);
+    if (!gate.ok) return vaultError(res, ERROR_STATUS[gate.code] || 403, gate.code, gate.message);
+    const result = await queue.enqueueTransfer({
+      owner: req.vaultOwner, url, name, idempotencyKey,
+    });
+    if (result.duplicate) {
+      return res.status(200).json({
+        duplicate: true, reason: result.duplicateReason,
+        transfer: publicTransfer(result.transfer),
+        item: result.item,
+      });
+    }
+    return res.status(202).json({
+      transfer: publicTransfer(result.transfer),
+      item: result.item,
+    });
+  }));
+
+  router.get('/transfers', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
+    const full = req.query.full === '1';
+    let rows = await db.vaultListTransfers(req.vaultOwner, { limit, active: req.query.active === '1' });
+    if (req.query.state) {
+      const wanted = String(req.query.state).split(',').map(s => s.trim()).filter(Boolean);
+      rows = rows.filter(row => wanted.includes(row.state));
+    }
+    res.json({ transfers: rows.map(row => publicTransfer(row, full)) });
+  }));
+
+  router.get('/transfers/:id', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const transfer = await db.vaultGetTransfer(req.params.id, req.vaultOwner);
+    if (!transfer) return vaultError(res, 404, 'not_found', 'Transfer not found.');
+    const item = await db.vaultGetItem(transfer.item_id, req.vaultOwner, { includeDeleted: true });
+    const files = await db.vaultListTransferFiles(transfer.id);
+    const full = req.query.full === '1';
+    res.json({ transfer: publicTransfer(transfer, full), item, files });
+  }));
+
+  router.delete('/transfers/:id', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const existing = await db.vaultGetTransfer(req.params.id, req.vaultOwner);
+    if (!existing) return vaultError(res, 404, 'not_found', 'Transfer not found.');
+    if (['done', 'failed', 'cancelled'].includes(existing.state)) {
+      return vaultError(res, 409, 'duplicate', 'That transfer has already finished.');
+    }
+    const row = await queue.cancelTransfer(existing.id, req.vaultOwner);
+    res.status(202).json({ state: row && row.state === 'cancelled' ? 'cancelled' : 'cancelling', transfer: publicTransfer(row) });
+  }));
+
+  /* -------------------------------- items -------------------------------- */
+
+  async function attachFiles(db, owner, rows) {
+    const out = [];
+    for (const item of rows) {
+      const files = await db.vaultItemFiles(item.id, owner);
+      out.push({ ...item, files });
+    }
+    return out;
+  }
+
+  router.get('/items', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200);
+    if (req.query.since !== undefined) {
+      const sinceRaw = String(req.query.since);
+      const sinceMs = /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : Date.parse(sinceRaw);
+      if (!Number.isFinite(sinceMs)) return vaultError(res, 400, 'invalid_cursor', 'since must be an ISO date or epoch milliseconds.');
+      let afterUpdatedAt = null;
+      let afterId = null;
+      if (req.query.cursor) {
+        if (!/^\d+:[A-Za-z0-9_-]+$/.test(String(req.query.cursor))) {
+          return vaultError(res, 400, 'invalid_cursor', 'Malformed cursor.');
+        }
+        const [ts, id] = String(req.query.cursor).split(':');
+        afterUpdatedAt = Number(ts);
+        afterId = id;
+      }
+      const items = await db.vaultListItemsSince(req.vaultOwner, { since: sinceMs, afterUpdatedAt, afterId, limit });
+      const last = items[items.length - 1];
+      const nextCursor = items.length === limit && last ? `${last.updated_at}:${last.id}` : null;
+      return res.json({ items: await attachFiles(db, req.vaultOwner, items), nextCursor, since: sinceMs });
+    }
+    const rows = await db.vaultListItems(req.vaultOwner, {
+      trashed: req.query.trashed === '1',
+      q: req.query.q ? String(req.query.q).slice(0, 200) : '',
+      limit,
+      before: req.query.before ? Number(req.query.before) : null,
+    });
+    res.json({ items: await attachFiles(db, req.vaultOwner, rows) });
+  }));
+
+  router.get('/items/:id', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const item = await db.vaultGetItem(req.params.id, req.vaultOwner, { includeDeleted: true });
+    if (!item) return vaultError(res, 404, 'not_found', 'Item not found.');
+    const files = await db.vaultItemFiles(item.id, req.vaultOwner);
+    res.json({ item, files, playback: null });
+  }));
+
+  router.patch('/items/:id', requireVaultUser, jsonBody, wrap(async (req, res) => {
+    const db = backend();
+    const existing = await db.vaultGetItem(req.params.id, req.vaultOwner);
+    if (!existing) return vaultError(res, 404, 'not_found', 'Item not found.');
+    const title = req.body && req.body.title !== undefined ? String(req.body.title).trim() : '';
+    if (!title || title.length > 200) return vaultError(res, 400, 'invalid_url', 'Title must be 1 to 200 characters.');
+    const item = await db.vaultUpdateItem(existing.id, req.vaultOwner, { title });
+    res.json({ item });
+  }));
+
+  router.delete('/items/:id', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const existing = await db.vaultGetItem(req.params.id, req.vaultOwner);
+    if (!existing) return vaultError(res, 404, 'not_found', 'Item not found.');
+    await db.vaultSoftDeleteItem(existing.id, req.vaultOwner);
+    res.status(202).json({ ok: true });
+  }));
+
+  router.post('/items/:id/restore', requireVaultUser, jsonBody, wrap(async (req, res) => {
+    const db = backend();
+    const item = await db.vaultGetItem(req.params.id, req.vaultOwner, { includeDeleted: true });
+    if (!item || !item.deleted_at) return vaultError(res, 404, 'not_found', 'Item is not in the trash.');
+    const trashDays = Number(process.env.VAULT_TRASH_DAYS);
+    const days = Number.isFinite(trashDays) && trashDays > 0 ? trashDays : 30;
+    if (Number(item.deleted_at) < Date.now() - days * 24 * 60 * 60 * 1000) {
+      return vaultError(res, 409, 'cancelled', 'The trash window for this item has passed.');
+    }
+    await db.vaultRestoreItem(item.id, req.vaultOwner);
+    res.json({ item: await db.vaultGetItem(item.id, req.vaultOwner) });
+  }));
+
+  /* ------------------------------- tickets ------------------------------- */
+
+  router.post('/files/:name/ticket', requireVaultUser, jsonBody, wrap(async (req, res) => {
+    const db = backend();
+    const name = String(req.params.name || '');
+    const kind = (req.body && req.body.kind) || 'stream';
+    if (!tickets.KINDS.has(kind)) return vaultError(res, 400, 'invalid_kind', 'Ticket kind must be stream, download, or hls.');
+    if (kind === 'hls') return vaultError(res, 400, 'invalid_kind', 'HLS delivery is not enabled for vault items; use stream or download.');
+    const file = await db.getFile(name);
+    if (!file || file.visibility === 'public' || file.deleted_at || !file.vault_item_id || file.owner_hash !== req.vaultOwner) {
+      return vaultError(res, 404, 'not_found', 'File not found.');
+    }
+    const item = await db.vaultGetItem(file.vault_item_id, req.vaultOwner, { includeDeleted: true });
+    if (!item || item.deleted_at || item.status === 'takedown') {
+      return vaultError(res, 404, 'not_found', 'File not found.');
+    }
+    const origin = vaultOrigin(process.env);
+    const now = Date.now();
+    const ttlRaw = Number(process.env.VAULT_TICKET_TTL || 600);
+    const ttl = Math.min(Number.isFinite(ttlRaw) && ttlRaw > 0 ? ttlRaw : 600, tickets.MAX_TTL_SECONDS);
+    const token = tickets.mintTicket({
+      fid: name, item: item.id, kind, oid: req.vaultOwner, exp: now + ttl * 1000,
+    }, { secret: process.env.VAULT_URL_SECRET, now, ttlSeconds: ttl });
+    const ticket = tickets.verifyTicket(token, { secret: process.env.VAULT_URL_SECRET, now });
+    const url = kind === 'hls'
+      ? `${origin}/vault/hls/${token}/master.m3u8`
+      : `${origin}/vault/media/${token}`;
+    res.json({ url, expiresAt: ticket ? ticket.exp : now + ttl * 1000 });
+  }));
+
+  /* -------------------------------- admin -------------------------------- */
+
+  router.post('/admin/membership', requireVaultUser, jsonBody, wrap(async (req, res) => {
+    const adminAuth = require('../adminAuth');
+    if (!adminAuth.isAdmin(req)) return vaultError(res, 403, 'forbidden', 'Admin access is required.');
+    const db = backend();
+    const body = req.body || {};
+    let owner = body.ownerUserhash || body.owner || null;
+    if (!owner && body.username) {
+      const user = await db.findUserByName(String(body.username));
+      if (!user) return vaultError(res, 404, 'not_found', 'User not found.');
+      owner = user.userhash;
+    }
+    if (!owner) return vaultError(res, 400, 'invalid_url', 'Send an owner userhash or a username.');
+    const planCode = String(body.plan || body.planCode || '').trim();
+    let plan;
+    try {
+      const rows = await db.vaultPlans();
+      plan = rows.find(row => row.code === planCode)
+        ? plans.normalizePlan(rows.find(row => row.code === planCode))
+        : plans.normalizePlan(plans.getPlan(planCode));
+    } catch {
+      return vaultError(res, 400, 'invalid_plan', 'Unknown plan code.');
+    }
+    if (!plan) return vaultError(res, 400, 'invalid_plan', 'Unknown plan code.');
+    const now = Date.now();
+    const periodStart = Number.isFinite(Number(body.periodStart)) && body.periodStart ? Number(body.periodStart) : now;
+    const periodEnd = Number.isFinite(Number(body.periodEnd)) && body.periodEnd ? Number(body.periodEnd) : now + 30 * 24 * 60 * 60 * 1000;
+    if (periodEnd <= periodStart) return vaultError(res, 400, 'invalid_plan', 'periodEnd must be after periodStart.');
+    const status = body.status === 'inactive' ? 'inactive' : 'active';
+    const membership = await db.vaultSetMembership({
+      ownerHash: String(owner), planCode: plan.code, status, periodStart, periodEnd,
+      source: 'admin', grantedBy: req.vaultOwner,
+    });
+    await db.vaultEvent(String(owner), {
+      type: 'admin.membership',
+      data: { plan: plan.code, status, periodStart, periodEnd, actor: req.vaultOwner },
+    });
+    const snap = await usage.snapshot(String(owner), { now });
+    res.json({ membership, usage: snap });
+  }));
+
+  app.use('/api/vault', router);
+}
+
+module.exports = {
+  register,
+  requireVaultUser,
+  ownerForRequest,
+  normalizeSourceUrl,
+  vaultOrigin,
+};

@@ -242,6 +242,15 @@ async function lastAdminGuard(req, res, id, action) {
 // row. Shared by the dedicated endpoint and the generic table DELETE so both
 // paths leave no orphaned files, sessions or Discord messages behind.
 async function deleteUserCompletely(req, user) {
+  // Vault data first: cancel live transfers, remove private objects, then rows.
+  if (typeof db.vaultListTransfers === 'function') {
+    try {
+      const { purgeAccount } = require('./vault/worker');
+      await purgeAccount({ db, storage: require('./storage').getStorage(), ownerHash: user.userhash });
+    } catch (err) {
+      console.error('vault purge failed:', err && err.message);
+    }
+  }
   // Page through the owner's files so libraries larger than one page are
   // fully purged instead of truncated at the first 200 rows.
   const names = [];

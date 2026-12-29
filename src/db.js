@@ -165,7 +165,137 @@ function getDb() {
   migrateFilesTable();
   migrateNodesTable();
   migrateJobsTable();
+  migrateVault();
   return db;
+}
+
+// Vault is additive. It is local to this SQLite file for tests and dev; the
+// production hub uses the Postgres migration in supabase/migrations/015.
+function migrateVault() {
+  const columns = new Set(db.prepare('PRAGMA table_info(files)').all().map(row => row.name));
+  if (!columns.has('visibility')) db.exec("ALTER TABLE files ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'");
+  if (!columns.has('vault_item_id')) db.exec('ALTER TABLE files ADD COLUMN vault_item_id TEXT');
+  if (!columns.has('deleted_at')) db.exec('ALTER TABLE files ADD COLUMN deleted_at INTEGER');
+  if (!columns.has('original_deleted_at')) db.exec('ALTER TABLE files ADD COLUMN original_deleted_at INTEGER');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_files_vault_item ON files(vault_item_id);
+
+    CREATE TABLE IF NOT EXISTS vault_plans (
+      code                TEXT PRIMARY KEY,
+      display_name        TEXT NOT NULL,
+      monthly_fetch_bytes INTEGER NOT NULL,
+      soft_fetch_bytes    INTEGER NOT NULL,
+      storage_bytes       INTEGER NOT NULL,
+      max_file_bytes      INTEGER NOT NULL,
+      max_active_transfers INTEGER NOT NULL DEFAULT 1,
+      delivery_bps        INTEGER NOT NULL DEFAULT 0,
+      price_cents         INTEGER NOT NULL DEFAULT 0,
+      created_at          INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_memberships (
+      owner_hash   TEXT PRIMARY KEY,
+      plan_code    TEXT NOT NULL,
+      status       TEXT NOT NULL,
+      period_start INTEGER NOT NULL,
+      period_end   INTEGER NOT NULL,
+      source       TEXT NOT NULL DEFAULT 'admin',
+      granted_by   TEXT,
+      updated_at   INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_items (
+      id              TEXT PRIMARY KEY,
+      owner_hash      TEXT NOT NULL,
+      title           TEXT NOT NULL,
+      source_kind     TEXT NOT NULL DEFAULT 'url',
+      source_url      TEXT,
+      status          TEXT NOT NULL DEFAULT 'queued',
+      total_bytes     INTEGER NOT NULL DEFAULT 0,
+      created_at      INTEGER NOT NULL,
+      updated_at      INTEGER NOT NULL,
+      deleted_at      INTEGER,
+      takedown_at     INTEGER,
+      takedown_reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_vault_items_owner ON vault_items(owner_hash, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_vault_item_live_source
+      ON vault_items(owner_hash, source_kind, source_url)
+      WHERE deleted_at IS NULL AND status IN ('queued', 'fetching');
+
+    CREATE TABLE IF NOT EXISTS vault_transfers (
+      id               TEXT PRIMARY KEY,
+      owner_hash       TEXT NOT NULL,
+      item_id          TEXT NOT NULL,
+      kind             TEXT NOT NULL DEFAULT 'url',
+      source_url       TEXT,
+      requested_name   TEXT,
+      max_bytes        INTEGER NOT NULL,
+      reserved_bytes   INTEGER NOT NULL,
+      state            TEXT NOT NULL DEFAULT 'queued',
+      attempts         INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at  INTEGER NOT NULL DEFAULT 0,
+      lease_owner      TEXT,
+      lease_until      INTEGER NOT NULL DEFAULT 0,
+      bytes_fetched    INTEGER NOT NULL DEFAULT 0,
+      error_code       TEXT,
+      error_message    TEXT,
+      cancel_requested INTEGER NOT NULL DEFAULT 0,
+      idempotency_key  TEXT,
+      period_key       TEXT,
+      created_at       INTEGER NOT NULL,
+      started_at       INTEGER,
+      finished_at      INTEGER,
+      updated_at       INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vault_transfers_claim ON vault_transfers(state, next_attempt_at, lease_until);
+    CREATE INDEX IF NOT EXISTS idx_vault_transfers_owner ON vault_transfers(owner_hash, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_vault_transfer_idem
+      ON vault_transfers(owner_hash, idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS vault_transfer_files (
+      id            TEXT PRIMARY KEY,
+      transfer_id   TEXT NOT NULL,
+      item_id       TEXT NOT NULL,
+      file_name     TEXT UNIQUE,
+      original_name TEXT NOT NULL,
+      mime          TEXT,
+      size          INTEGER NOT NULL DEFAULT 0,
+      object_key    TEXT,
+      state         TEXT NOT NULL DEFAULT 'pending',
+      created_at    INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vault_tf_transfer ON vault_transfer_files(transfer_id);
+
+    CREATE TABLE IF NOT EXISTS vault_usage (
+      owner_hash    TEXT NOT NULL,
+      period_key    TEXT NOT NULL,
+      fetched_bytes INTEGER NOT NULL DEFAULT 0,
+      reserved_bytes INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (owner_hash, period_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_events (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_hash  TEXT NOT NULL,
+      item_id     TEXT,
+      transfer_id TEXT,
+      type        TEXT NOT NULL,
+      data        TEXT NOT NULL DEFAULT '{}',
+      created_at  INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vault_events_item ON vault_events(item_id, id);
+  `);
+  const now = Date.now();
+  const plan = db.prepare(`INSERT OR IGNORE INTO vault_plans
+    (code, display_name, monthly_fetch_bytes, soft_fetch_bytes, storage_bytes, max_file_bytes,
+     max_active_transfers, delivery_bps, price_cents, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const p of [
+    ['free', 'Free', 2 * 1024 ** 3, 1 * 1024 ** 3, 2 * 1024 ** 3, 2 * 1024 ** 3, 1, 0, 0],
+    ['plus', 'Plus', 100 * 1024 ** 3, 100 * 1024 ** 3, 100 * 1024 ** 3, 20 * 1024 ** 3, 2, 0, 499],
+    ['unlimited', 'Unlimited', 1000 * 1024 ** 3, 1000 * 1024 ** 3, 1000 * 1024 ** 3, 50 * 1024 ** 3, 3, 0, 0],
+  ]) plan.run(...p, now);
 }
 
 // Older installs had no roles; everyone was a regular account.
@@ -347,7 +477,7 @@ function recordFile({
   name, ownerHash, originalName, mime, size, sha256, expiresAt,
   botId, channelId, messageId, attachmentId, cdnUrl, cdnExpiresAt, status = 'ready',
   storage = 'discord', accountId, objectKey,
-  previewKey, previewMime, previewStatus, previewUrl,
+  previewKey, previewMime, previewStatus, previewUrl, visibility, vaultItemId,
 }) {
   // Idempotent: a node may replay metadata after a lost acknowledgement. If the
   // row already exists the first write won, so keep it and do not throw.
@@ -355,14 +485,16 @@ function recordFile({
     `INSERT OR IGNORE INTO files
       (name, owner_hash, original_name, mime, size, sha256, uploaded_at, expires_at,
        bot_id, channel_id, message_id, attachment_id, cdn_url, cdn_expires_at, status,
-       storage, account_id, object_key, preview_key, preview_mime, preview_status, preview_url)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       storage, account_id, object_key, preview_key, preview_mime, preview_status, preview_url,
+       visibility, vault_item_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     name, ownerHash || null, originalName, mime, size, sha256 || null, Date.now(), expiresAt || null,
     botId || null, channelId || null, messageId || null, attachmentId || null,
     cdnUrl || null, cdnExpiresAt || null, status, storage || 'discord',
     accountId || null, objectKey || null,
-    previewKey || null, previewMime || null, previewStatus || null, previewUrl || null
+    previewKey || null, previewMime || null, previewStatus || null, previewUrl || null,
+    visibility === 'private' ? 'private' : 'public', vaultItemId || null
   );
 }
 
@@ -447,7 +579,7 @@ function saveHeatmap(name, { duration = 0, buckets = [], updatedAt = Date.now() 
 function recentFiles(limit = 20) {
   const bounded = Math.max(1, Math.min(100, Number(limit) || 20));
   return getDb().prepare(
-    'SELECT * FROM files WHERE expires_at IS NULL OR expires_at > ? ORDER BY uploaded_at DESC LIMIT ?'
+    "SELECT * FROM files WHERE (expires_at IS NULL OR expires_at > ?) AND (visibility IS NULL OR visibility = 'public') AND deleted_at IS NULL ORDER BY uploaded_at DESC LIMIT ?"
   ).all(Date.now(), bounded);
 }
 
@@ -1057,6 +1189,477 @@ function deleteConversion(name) {
   getDb().prepare('DELETE FROM conversion_jobs WHERE name = ?').run(name);
 }
 
+/* ---------------- vault ---------------- */
+
+function vaultPlans() {
+  return getDb().prepare('SELECT * FROM vault_plans ORDER BY monthly_fetch_bytes ASC').all();
+}
+
+function vaultMembership(ownerHash) {
+  if (!ownerHash) return null;
+  return getDb().prepare('SELECT * FROM vault_memberships WHERE owner_hash = ?').get(ownerHash) || null;
+}
+
+function vaultSetMembership({ ownerHash, planCode, status = 'active', periodStart, periodEnd, source = 'admin', grantedBy = null }) {
+  const now = Date.now();
+  getDb().prepare(`
+    INSERT INTO vault_memberships (owner_hash, plan_code, status, period_start, period_end, source, granted_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(owner_hash) DO UPDATE SET
+      plan_code = excluded.plan_code, status = excluded.status,
+      period_start = excluded.period_start, period_end = excluded.period_end,
+      source = excluded.source, granted_by = excluded.granted_by, updated_at = excluded.updated_at
+  `).run(ownerHash, planCode, status, periodStart, periodEnd, source, grantedBy, now);
+  return vaultMembership(ownerHash);
+}
+
+function vaultCreateItem({ id, ownerHash, title, sourceKind = 'url', sourceUrl = null, status = 'queued', totalBytes = 0 }) {
+  const now = Date.now();
+  getDb().prepare(`
+    INSERT INTO vault_items (id, owner_hash, title, source_kind, source_url, status, total_bytes, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, ownerHash, title, sourceKind, sourceUrl, status, totalBytes || 0, now, now);
+  return vaultGetItem(id, ownerHash);
+}
+
+function vaultGetItem(id, ownerHash, { includeDeleted = false } = {}) {
+  const row = getDb().prepare('SELECT * FROM vault_items WHERE id = ? AND owner_hash = ?').get(id, ownerHash);
+  if (!row) return null;
+  if (!includeDeleted && row.deleted_at) return null;
+  return row;
+}
+
+function vaultGetItemLiveBySource(ownerHash, sourceKind, sourceUrl) {
+  return getDb().prepare(`
+    SELECT * FROM vault_items
+     WHERE owner_hash = ? AND source_kind = ? AND source_url = ?
+       AND deleted_at IS NULL AND status IN ('queued', 'fetching')
+     LIMIT 1
+  `).get(ownerHash, sourceKind, sourceUrl) || null;
+}
+
+function vaultListItems(ownerHash, { trashed = false, limit = 100, q = '', before = null, since = null } = {}) {
+  const n = Math.min(Math.max(Number(limit) || 100, 1), 200);
+  const params = [ownerHash];
+  const where = ['owner_hash = ?', trashed ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL'];
+  if (q) {
+    where.push("(title LIKE ? ESCAPE '\\' OR source_url LIKE ? ESCAPE '\\')");
+    const like = '%' + String(q).replace(/[\\%_]/g, m => '\\' + m) + '%';
+    params.push(like, like);
+  }
+  if (before !== null && before !== undefined) { where.push('created_at < ?'); params.push(Number(before)); }
+  if (since !== null && since !== undefined) { where.push('updated_at > ?'); params.push(Number(since)); }
+  params.push(n);
+  return getDb().prepare(`SELECT * FROM vault_items WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`).all(...params);
+}
+
+function vaultUpdateItem(id, ownerHash, patch = {}) {
+  const sets = [];
+  const values = [];
+  for (const [key, col] of Object.entries({
+    title: 'title', status: 'status', totalBytes: 'total_bytes', deletedAt: 'deleted_at',
+    takedownAt: 'takedown_at', takedownReason: 'takedown_reason',
+  })) {
+    if (patch[key] !== undefined) { sets.push(`${col} = ?`); values.push(patch[key]); }
+  }
+  if (!sets.length) return vaultGetItem(id, ownerHash, { includeDeleted: true });
+  sets.push('updated_at = ?'); values.push(Date.now());
+  values.push(id, ownerHash);
+  getDb().prepare(`UPDATE vault_items SET ${sets.join(', ')} WHERE id = ? AND owner_hash = ?`).run(...values);
+  return vaultGetItem(id, ownerHash, { includeDeleted: true });
+}
+
+function vaultCreateTransfer(t) {
+  const now = Date.now();
+  getDb().prepare(`
+    INSERT INTO vault_transfers
+      (id, owner_hash, item_id, kind, source_url, requested_name, max_bytes, reserved_bytes,
+       state, period_key, idempotency_key, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    t.id, t.ownerHash, t.itemId, t.kind || 'url', t.sourceUrl || null, t.requestedName || null,
+    t.maxBytes, t.reservedBytes ?? t.maxBytes, t.state || 'queued', t.periodKey || null,
+    t.idempotencyKey || null, t.createdAt || now, now
+  );
+  return vaultGetTransfer(t.id, t.ownerHash);
+}
+
+function vaultGetTransfer(id, ownerHash) {
+  return getDb().prepare('SELECT * FROM vault_transfers WHERE id = ? AND owner_hash = ?').get(id, ownerHash) || null;
+}
+
+function vaultGetTransferById(id) {
+  return getDb().prepare('SELECT * FROM vault_transfers WHERE id = ?').get(id) || null;
+}
+
+function vaultListTransfers(ownerHash, { limit = 50, active = false } = {}) {
+  const n = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  return getDb().prepare(`
+    SELECT * FROM vault_transfers WHERE owner_hash = ?
+      ${active ? "AND state IN ('queued','fetching','uploading','finalizing')" : ''}
+     ORDER BY created_at DESC LIMIT ?
+  `).all(ownerHash, n);
+}
+
+function vaultClaimTransfer(worker, leaseMs, now = Date.now()) {
+  const d = getDb();
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const row = d.prepare(`
+      SELECT * FROM vault_transfers
+       WHERE state IN ('queued','fetching','uploading','finalizing')
+         AND next_attempt_at <= ? AND lease_until < ? AND cancel_requested = 0
+       ORDER BY created_at ASC LIMIT 1
+    `).get(now, now);
+    if (!row) { d.exec('COMMIT'); return null; }
+    const leaseUntil = now + leaseMs;
+    const r = d.prepare(`
+      UPDATE vault_transfers
+         SET state = 'fetching', lease_owner = ?, lease_until = ?, attempts = attempts + 1,
+             started_at = COALESCE(started_at, ?), updated_at = ?
+       WHERE id = ? AND lease_until < ?
+    `).run(worker, leaseUntil, now, now, row.id, now);
+    d.exec('COMMIT');
+    if (!r.changes) return null;
+    return vaultGetTransferById(row.id);
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function vaultHeartbeatTransfer(id, worker, leaseUntil, patch = {}) {
+  const sets = ['lease_until = ?', 'updated_at = ?'];
+  const values = [leaseUntil, Date.now()];
+  if (patch.bytesFetched !== undefined) { sets.push('bytes_fetched = ?'); values.push(Math.max(0, Number(patch.bytesFetched) || 0)); }
+  if (patch.state !== undefined) { sets.push('state = ?'); values.push(patch.state); }
+  values.push(id, worker);
+  const r = getDb().prepare(`UPDATE vault_transfers SET ${sets.join(', ')} WHERE id = ? AND lease_owner = ?`).run(...values);
+  return r.changes;
+}
+
+function vaultCancelTransfer(id, ownerHash) {
+  const now = Date.now();
+  const row = vaultGetTransfer(id, ownerHash);
+  if (!row) return null;
+  const terminal = ['done', 'failed', 'cancelled'].includes(row.state);
+  getDb().prepare(`
+    UPDATE vault_transfers SET cancel_requested = 1,
+      state = CASE WHEN state IN ('done','failed') THEN state ELSE 'cancelled' END,
+      finished_at = CASE WHEN state IN ('done','failed') THEN finished_at ELSE ? END,
+      updated_at = ? WHERE id = ? AND owner_hash = ?
+  `).run(now, now, id, ownerHash);
+  if (!terminal) {
+    getDb().prepare("UPDATE vault_items SET status = 'cancelled', updated_at = ? WHERE id = ? AND owner_hash = ? AND status NOT IN ('ready','takedown')")
+      .run(now, row.item_id, ownerHash);
+  }
+  return vaultGetTransfer(id, ownerHash);
+}
+
+function vaultCreateTransferFile(f) {
+  getDb().prepare(`
+    INSERT INTO vault_transfer_files (id, transfer_id, item_id, file_name, original_name, mime, size, object_key, state, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(f.id, f.transferId, f.itemId, f.fileName || null, f.originalName, f.mime || null,
+    f.size || 0, f.objectKey || null, f.state || 'pending', f.createdAt || Date.now());
+  return vaultGetTransferFile(f.fileName) || getDb().prepare('SELECT * FROM vault_transfer_files WHERE id = ?').get(f.id);
+}
+
+function vaultGetTransferFile(fileName) {
+  return getDb().prepare('SELECT * FROM vault_transfer_files WHERE file_name = ?').get(fileName) || null;
+}
+
+function vaultListTransferFiles(transferId) {
+  return getDb().prepare('SELECT * FROM vault_transfer_files WHERE transfer_id = ? ORDER BY created_at ASC').all(transferId);
+}
+
+function vaultUsage(ownerHash, periodKey) {
+  return getDb().prepare('SELECT * FROM vault_usage WHERE owner_hash = ? AND period_key = ?').get(ownerHash, periodKey)
+    || { owner_hash: ownerHash, period_key: periodKey, fetched_bytes: 0, reserved_bytes: 0 };
+}
+
+// Returns false when the plan's monthly fetch ceiling would be exceeded. The
+// caller passes the ceiling read from vault_plans; this function is the single
+// place that compares fetched + reserved + requested.
+function vaultReserveUsage(ownerHash, periodKey, amount, limitBytes) {
+  const d = getDb();
+  const amountN = Math.max(0, Number(amount) || 0);
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    d.prepare('INSERT OR IGNORE INTO vault_usage (owner_hash, period_key) VALUES (?, ?)').run(ownerHash, periodKey);
+    const row = d.prepare('SELECT * FROM vault_usage WHERE owner_hash = ? AND period_key = ?').get(ownerHash, periodKey);
+    if (row.fetched_bytes + row.reserved_bytes + amountN > limitBytes) { d.exec('COMMIT'); return false; }
+    d.prepare('UPDATE vault_usage SET reserved_bytes = reserved_bytes + ? WHERE owner_hash = ? AND period_key = ?')
+      .run(amountN, ownerHash, periodKey);
+    d.exec('COMMIT');
+    return true;
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function vaultEvent(ownerHash, { itemId = null, transferId = null, type, data = {} }) {
+  getDb().prepare('INSERT INTO vault_events (owner_hash, item_id, transfer_id, type, data, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(ownerHash, itemId, transferId, type, JSON.stringify(data || {}), Date.now());
+}
+
+function vaultEvents(itemId, limit = 100) {
+  return getDb().prepare('SELECT * FROM vault_events WHERE item_id = ? ORDER BY id ASC LIMIT ?').all(itemId, limit)
+    .map(row => { let data = {}; try { data = JSON.parse(row.data); } catch { data = {}; } return { ...row, data }; });
+}
+
+function vaultItemFiles(itemId, ownerHash) {
+  return getDb().prepare(`
+    SELECT f.name, f.original_name, f.mime, f.size, f.status, f.visibility
+      FROM files f JOIN vault_items i ON i.id = f.vault_item_id
+     WHERE f.vault_item_id = ? AND i.owner_hash = ? AND f.deleted_at IS NULL
+     ORDER BY f.uploaded_at ASC
+  `).all(itemId, ownerHash);
+}
+
+function vaultFinalizeTransfer({ transferId, worker = null, fileName, ownerHash, originalName, mime, size, objectKey, accountId, sha256 = null }) {
+  const d = getDb();
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const t = d.prepare('SELECT * FROM vault_transfers WHERE id = ?').get(transferId);
+    if (!t) { d.exec('COMMIT'); return null; }
+    if (t.state === 'done') {
+      const existing = d.prepare('SELECT * FROM files WHERE name = ?').get(fileName);
+      d.exec('COMMIT');
+      return { transfer: t, file: existing || null };
+    }
+    if (t.cancel_requested) {
+      d.prepare("UPDATE vault_transfers SET state = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?")
+        .run(Date.now(), Date.now(), transferId);
+      d.exec('COMMIT');
+      return null;
+    }
+    d.prepare(`
+      INSERT OR IGNORE INTO files
+        (name, owner_hash, original_name, mime, size, sha256, uploaded_at, expires_at, status,
+         storage, account_id, object_key, visibility, vault_item_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'ready', 'hf', ?, ?, 'private', ?)
+    `).run(fileName, ownerHash || t.owner_hash, originalName, mime || 'application/octet-stream', size || t.bytes_fetched,
+      sha256, Date.now(), accountId || null, objectKey || null, t.item_id);
+    const now = Date.now();
+    d.prepare(`
+      UPDATE vault_transfer_files SET state = 'stored', file_name = ?, object_key = ?, size = ?, mime = ?
+       WHERE transfer_id = ?
+    `).run(fileName, objectKey || null, size || t.bytes_fetched, mime || null, transferId);
+    d.prepare(`
+      UPDATE vault_transfers SET state = 'done', finished_at = ?, updated_at = ?,
+        lease_until = 0, error_code = NULL, error_message = NULL WHERE id = ?
+    `).run(now, now, transferId);
+    d.prepare(`
+      UPDATE vault_items SET status = 'ready', total_bytes = ?, updated_at = ? WHERE id = ?
+    `).run(size || t.bytes_fetched, now, t.item_id);
+    if (t.period_key) {
+      d.prepare('INSERT OR IGNORE INTO vault_usage (owner_hash, period_key) VALUES (?, ?)').run(t.owner_hash, t.period_key);
+      d.prepare(`
+        UPDATE vault_usage SET fetched_bytes = fetched_bytes + ?,
+          reserved_bytes = MAX(0, reserved_bytes - ?)
+         WHERE owner_hash = ? AND period_key = ?
+      `).run(t.bytes_fetched || 0, t.reserved_bytes || 0, t.owner_hash, t.period_key);
+    }
+    d.exec('COMMIT');
+    return {
+      transfer: d.prepare('SELECT * FROM vault_transfers WHERE id = ?').get(transferId),
+      file: d.prepare('SELECT * FROM files WHERE name = ?').get(fileName),
+    };
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function vaultFailTransfer({ transferId, code, message, retry = false, backoffMs = 0 }) {
+  const d = getDb();
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const t = d.prepare('SELECT * FROM vault_transfers WHERE id = ?').get(transferId);
+    if (!t) { d.exec('COMMIT'); return null; }
+    const now = Date.now();
+    const cleanMsg = message ? String(message).slice(0, 500) : null;
+    if (retry) {
+      d.prepare(`
+        UPDATE vault_transfers SET state = 'queued', lease_owner = NULL, lease_until = 0,
+          next_attempt_at = ?, error_code = ?, error_message = ?, updated_at = ?
+         WHERE id = ?
+      `).run(now + Math.max(0, backoffMs), code || 'retry', cleanMsg, now, transferId);
+      d.prepare("UPDATE vault_items SET status = 'queued', updated_at = ? WHERE id = ?").run(now, t.item_id);
+    } else {
+      d.prepare(`
+        UPDATE vault_transfers SET state = 'failed', lease_owner = NULL, lease_until = 0,
+          finished_at = ?, error_code = ?, error_message = ?, updated_at = ? WHERE id = ?
+      `).run(now, code || 'failed', cleanMsg, now, transferId);
+      d.prepare("UPDATE vault_items SET status = 'failed', updated_at = ? WHERE id = ?").run(now, t.item_id);
+      if (t.period_key) {
+        d.prepare('INSERT OR IGNORE INTO vault_usage (owner_hash, period_key) VALUES (?, ?)').run(t.owner_hash, t.period_key);
+        d.prepare(`
+          UPDATE vault_usage SET fetched_bytes = fetched_bytes + ?,
+            reserved_bytes = MAX(0, reserved_bytes - ?) WHERE owner_hash = ? AND period_key = ?
+        `).run(t.bytes_fetched || 0, t.reserved_bytes || 0, t.owner_hash, t.period_key);
+      }
+    }
+    d.exec('COMMIT');
+    return d.prepare('SELECT * FROM vault_transfers WHERE id = ?').get(transferId);
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function vaultGetTransferByIdempotency(ownerHash, idempotencyKey) {
+  if (!idempotencyKey) return null;
+  return getDb().prepare('SELECT * FROM vault_transfers WHERE owner_hash = ? AND idempotency_key = ? LIMIT 1')
+    .get(ownerHash, String(idempotencyKey)) || null;
+}
+
+function vaultGetLiveTransferForItem(itemId) {
+  return getDb().prepare(`
+    SELECT * FROM vault_transfers WHERE item_id = ? AND state IN ('queued','fetching','uploading','finalizing')
+     ORDER BY created_at DESC LIMIT 1
+  `).get(itemId) || null;
+}
+
+function vaultStorageBytes(ownerHash) {
+  if (!ownerHash) return 0;
+  const row = getDb().prepare('SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE owner_hash = ? AND vault_item_id IS NOT NULL')
+    .get(ownerHash);
+  return Number(row && row.total) || 0;
+}
+
+function vaultActiveTransferCount(ownerHash) {
+  const row = getDb().prepare(`
+    SELECT COUNT(*) AS n FROM vault_transfers
+     WHERE owner_hash = ? AND state IN ('queued','fetching','uploading','finalizing')
+  `).get(ownerHash);
+  return Number(row && row.n) || 0;
+}
+
+// One transaction: reserve monthly quota, insert item, insert transfer.
+function vaultEnqueueTransfer({ item, transfer, amount, limitBytes }) {
+  const d = getDb();
+  const amountN = Math.max(0, Number(amount) || 0);
+  const now = transfer.createdAt || Date.now();
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    if (transfer.idempotencyKey) {
+      const existing = d.prepare('SELECT id FROM vault_transfers WHERE owner_hash = ? AND idempotency_key = ? LIMIT 1')
+        .get(transfer.ownerHash, transfer.idempotencyKey);
+      if (existing) { d.exec('ROLLBACK'); return { ok: false, reason: 'duplicate_idem' }; }
+    }
+    const live = d.prepare(`
+      SELECT id FROM vault_items WHERE owner_hash = ? AND source_kind = ? AND source_url = ?
+        AND deleted_at IS NULL AND status IN ('queued','fetching') LIMIT 1
+    `).get(transfer.ownerHash, item.sourceKind || 'url', transfer.sourceUrl);
+    if (live) { d.exec('ROLLBACK'); return { ok: false, reason: 'duplicate_live' }; }
+    d.prepare('INSERT OR IGNORE INTO vault_usage (owner_hash, period_key) VALUES (?, ?)').run(transfer.ownerHash, transfer.periodKey);
+    const usage = d.prepare('SELECT * FROM vault_usage WHERE owner_hash = ? AND period_key = ?').get(transfer.ownerHash, transfer.periodKey);
+    if (usage.fetched_bytes + usage.reserved_bytes + amountN > limitBytes) {
+      d.exec('ROLLBACK');
+      return { ok: false, reason: 'quota' };
+    }
+    d.prepare('UPDATE vault_usage SET reserved_bytes = reserved_bytes + ? WHERE owner_hash = ? AND period_key = ?')
+      .run(amountN, transfer.ownerHash, transfer.periodKey);
+    d.prepare(`
+      INSERT INTO vault_items (id, owner_hash, title, source_kind, source_url, status, total_bytes, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(item.id, item.ownerHash, item.title, item.sourceKind || 'url', item.sourceUrl || null,
+      item.status || 'queued', item.totalBytes || 0, now, now);
+    d.prepare(`
+      INSERT INTO vault_transfers
+        (id, owner_hash, item_id, kind, source_url, requested_name, max_bytes, reserved_bytes,
+         state, period_key, idempotency_key, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(transfer.id, transfer.ownerHash, item.id, transfer.kind || 'url', transfer.sourceUrl || null,
+      transfer.requestedName || null, amountN, amountN, transfer.state || 'queued', transfer.periodKey || null,
+      transfer.idempotencyKey || null, now, now);
+    d.exec('COMMIT');
+    return { ok: true, item: vaultGetItem(item.id, item.ownerHash), transfer: vaultGetTransfer(transfer.id, transfer.ownerHash) };
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    const msg = String(err && err.message || '');
+    if (/uq_vault_transfer_idem/.test(msg)) return { ok: false, reason: 'duplicate_idem' };
+    if (/uq_vault_item_live_source/.test(msg)) return { ok: false, reason: 'duplicate_live' };
+    throw err;
+  }
+}
+
+// Keyset pagination for app sync: (updated_at, id) ascending, stable cursor.
+function vaultListItemsSince(ownerHash, { since = 0, afterUpdatedAt = null, afterId = null, limit = 100 } = {}) {
+  const n = Math.min(Math.max(Number(limit) || 100, 1), 500);
+  const params = [ownerHash];
+  const where = ['owner_hash = ?', 'updated_at > ?'];
+  params.push(Number(since) || 0);
+  if (afterUpdatedAt !== null && afterUpdatedAt !== undefined) {
+    where.push('(updated_at > ? OR (updated_at = ? AND id > ?))');
+    params.push(Number(afterUpdatedAt), Number(afterUpdatedAt), String(afterId || ''));
+  }
+  params.push(n);
+  return getDb().prepare(`SELECT * FROM vault_items WHERE ${where.join(' AND ')} ORDER BY updated_at ASC, id ASC LIMIT ?`).all(...params);
+}
+
+function vaultFilesForItemAll(itemId, ownerHash) {
+  return getDb().prepare('SELECT * FROM files WHERE vault_item_id = ? AND owner_hash = ?')
+    .all(itemId, ownerHash);
+}
+
+function vaultPurgeItem(itemId, ownerHash) {
+  const d = getDb();
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const item = d.prepare('SELECT * FROM vault_items WHERE id = ? AND owner_hash = ?').get(itemId, ownerHash);
+    if (!item) { d.exec('COMMIT'); return { ok: true, missing: true }; }
+    const files = d.prepare('SELECT name FROM files WHERE vault_item_id = ? AND owner_hash = ?').all(itemId, ownerHash);
+    d.prepare('DELETE FROM files WHERE vault_item_id = ? AND owner_hash = ?').run(itemId, ownerHash);
+    d.prepare('DELETE FROM vault_transfer_files WHERE item_id = ?').run(itemId);
+    d.prepare('DELETE FROM vault_transfers WHERE item_id = ? AND owner_hash = ?').run(itemId, ownerHash);
+    d.prepare('DELETE FROM vault_items WHERE id = ? AND owner_hash = ?').run(itemId, ownerHash);
+    d.exec('COMMIT');
+    return { ok: true, files };
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function vaultTrashItemsOlderThan(cutoff, limit = 100) {
+  const n = Math.min(Math.max(Number(limit) || 100, 1), 500);
+  return getDb().prepare(`
+    SELECT * FROM vault_items WHERE deleted_at IS NOT NULL AND deleted_at <= ?
+     ORDER BY deleted_at ASC LIMIT ?
+  `).all(Number(cutoff), n);
+}
+
+function vaultSoftDeleteItem(id, ownerHash) {
+  const now = Date.now();
+  const r = getDb().prepare('UPDATE vault_items SET deleted_at = ?, updated_at = ? WHERE id = ? AND owner_hash = ? AND deleted_at IS NULL')
+    .run(now, now, id, ownerHash);
+  if (r.changes) {
+    getDb().prepare('UPDATE files SET deleted_at = ? WHERE vault_item_id = ? AND deleted_at IS NULL').run(now, id);
+  }
+  return r.changes > 0;
+}
+
+function vaultRestoreItem(id, ownerHash) {
+  const now = Date.now();
+  const r = getDb().prepare('UPDATE vault_items SET deleted_at = NULL, updated_at = ? WHERE id = ? AND owner_hash = ? AND deleted_at IS NOT NULL')
+    .run(now, id, ownerHash);
+  if (r.changes) {
+    getDb().prepare('UPDATE files SET deleted_at = NULL WHERE vault_item_id = ? AND deleted_at IS NOT NULL').run(id);
+  }
+  return r.changes > 0;
+}
+
+function vaultTakedownItem(id, reason) {
+  const now = Date.now();
+  getDb().prepare("UPDATE vault_items SET status = 'takedown', takedown_at = ?, takedown_reason = ?, updated_at = ? WHERE id = ?")
+    .run(now, String(reason || '').slice(0, 500), now, id);
+  getDb().prepare('UPDATE vault_transfers SET cancel_requested = 1 WHERE item_id = ?').run(id);
+}
+
 module.exports = {
   getDb, closeDb,
   createUser, findUserByName, findUserByEmail, findUserByHash, findUserById, setUserRole, setPassword,
@@ -1077,4 +1680,12 @@ module.exports = {
   upsertNode, getNode, listNodes,
   addJournal, unresolvedJournal, resolveJournal, journalStats,
   adminQuery, adminCount, adminDelete, adminUpdate,
+  vaultPlans, vaultMembership, vaultSetMembership, vaultCreateItem, vaultGetItem,
+  vaultGetItemLiveBySource, vaultListItems, vaultUpdateItem, vaultCreateTransfer, vaultGetTransfer,
+  vaultGetTransferById, vaultListTransfers, vaultClaimTransfer, vaultHeartbeatTransfer,
+  vaultCancelTransfer, vaultCreateTransferFile, vaultGetTransferFile, vaultListTransferFiles,
+  vaultUsage, vaultReserveUsage, vaultEvent, vaultEvents, vaultItemFiles,
+  vaultFinalizeTransfer, vaultFailTransfer, vaultSoftDeleteItem, vaultRestoreItem, vaultTakedownItem,
+  vaultGetTransferByIdempotency, vaultGetLiveTransferForItem, vaultStorageBytes, vaultActiveTransferCount,
+  vaultEnqueueTransfer, vaultListItemsSince, vaultFilesForItemAll, vaultPurgeItem, vaultTrashItemsOlderThan,
 };

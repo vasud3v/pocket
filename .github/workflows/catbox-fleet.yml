@@ -1067,6 +1067,11 @@ jobs:
         DISCORD_REQUEST_CONCURRENCY: '${{ vars.HUB_DISCORD_REQUEST_CONCURRENCY || ''8'' }}'
         DISCORD_MAX_CONCURRENCY: '${{ vars.HUB_DISCORD_MAX_CONCURRENCY || ''16'' }}'
         TRUST_PROXY: '1'
+        # MewPocket Vault: on by default; tickets sign with the existing
+        # upload secret (>=32 bytes) so no new Actions secret is required.
+        VAULT_ENABLED: '1'
+        VAULT_WORKER_ENABLED: '1'
+        VAULT_URL_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |
         $serverLog = "$env:RUNNER_TEMP\server.log"
         $serverErr = "$env:RUNNER_TEMP\server.err"

@@ -262,7 +262,7 @@ async function recordFile({
   name, ownerHash, originalName, mime, size, sha256, expiresAt,
   botId, channelId, messageId, attachmentId, cdnUrl, cdnExpiresAt, status = 'ready',
   storage = 'discord', accountId, objectKey,
-  previewKey, previewMime, previewStatus, previewUrl,
+  previewKey, previewMime, previewStatus, previewUrl, visibility, vaultItemId,
 }) {
   // Idempotent replay after a lost acknowledgement; see src/db.js.
   const row = {
@@ -297,6 +297,12 @@ async function recordFile({
     row.preview_mime = previewMime || null;
     row.preview_status = previewStatus || null;
     row.preview_url = previewUrl || null;
+  }
+  // Vault columns arrive with migration 015; send them only for vault writes
+  // so an ordinary upload deployed ahead of the migration keeps working.
+  if (visibility === 'private' || vaultItemId) {
+    row.visibility = visibility === 'private' ? 'private' : 'public';
+    row.vault_item_id = vaultItemId || null;
   }
   await upsert('files', row);
 }
@@ -378,7 +384,7 @@ async function setFilePreview(name, { previewKey, previewMime, previewUrl, previ
 // filter the rows themselves.
 async function recentFiles(limit = 20) {
   const bounded = Math.max(1, Math.min(100, Number(limit) || 20));
-  return rawSelect('files', `${aliveFilter()}&order=uploaded_at.desc&limit=${bounded}`);
+  return rawSelect('files', `${aliveFilter()}&or=(visibility.is.null,visibility.eq.public)&deleted_at=is.null&order=uploaded_at.desc&limit=${bounded}`);
 }
 
 // Aggregate playback heat (the "most replayed" mountain) per video: 100
@@ -944,6 +950,426 @@ async function adminUpdate(table, key, value, patchData) {
   return Array.isArray(rows) && rows.length > 0;
 }
 
+/* ---------------- vault ---------------- */
+
+const rpc = (fn, args) => request('POST', `rpc/${fn}`, { body: args });
+const clampLimit = (value, fallback, max = 200) => Math.min(Math.max(Number(value) || fallback, 1), max);
+
+async function vaultPlans() {
+  return select('vault_plans', { order: 'monthly_fetch_bytes.asc' });
+}
+
+async function vaultMembership(ownerHash) {
+  if (!ownerHash) return null;
+  return first('vault_memberships', { owner_hash: `eq.${ownerHash}`, limit: 1 });
+}
+
+async function vaultSetMembership({
+  ownerHash, planCode, status = 'active', periodStart, periodEnd, source = 'admin', grantedBy = null,
+}) {
+  await upsert('vault_memberships', {
+    owner_hash: ownerHash,
+    plan_code: planCode,
+    status,
+    period_start: periodStart,
+    period_end: periodEnd,
+    source,
+    granted_by: grantedBy,
+    updated_at: Date.now(),
+  });
+  return vaultMembership(ownerHash);
+}
+
+async function vaultCreateItem({ id, ownerHash, title, sourceKind = 'url', sourceUrl = null, status = 'queued', totalBytes = 0 }) {
+  const now = Date.now();
+  await insert('vault_items', {
+    id,
+    owner_hash: ownerHash,
+    title,
+    source_kind: sourceKind,
+    source_url: sourceUrl,
+    status,
+    total_bytes: totalBytes || 0,
+    created_at: now,
+    updated_at: now,
+  });
+  return vaultGetItem(id, ownerHash);
+}
+
+async function vaultGetItem(id, ownerHash, { includeDeleted = false } = {}) {
+  const params = { id: `eq.${id}`, owner_hash: `eq.${ownerHash}`, limit: 1 };
+  if (!includeDeleted) params.deleted_at = 'is.null';
+  return first('vault_items', params);
+}
+
+async function vaultGetItemLiveBySource(ownerHash, sourceKind, sourceUrl) {
+  return first('vault_items', {
+    owner_hash: `eq.${ownerHash}`,
+    source_kind: `eq.${sourceKind}`,
+    source_url: `eq.${sourceUrl}`,
+    deleted_at: 'is.null',
+    status: 'in.(queued,fetching)',
+    limit: 1,
+  });
+}
+
+async function vaultListItems(ownerHash, { trashed = false, limit = 100, q = '', before = null, since = null } = {}) {
+  const params = {
+    owner_hash: `eq.${ownerHash}`,
+    deleted_at: trashed ? 'not.is.null' : 'is.null',
+    order: 'created_at.desc,id.desc',
+    limit: clampLimit(limit, 100),
+  };
+  if (q) {
+    const like = '*' + String(q).replace(/[%_,()]/g, ' ').trim() + '*';
+    params.or = `(title.ilike.${like},source_url.ilike.${like})`;
+  }
+  if (before !== null && before !== undefined) params.created_at = `lt.${Number(before)}`;
+  if (since !== null && since !== undefined) params.updated_at = `gt.${Number(since)}`;
+  return select('vault_items', params);
+}
+
+async function vaultUpdateItem(id, ownerHash, patchData = {}) {
+  const row = {};
+  for (const [key, col] of Object.entries({
+    title: 'title', status: 'status', totalBytes: 'total_bytes', deletedAt: 'deleted_at',
+    takedownAt: 'takedown_at', takedownReason: 'takedown_reason',
+  })) {
+    if (patchData[key] !== undefined) row[col] = patchData[key];
+  }
+  if (Object.keys(row).length) {
+    row.updated_at = Date.now();
+    await patch('vault_items', { id: `eq.${id}`, owner_hash: `eq.${ownerHash}` }, row);
+  }
+  return vaultGetItem(id, ownerHash, { includeDeleted: true });
+}
+
+async function vaultCreateTransfer(t) {
+  const now = Date.now();
+  await insert('vault_transfers', {
+    id: t.id,
+    owner_hash: t.ownerHash,
+    item_id: t.itemId,
+    kind: t.kind || 'url',
+    source_url: t.sourceUrl || null,
+    requested_name: t.requestedName || null,
+    max_bytes: t.maxBytes,
+    reserved_bytes: t.reservedBytes ?? t.maxBytes,
+    state: t.state || 'queued',
+    period_key: t.periodKey || null,
+    idempotency_key: t.idempotencyKey || null,
+    created_at: t.createdAt || now,
+    updated_at: now,
+  });
+  return vaultGetTransfer(t.id, t.ownerHash);
+}
+
+async function vaultGetTransfer(id, ownerHash) {
+  return first('vault_transfers', { id: `eq.${id}`, owner_hash: `eq.${ownerHash}`, limit: 1 });
+}
+
+async function vaultGetTransferById(id) {
+  return first('vault_transfers', { id: `eq.${id}`, limit: 1 });
+}
+
+async function vaultListTransfers(ownerHash, { limit = 50, active = false } = {}) {
+  const params = {
+    owner_hash: `eq.${ownerHash}`,
+    order: 'created_at.desc',
+    limit: clampLimit(limit, 50),
+  };
+  if (active) params.state = 'in.(queued,fetching,uploading,finalizing)';
+  return select('vault_transfers', params);
+}
+
+async function vaultClaimTransfer(worker, leaseMs) {
+  const rows = await rpc('claim_vault_transfer', { p_worker: worker, p_lease_ms: leaseMs });
+  return Array.isArray(rows) ? (rows[0] || null) : (rows || null);
+}
+
+async function vaultHeartbeatTransfer(id, worker, leaseUntil, patchData = {}) {
+  const result = await rpc('heartbeat_vault_transfer', {
+    p_transfer_id: id,
+    p_worker: worker,
+    p_lease_ms: Math.max(0, leaseUntil - Date.now()),
+    p_bytes_fetched: patchData.bytesFetched === undefined ? null : Math.max(0, Number(patchData.bytesFetched) || 0),
+    p_state: patchData.state === undefined ? null : patchData.state,
+  });
+  return result === true || Number(result) > 0;
+}
+
+async function vaultCancelTransfer(id, ownerHash) {
+  const row = await vaultGetTransfer(id, ownerHash);
+  if (!row) return null;
+  const now = Date.now();
+  const terminal = ['done', 'failed', 'cancelled'].includes(row.state);
+  const nextState = ['done', 'failed'].includes(row.state) ? row.state : 'cancelled';
+  await patch('vault_transfers', { id: `eq.${id}`, owner_hash: `eq.${ownerHash}` }, {
+    cancel_requested: true,
+    state: nextState,
+    finished_at: ['done', 'failed'].includes(row.state) ? row.finished_at : now,
+    updated_at: now,
+  });
+  if (!terminal) {
+    await patch('vault_items', { id: `eq.${row.item_id}`, owner_hash: `eq.${ownerHash}` }, {
+      status: 'cancelled',
+      updated_at: now,
+    });
+  }
+  return vaultGetTransfer(id, ownerHash);
+}
+
+async function vaultCreateTransferFile(f) {
+  const row = {
+    id: f.id,
+    transfer_id: f.transferId,
+    item_id: f.itemId,
+    file_name: f.fileName || null,
+    original_name: f.originalName,
+    mime: f.mime || null,
+    size: f.size || 0,
+    object_key: f.objectKey || null,
+    state: f.state || 'pending',
+    created_at: f.createdAt || Date.now(),
+  };
+  await insert('vault_transfer_files', row);
+  return (f.fileName ? await vaultGetTransferFile(f.fileName) : null)
+    || first('vault_transfer_files', { id: `eq.${f.id}`, limit: 1 });
+}
+
+async function vaultGetTransferFile(fileName) {
+  return first('vault_transfer_files', { file_name: `eq.${fileName}`, limit: 1 });
+}
+
+async function vaultListTransferFiles(transferId) {
+  return select('vault_transfer_files', { transfer_id: `eq.${transferId}`, order: 'created_at.asc' });
+}
+
+async function vaultUsage(ownerHash, periodKey) {
+  return (await first('vault_usage', {
+    owner_hash: `eq.${ownerHash}`, period_key: `eq.${periodKey}`, limit: 1,
+  })) || { owner_hash: ownerHash, period_key: periodKey, fetched_bytes: 0, reserved_bytes: 0 };
+}
+
+async function vaultReserveUsage(ownerHash, periodKey, amount, limitBytes) {
+  const result = await rpc('reserve_vault_bytes', {
+    p_owner_hash: ownerHash,
+    p_period_key: periodKey,
+    p_amount: Math.max(0, Number(amount) || 0),
+    p_limit_bytes: limitBytes,
+  });
+  return result === true || Number(result) > 0;
+}
+
+async function vaultEvent(ownerHash, { itemId = null, transferId = null, type, data = {} }) {
+  await insert('vault_events', {
+    owner_hash: ownerHash,
+    item_id: itemId,
+    transfer_id: transferId,
+    type,
+    data: data || {},
+    created_at: Date.now(),
+  });
+}
+
+async function vaultEvents(itemId, limit = 100) {
+  const rows = await select('vault_events', {
+    item_id: `eq.${itemId}`,
+    order: 'id.asc',
+    limit: clampLimit(limit, 100, 1000),
+  });
+  return rows.map(row => {
+    let data = row.data;
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch { data = {}; } }
+    return { ...row, data: data || {} };
+  });
+}
+
+async function vaultItemFiles(itemId, ownerHash) {
+  const item = await vaultGetItem(itemId, ownerHash, { includeDeleted: true });
+  if (!item) return [];
+  return select('files', {
+    select: 'name,original_name,mime,size,status,visibility',
+    vault_item_id: `eq.${itemId}`,
+    deleted_at: 'is.null',
+    order: 'uploaded_at.asc',
+  });
+}
+
+async function vaultFinalizeTransfer({
+  transferId, fileName, ownerHash, originalName, mime, size, objectKey, accountId, sha256 = null,
+}) {
+  const transfer = await rpc('finalize_vault_transfer', {
+    p_transfer_id: transferId,
+    p_file_name: fileName,
+    p_original_name: originalName,
+    p_mime: mime || null,
+    p_size: size || 0,
+    p_object_key: objectKey || null,
+    p_account_id: accountId || null,
+    p_sha256: sha256 || null,
+  });
+  if (!transfer || transfer.state !== 'done') return null;
+  return {
+    transfer,
+    file: (await getFile(fileName)) || null,
+  };
+}
+
+async function vaultFailTransfer({ transferId, code, message, retry = false, backoffMs = 0 }) {
+  const transfer = await rpc('fail_vault_transfer', {
+    p_transfer_id: transferId,
+    p_code: code || (retry ? 'retry' : 'failed'),
+    p_message: message ? String(message).slice(0, 500) : null,
+    p_retry: Boolean(retry),
+    p_backoff_ms: Math.max(0, Number(backoffMs) || 0),
+  });
+  return transfer || null;
+}
+
+async function vaultGetTransferByIdempotency(ownerHash, idempotencyKey) {
+  if (!idempotencyKey) return null;
+  return first('vault_transfers', {
+    owner_hash: `eq.${ownerHash}`, idempotency_key: `eq.${idempotencyKey}`, limit: 1,
+  });
+}
+
+async function vaultGetLiveTransferForItem(itemId) {
+  const rows = await select('vault_transfers', {
+    item_id: `eq.${itemId}`,
+    state: 'in.(queued,fetching,uploading,finalizing)',
+    order: 'created_at.desc',
+    limit: 1,
+  });
+  return rows[0] || null;
+}
+
+async function vaultStorageBytes(ownerHash) {
+  if (!ownerHash) return 0;
+  const rows = await rawSelectAll('files',
+    `select=size&owner_hash=eq.${encodeURIComponent(ownerHash)}&vault_item_id=not.is.null`);
+  return rows.reduce((total, row) => total + (Number(row.size) || 0), 0);
+}
+
+async function vaultActiveTransferCount(ownerHash) {
+  const rows = await select('vault_transfers', {
+    select: 'id',
+    owner_hash: `eq.${ownerHash}`,
+    state: 'in.(queued,fetching,uploading,finalizing)',
+    limit: 500,
+  });
+  return rows.length;
+}
+
+async function vaultEnqueueTransfer({ item, transfer, amount, limitBytes }) {
+  const reserved = await vaultReserveUsage(transfer.ownerHash, transfer.periodKey, amount, limitBytes);
+  if (!reserved) return { ok: false, reason: 'quota' };
+  const now = transfer.createdAt || Date.now();
+  try {
+    const idem = await vaultGetTransferByIdempotency(transfer.ownerHash, transfer.idempotencyKey);
+    if (idem) return { ok: false, reason: 'duplicate_idem' };
+    const live = await vaultGetItemLiveBySource(transfer.ownerHash, item.sourceKind || 'url', transfer.sourceUrl);
+    if (live) return { ok: false, reason: 'duplicate_live' };
+    await insert('vault_items', {
+      id: item.id, owner_hash: item.ownerHash, title: item.title,
+      source_kind: item.sourceKind || 'url', source_url: item.sourceUrl || null,
+      status: item.status || 'queued', total_bytes: item.totalBytes || 0,
+      created_at: now, updated_at: now,
+    });
+    await insert('vault_transfers', {
+      id: transfer.id, owner_hash: transfer.ownerHash, item_id: item.id,
+      kind: transfer.kind || 'url', source_url: transfer.sourceUrl || null,
+      requested_name: transfer.requestedName || null, max_bytes: amount, reserved_bytes: amount,
+      state: transfer.state || 'queued', period_key: transfer.periodKey || null,
+      idempotency_key: transfer.idempotencyKey || null, created_at: now, updated_at: now,
+    });
+    return {
+      ok: true,
+      item: await vaultGetItem(item.id, item.ownerHash),
+      transfer: await vaultGetTransfer(transfer.id, transfer.ownerHash),
+    };
+  } catch (err) {
+    const msg = String(err && err.message || '');
+    if (/uq_vault_transfer_idem|duplicate key/i.test(msg)) return { ok: false, reason: 'duplicate_idem' };
+    if (/uq_vault_item_live_source/.test(msg)) return { ok: false, reason: 'duplicate_live' };
+    throw err;
+  }
+}
+
+async function vaultListItemsSince(ownerHash, { since = 0, afterUpdatedAt = null, afterId = null, limit = 100 } = {}) {
+  const params = {
+    owner_hash: `eq.${ownerHash}`,
+    updated_at: `gt.${Number(since) || 0}`,
+    order: 'updated_at.asc,id.asc',
+    limit: clampLimit(limit, 100, 500),
+  };
+  if (afterUpdatedAt !== null && afterUpdatedAt !== undefined) {
+    params.and = `(updated_at.gt.${Number(afterUpdatedAt)},or(updated_at.eq.${Number(afterUpdatedAt)},id.gt.${String(afterId || '')}))`;
+  }
+  return select('vault_items', params);
+}
+
+async function vaultFilesForItemAll(itemId, ownerHash) {
+  return select('files', {
+    vault_item_id: `eq.${itemId}`, owner_hash: `eq.${ownerHash}`,
+  });
+}
+
+async function vaultPurgeItem(itemId, ownerHash) {
+  const item = await first('vault_items', { id: `eq.${itemId}`, owner_hash: `eq.${ownerHash}`, limit: 1 });
+  if (!item) return { ok: true, missing: true };
+  const files = await vaultFilesForItemAll(itemId, ownerHash);
+  await remove('files', { vault_item_id: `eq.${itemId}`, owner_hash: `eq.${ownerHash}` });
+  await remove('vault_transfer_files', { item_id: `eq.${itemId}` });
+  await remove('vault_transfers', { item_id: `eq.${itemId}`, owner_hash: `eq.${ownerHash}` });
+  await remove('vault_items', { id: `eq.${itemId}`, owner_hash: `eq.${ownerHash}` });
+  return { ok: true, files: files.map(row => ({ name: row.name })) };
+}
+
+async function vaultTrashItemsOlderThan(cutoff, limit = 100) {
+  return select('vault_items', {
+    deleted_at: `not.is.null`,
+    and: `(deleted_at.lte.${Number(cutoff)})`,
+    order: 'deleted_at.asc',
+    limit: clampLimit(limit, 100, 500),
+  });
+}
+
+async function vaultSoftDeleteItem(id, ownerHash) {
+  const now = Date.now();
+  const rows = await patch('vault_items', {
+    id: `eq.${id}`, owner_hash: `eq.${ownerHash}`, deleted_at: 'is.null',
+  }, { deleted_at: now, updated_at: now });
+  if (Array.isArray(rows) && rows.length) {
+    await patch('files', { vault_item_id: `eq.${id}`, deleted_at: 'is.null' }, { deleted_at: now });
+    return true;
+  }
+  return false;
+}
+
+async function vaultRestoreItem(id, ownerHash) {
+  const now = Date.now();
+  const rows = await patch('vault_items', {
+    id: `eq.${id}`, owner_hash: `eq.${ownerHash}`, deleted_at: 'not.is.null',
+  }, { deleted_at: null, updated_at: now });
+  if (Array.isArray(rows) && rows.length) {
+    await patch('files', { vault_item_id: `eq.${id}`, deleted_at: 'not.is.null' }, { deleted_at: null });
+    return true;
+  }
+  return false;
+}
+
+async function vaultTakedownItem(id, reason) {
+  const now = Date.now();
+  await patch('vault_items', { id: `eq.${id}` }, {
+    status: 'takedown',
+    takedown_at: now,
+    takedown_reason: String(reason || '').slice(0, 500),
+    updated_at: now,
+  });
+  await patch('vault_transfers', { item_id: `eq.${id}` }, { cancel_requested: true });
+}
+
 module.exports = {
   getDb: () => null,
   closeDb: async () => {},
@@ -966,5 +1392,14 @@ module.exports = {
   findFileBySha256, jobsByBatch, jobStats,
   upsertNode, getNode, listNodes,
   addJournal, unresolvedJournal, resolveJournal, journalStats,
+  vaultPlans, vaultMembership, vaultSetMembership, vaultCreateItem, vaultGetItem,
+  vaultGetItemLiveBySource, vaultListItems, vaultUpdateItem,
+  vaultCreateTransfer, vaultGetTransfer, vaultGetTransferById, vaultListTransfers,
+  vaultClaimTransfer, vaultHeartbeatTransfer, vaultCancelTransfer,
+  vaultCreateTransferFile, vaultGetTransferFile, vaultListTransferFiles,
+  vaultUsage, vaultReserveUsage, vaultEvent, vaultEvents, vaultItemFiles,
+  vaultFinalizeTransfer, vaultFailTransfer, vaultSoftDeleteItem, vaultRestoreItem, vaultTakedownItem,
+  vaultGetTransferByIdempotency, vaultGetLiveTransferForItem, vaultStorageBytes, vaultActiveTransferCount,
+  vaultEnqueueTransfer, vaultListItemsSince, vaultFilesForItemAll, vaultPurgeItem, vaultTrashItemsOlderThan,
   adminQuery, adminCount, adminDelete, adminUpdate,
 };

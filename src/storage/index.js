@@ -185,6 +185,27 @@ function getStorage() {
       return { url: await this.resolve(row, { original, quality, codec, hls }), headers: null };
     },
 
+    // Vault delivery: private-only signed URL with response overrides, for the
+    // 307 fast path. Returns null when the row has no private HF account.
+    vaultSignedUrl(row, { expires = 900, responseContentDisposition, responseContentType } = {}) {
+      if (!row || row.storage !== 'hf' || !row.object_key) return null;
+      const account = hf && hf.get(row.account_id);
+      if (!account || account.visibility !== 'private' || typeof account.signedGetUrl !== 'function') return null;
+      return account.signedGetUrl(row.object_key, {
+        expires, method: 'GET', responseContentDisposition, responseContentType,
+      });
+    },
+
+    // Vault delivery: header-signed private GET for the proxy path.
+    vaultSignedRequest(row, { range, method = 'GET', responseContentDisposition, responseContentType } = {}) {
+      if (!row || row.storage !== 'hf' || !row.object_key) return null;
+      const account = hf && hf.get(row.account_id);
+      if (!account || account.visibility !== 'private' || typeof account.signedGetRequest !== 'function') return null;
+      return account.signedGetRequest(row.object_key, {
+        range, method, responseContentDisposition, responseContentType,
+      });
+    },
+
     // A large-path row carries its bucket account and object key. Public
     // buckets resolve to a stable CDN URL; private buckets to a presigned GET.
     // Once a transcoded derivative is ready it is served instead of the

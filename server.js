@@ -527,8 +527,19 @@ app.get('/api/files/search', asyncRoute(async (req, res) => {
 
 // Seek-bar hover storyboards: JSON metadata (202 while the sheet is being
 // rendered) and the sprite sheet image itself. See src/storyboard.js.
-app.get('/api/storyboard/:name', asyncRoute(storyboard.handleMeta));
-app.get('/api/storyboard/:name/sheet.jpg', asyncRoute(storyboard.handleSheet));
+const requirePublicMedia = asyncRoute(async (req, res, next) => {
+  const name = String(req.params.name || '');
+  if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+  const row = await mediaCache.getRow(name, () => db.getFile(name));
+  if (!row || !isPublicFileRow(row)) {
+    mediaCache.invalidate(name).catch(() => {});
+    return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+  }
+  req.publicMediaRow = row;
+  return next();
+});
+app.get('/api/storyboard/:name', requirePublicMedia, asyncRoute(storyboard.handleMeta));
+app.get('/api/storyboard/:name/sheet.jpg', requirePublicMedia, asyncRoute(storyboard.handleSheet));
 
 // "Most replayed" heat map: aggregate watch/rewind density per video.
 // See src/heatmap.js.
@@ -542,20 +553,31 @@ app.post('/api/heatmap/:name', heatmapThrottle, express.json({ limit: '8kb' }), 
 // Personal API tokens for ShareX and scripts: list, create, revoke.
 apiTokens.register(app);
 
+// Vault ticket delivery. Tickets are stateless HMACs, so these routes stay
+// mounted even when VAULT_ENABLED=0: already-issued tickets keep working and
+// invalid ones get a plain 404. The edge worker never caches /vault/*.
+require('./src/vault/delivery').registerVaultDelivery(app);
+
+// MewPocket Vault. Off by default: with the flag unset these routes are never
+// registered, so every /api/vault path stays a plain 404.
+if (process.env.VAULT_ENABLED === '1') {
+  require('./src/vault/routes').register(app);
+}
+
 // Adaptive-bitrate HLS: master playlist and per-rendition media playlists.
 // Media segments are byte-range requests to /files/:name?stream=1&hls=1&q=N.
 app.get('/api/hls/:name/master.m3u8', asyncRoute(async (req, res) => {
   const name = String(req.params.name || '');
   if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
   const row = await mediaCache.getRow(name, () => db.getFile(name));
-  if (!row || (row.expires_at && row.expires_at <= Date.now())) return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+  if (!row || !isPublicFileRow(row) || (row.expires_at && row.expires_at <= Date.now())) return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
   return hls.sendMaster(res, row);
 }));
 app.get('/api/hls/:name/:variant', asyncRoute(async (req, res) => {
   const name = String(req.params.name || '');
   if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
   const row = await mediaCache.getRow(name, () => db.getFile(name));
-  if (!row || (row.expires_at && row.expires_at <= Date.now())) return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+  if (!row || !isPublicFileRow(row) || (row.expires_at && row.expires_at <= Date.now())) return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
   return hls.sendVariant(res, row, req.params.variant);
 }));
 
@@ -1367,6 +1389,12 @@ document.addEventListener('DOMContentLoaded',function(){
   return res.status(200).type('text/html; charset=utf-8').send(html);
 }
 
+// Vault rows are private by default only when visibility='private'. A deleted
+// or private row must never be reachable through a public route.
+function isPublicFileRow(row) {
+  return Boolean(row && row.visibility !== 'private' && row.visibility !== 'internal' && !row.deleted_at);
+}
+
 async function serveFile(req, res) {
   const name = String(req.params.name || '');
   // Errors must never be pinned at the edge: a 404 cached while a preview was
@@ -1382,7 +1410,7 @@ async function serveFile(req, res) {
   // Metadata is cached in Redis (or in-process) for a minute: a player pulls
   // many ranges per file and each one used to cost a metadata query.
   const row = await mediaCache.getRow(name, () => db.getFile(name));
-  if (!row || (row.expires_at && row.expires_at <= Date.now())) {
+  if (!row || !isPublicFileRow(row) || (row.expires_at && row.expires_at <= Date.now())) {
     mediaCache.invalidate(name).catch(() => {});
     return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
   }
@@ -1659,7 +1687,7 @@ async function watchPageSafe(req, res) {
     const name = String(req.params.name || '');
     if (!NAME_RE.test(name)) return sendWatchNotFound(res, 'That file link is not valid.');
     const row = await mediaCache.getRow(name, () => db.getFile(name));
-    if (!row || (row.expires_at && row.expires_at <= Date.now())) {
+    if (!row || !isPublicFileRow(row) || (row.expires_at && row.expires_at <= Date.now())) {
       mediaCache.invalidate(name).catch(() => {});
       return sendWatchNotFound(res, 'This file does not exist or has been deleted.');
     }
@@ -1686,6 +1714,16 @@ if (config.discord.transport === 'mock') {
 }
 
 /* ----------------------------- browser pages --------------------------- */
+
+// Vault page (Task 1.7). The page itself carries no data; every API call is
+// authenticated and owner-scoped, so a signed-out visitor only sees the gate.
+app.get('/vault', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(path.join(__dirname, 'public', 'vault.html'));
+});
+
 
 const browserPages = ['/', '/nofun.php', '/faq.php', '/tools.php', '/legal.php', '/contact.php', '/credits.php', '/litterbox.php', '/a/:short', '/user/login.php', '/user/register.php', '/user/forgotpassword.php', '/user/index.php', '/user/albums.php', '/user/settings.php'];
 app.get(browserPages, (req, res) => {
@@ -2003,6 +2041,24 @@ if (require.main === module) {
     }
   }
 
+  let vaultWorker = null;
+  if (process.env.VAULT_ENABLED === '1') {
+    const vaultSecret = process.env.VAULT_URL_SECRET || '';
+    if (process.env.NODE_ENV === 'production' && Buffer.byteLength(vaultSecret, 'utf8') < 32) {
+      console.error('[vault] VAULT_URL_SECRET must be at least 32 bytes in production; refusing to start.');
+      process.exit(1);
+    }
+    if (process.env.VAULT_WORKER_ENABLED === '1') {
+      const vaultStorage = getStorage();
+      const vaultHf = vaultStorage && (vaultStorage.hf || (typeof vaultStorage.hfPool === 'function' ? vaultStorage.hfPool() : null));
+      if (!vaultHf || typeof vaultHf.createMultipart !== 'function') {
+        console.error('[vault] worker not started: private storage is not configured.');
+      } else {
+        vaultWorker = require('./src/vault/worker').startVaultWorker({});
+      }
+    }
+  }
+
   const server = app.listen(config.port, () => {
     console.log(`File sharing service listening on http://localhost:${config.port}${config.nodeMode ? ' (spoke)' : ' (hub)'}`);
   });
@@ -2017,6 +2073,15 @@ if (require.main === module) {
     shuttingDown = true;
     console.log(`Received ${signal}; shutting down.`);
     const finish = () => {
+      if (vaultWorker) {
+        const w = vaultWorker;
+        vaultWorker = null;
+        w.stop().catch(() => {}).finally(() => {
+          server.close(() => process.exit(0));
+          setTimeout(() => process.exit(0), 5000).unref();
+        });
+        return;
+      }
       server.close(() => process.exit(0));
       setTimeout(() => process.exit(0), 5000).unref();
     };
