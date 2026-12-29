@@ -19,6 +19,16 @@ function envInt(name, fallback) {
 
 function backend() { return require('../dbAdapter'); }
 
+// Uploads need the HF pool (createMultipart plus per-account presign/complete).
+// Callers often pass the storage facade, which exposes the pool as `.hf` or
+// `.hfPool()`, so unwrap it here instead of failing with "needs a storage pool".
+function resolveUploadStorage(storage) {
+  const candidate = storage || require('../storage').getStorage();
+  if (candidate && typeof candidate.createMultipart === 'function') return candidate;
+  const pool = (candidate && candidate.hf) || (candidate && typeof candidate.hfPool === 'function' ? candidate.hfPool() : null);
+  return pool && typeof pool.createMultipart === 'function' ? pool : candidate;
+}
+
 function makeFileName(ext) {
   const cleanExt = /^\.[a-z0-9]{1,10}$/i.test(ext || '') ? ext.toLowerCase() : '';
   return crypto.randomBytes(4).toString('hex') + cleanExt;
@@ -162,7 +172,7 @@ async function pumpStream(source, uploader, onBytes) {
 // Processes one claimed transfer end to end. Always settles through the queue.
 async function processTransfer(transfer, deps = {}) {
   const db = deps.db || backend();
-  const storage = deps.storage || (deps.getStorage ? deps.getStorage() : require('../storage').getStorage());
+  const storage = resolveUploadStorage(deps.storage || (deps.getStorage ? deps.getStorage() : null));
   const workerId = deps.workerId || transfer.lease_owner || 'worker';
   const leaseMs = deps.leaseMs || envInt('VAULT_LEASE_MS', 120000);
   const maxAttempts = deps.maxAttempts || envInt('VAULT_MAX_ATTEMPTS', 3);

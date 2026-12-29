@@ -210,7 +210,7 @@ test('worker fetches a range-capable source into a private file and settles usag
     const created = await queue.enqueueTransfer({ owner: 'owner-a', url: `http://127.0.0.1:${port}/video.mp4` });
     const { runVaultWorkerOnce } = require('../src/vault/worker');
     const result = await runVaultWorkerOnce({
-      workerId: 'test-worker', storage: fake, putImpl, allowedPorts: [port],
+      workerId: 'test-worker', storage: { hf: fake }, putImpl, allowedPorts: [port],
       partSize: 256 * 1024, partConcurrency: 2, rangeConcurrency: 2,
     });
     assert.equal(result.status, 'done');
