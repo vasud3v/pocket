@@ -936,8 +936,23 @@ function jobAccess(job) {
   };
 }
 
+function normalizePlan(raw) {
+  let cur = raw;
+  for (let i = 0; i < 10 && typeof cur === 'string'; i++) {
+    const trimmed = cur.trim();
+    if (!trimmed) return null;
+    try { cur = JSON.parse(trimmed); } catch { return null; }
+  }
+  return cur && typeof cur === 'object' && cur.kind ? cur : null;
+}
+
 async function deriveOnce(job) {
-  const { account, key, plan } = job;
+  const { account, key } = job;
+  const plan = normalizePlan(job.plan);
+  if (!plan) {
+    throw new Error(`invalid conversion plan for ${job.name || key}`);
+  }
+  job.plan = plan;
   if (!(await hasFfmpeg())) {
     const err = new Error('ffmpeg is not available on this server');
     err.code = 'NO_FFMPEG';

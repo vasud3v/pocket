@@ -449,12 +449,23 @@ async function markReclaimChecked(name, at = Date.now()) {
 
 // Same contract as the SQLite queue in src/db.js: the row is the queue, and a
 // lease that stops being renewed is available to the next session.
+function unwrapJson(value) {
+  let cur = value;
+  for (let i = 0; i < 10 && typeof cur === 'string'; i++) {
+    const trimmed = cur.trim();
+    if (!trimmed) return null;
+    try { cur = JSON.parse(trimmed); } catch { return null; }
+  }
+  return cur && typeof cur === 'object' ? cur : null;
+}
+
 async function enqueueConversion({ name, plan, size }) {
   const now = Date.now();
   const existing = await first('conversion_jobs', { name: `eq.${name}`, limit: 1 });
+  const normalizedPlan = unwrapJson(plan);
   const row = {
     name,
-    plan: plan ? JSON.stringify(plan) : null,
+    plan: normalizedPlan ? JSON.stringify(normalizedPlan) : null,
     size: Number(size) || 0,
     state: existing && existing.state === 'done' ? 'done' : 'pending',
     lease_until: 0,
@@ -512,9 +523,9 @@ async function saveConversionCheckpoint(name, checkpoint) {
 
 function parseCheckpoint(row) {
   if (!row) return null;
-  let checkpoint = null;
-  try { checkpoint = row.checkpoint ? JSON.parse(row.checkpoint) : null; } catch { checkpoint = null; }
-  return { ...row, checkpoint };
+  const checkpoint = unwrapJson(row.checkpoint);
+  const plan = unwrapJson(row.plan);
+  return { ...row, plan, checkpoint };
 }
 
 async function getConversion(name) {

@@ -1110,8 +1110,19 @@ function markReclaimChecked(name, at = Date.now()) {
 // The row is the queue: whoever holds the lease owns the work, and a lease that
 // stops being renewed (session cancelled, runner killed) is simply available
 // again to the next session. No signal handling is required for that to work.
+function unwrapJson(value) {
+  let cur = value;
+  for (let i = 0; i < 10 && typeof cur === 'string'; i++) {
+    const trimmed = cur.trim();
+    if (!trimmed) return null;
+    try { cur = JSON.parse(trimmed); } catch { return null; }
+  }
+  return cur && typeof cur === 'object' ? cur : null;
+}
+
 function enqueueConversion({ name, plan, size }) {
   const now = Date.now();
+  const normalizedPlan = unwrapJson(plan);
   getDb().prepare(`
     INSERT INTO conversion_jobs (name, plan, size, state, lease_until, attempts, created_at, updated_at)
     VALUES (?, ?, ?, 'pending', 0, 0, ?, ?)
@@ -1121,7 +1132,7 @@ function enqueueConversion({ name, plan, size }) {
       state = CASE WHEN conversion_jobs.state = 'done' THEN conversion_jobs.state ELSE 'pending' END,
       lease_until = 0,
       updated_at = excluded.updated_at
-  `).run(name, JSON.stringify(plan || null), Number(size) || 0, now, now);
+  `).run(name, normalizedPlan ? JSON.stringify(normalizedPlan) : null, Number(size) || 0, now, now);
 }
 
 function claimConversion(name, leaseMs = 90 * 1000) {
@@ -1163,9 +1174,7 @@ function saveConversionCheckpoint(name, checkpoint) {
 function getConversion(name) {
   const row = getDb().prepare('SELECT * FROM conversion_jobs WHERE name = ?').get(name);
   if (!row) return null;
-  let checkpoint = null;
-  try { checkpoint = row.checkpoint ? JSON.parse(row.checkpoint) : null; } catch { checkpoint = null; }
-  return { ...row, checkpoint };
+  return { ...row, plan: unwrapJson(row.plan), checkpoint: unwrapJson(row.checkpoint) };
 }
 
 // Work nobody is holding any more: never claimed, interrupted, or leased by a
@@ -1178,11 +1187,11 @@ function dueConversions(limit = 10) {
         OR (state = 'running' AND lease_until < ?)
      ORDER BY created_at ASC
      LIMIT ?
-  `).all(now, limit).map(row => {
-    let checkpoint = null;
-    try { checkpoint = row.checkpoint ? JSON.parse(row.checkpoint) : null; } catch { checkpoint = null; }
-    return { ...row, checkpoint };
-  });
+  `).all(now, limit).map(row => ({
+    ...row,
+    plan: unwrapJson(row.plan),
+    checkpoint: unwrapJson(row.checkpoint),
+  }));
 }
 
 function deleteConversion(name) {

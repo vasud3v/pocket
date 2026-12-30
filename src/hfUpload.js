@@ -197,7 +197,11 @@ function register(app) {
     const account = pool.get(file.account_id);
     if (!account) return false;
     // A checkpoint means the job was already segmented: keep the plan it used.
-    const plan = (row && row.plan) || derivativePlan({
+    let rawPlan = row && row.plan;
+    for (let i = 0; i < 10 && typeof rawPlan === 'string'; i++) {
+      try { rawPlan = JSON.parse(rawPlan); } catch { rawPlan = null; break; }
+    }
+    const plan = (rawPlan && typeof rawPlan === 'object' && rawPlan.kind) ? rawPlan : derivativePlan({
       mime: file.mime,
       originalName: file.original_name,
       size: file.size,
