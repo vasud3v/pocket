@@ -2178,25 +2178,33 @@ if (!config.nodeMode) {
 // knows which ones nobody holds any more (a cancelled run, a killed runner), so
 // this needs no signal handling and no shutdown step: whatever was in flight is
 // simply free again, with its finished segments still in storage.
-if (!config.nodeMode) {
+// Recover and drain conversion_jobs across hub AND spokes (claimConversion()
+// uses an atomic conditional PATCH so two nodes can never claim the same job).
+// Spokes skip claiming while running an active Vault transfer so downloads win.
+const enableConversionSweep = !config.nodeMode || Number(process.env.DERIVATIVE_CONCURRENCY) > 0;
+if (enableConversionSweep) {
   let resuming = false;
   const resumeTick = async () => {
     if (resuming) return;
-    // Offload mode: pending rows belong to the GPU conversion worker. This
-    // process claiming them would drag the encode back onto the runner the
-    // offload flag exists to protect.
     if (config.derivativeOffload) return;
+    if (config.nodeMode) {
+      try {
+        const vs = require('./src/vault/worker').getVaultWorkerStats();
+        if (vs && vs.active > 0) return;
+      } catch { /* ignore */ }
+    }
     resuming = true;
     try {
-      await require('./src/derivative').resumePending(5);
+      await require('./src/derivative').resumePending(config.nodeMode ? 1 : 5);
     } catch (err) {
       console.warn('conversion resume sweep failed:', err.message);
     } finally {
       resuming = false;
     }
   };
-  setTimeout(() => { resumeTick(); }, 10 * 1000).unref();
-  setInterval(resumeTick, 5 * 60 * 1000).unref();
+  const sweepMs = config.nodeMode ? 60 * 1000 : 2 * 60 * 1000;
+  setTimeout(() => { resumeTick(); }, 15 * 1000).unref();
+  setInterval(resumeTick, sweepMs).unref();
 }
 
 if (require.main === module) {
