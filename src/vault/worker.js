@@ -321,6 +321,7 @@ async function processTransfer(transfer, deps = {}) {
     let sourceOpts = {
       url: transfer.source_url,
       preferredName: transfer.requested_name || null,
+      downloadAll: true,
       maxBytes: Number(transfer.max_bytes) || Number.MAX_SAFE_INTEGER,
       partSize,
       concurrency: rangeConcurrency,
@@ -417,6 +418,93 @@ async function readTorrentBuffer(src) {
       await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: knownTotal })).catch(() => {});
     }
     await beat({ state: 'uploading', bytesFetched: 0 });
+
+    // Multi-file torrent: download, upload, and delete each file sequentially
+    // so runner disk usage stays bounded even for huge multi-video packs.
+    if (source && source.mode === 'multi' && Array.isArray(source.files) && source.files.length) {
+      let cumulativeBytes = 0;
+      let finalized = null;
+      for (let i = 0; i < source.files.length; i++) {
+        if (effectiveSignal.aborted) {
+          throw new VaultError('cancelled', 'Transfer cancelled.', { retryable: false });
+        }
+        const entry = source.files[i];
+        const isLast = i === source.files.length - 1;
+        const originalName = entry.filename || `file-${i + 1}`;
+        const ext = extensionOf(originalName);
+        const fileName = await uniqueFileName(db, ext);
+        const fileId = crypto.randomUUID();
+        const objectKey = `vault/${transfer.owner_hash}/${transfer.item_id}/${fileId}${ext}`;
+        const mime = entry.mime || 'application/octet-stream';
+        await db.vaultCreateTransferFile({
+          id: fileId, transferId, itemId: transfer.item_id, fileName,
+          originalName, mime, size: 0, objectKey, state: 'pending',
+        });
+        const entryUploader = createVaultUploader({
+          ownerHash: transfer.owner_hash, itemId: transfer.item_id, fileId,
+          mime, ext, objectKey, storage, partSize,
+          concurrency: partConcurrency, signal: effectiveSignal, putImpl: deps.putImpl,
+        });
+        entryUploader.setLimit(Math.max(1, sourceOpts.maxBytes - cumulativeBytes));
+        let entryResult;
+        try {
+          const entryStream = entry.createStream(effectiveSignal);
+          entryResult = await pumpStream(
+            { stream: entryStream, totalSize: entry.size },
+            entryUploader,
+            (fileBytes) => onBytes(cumulativeBytes + fileBytes),
+          );
+        } catch (err) {
+          await entryUploader.abort().catch(() => {});
+          throw err;
+        } finally {
+          try { if (typeof entry.cleanupFile === 'function') entry.cleanupFile(); } catch { /* ignore */ }
+        }
+        const fileSize = entryResult.size || entry.size || 0;
+        cumulativeBytes += fileSize;
+        if (!isLast) {
+          await db.saveFile({
+            name: fileName,
+            ownerHash: transfer.owner_hash,
+            originalName,
+            mime,
+            size: fileSize,
+            storage: 'hf',
+            accountId: entryResult.accountId || null,
+            objectKey: entryResult.key || objectKey,
+            status: 'ready',
+            visibility: 'private',
+            vaultItemId: transfer.item_id,
+          });
+          onBytes(cumulativeBytes);
+        } else {
+          try { source.close(); } catch { /* ignore */ }
+          try { await beat({ bytesFetched: cumulativeBytes, state: 'finalizing' }); } catch { /* finalize checks cancel */ }
+          finalized = await queue.finalizeTransfer({
+            transferId, worker: workerId, fileName, ownerHash: transfer.owner_hash,
+            originalName, mime, size: fileSize, objectKey: entryResult.key || objectKey,
+            accountId: entryResult.accountId || null, sha256: null,
+          });
+          if (!finalized) {
+            await db.vaultHeartbeatTransfer(transferId, workerId, Date.now() + leaseMs, { bytesFetched: cumulativeBytes }).catch(() => {});
+            await queue.failTransfer({ transferId, code: 'cancelled', message: 'Transfer cancelled.', retry: false, backoffMs: 0 });
+            stopCancelPoll();
+            return { status: 'cancelled' };
+          }
+          if (typeof db.vaultUpdateItem === 'function') {
+            await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: cumulativeBytes })).catch(() => {});
+          }
+        }
+      }
+      try {
+        await db.vaultEvent(transfer.owner_hash, {
+          itemId: transfer.item_id, transferId, type: 'ready',
+          data: { bytes: cumulativeBytes, mode: 'multi', files: source.files.length },
+        });
+      } catch { /* best effort */ }
+      stopCancelPoll();
+      return { status: 'done', file: finalized && finalized.file, transfer: finalized && finalized.transfer };
+    }
 
     const originalName = transfer.requested_name || source.filename || 'vault-file';
     const ext = extensionOf(originalName) || extensionOf(source.filename || '');

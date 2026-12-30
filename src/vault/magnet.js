@@ -280,6 +280,7 @@ async function openMagnetSource(options = {}) {
     totalMs = envInt('VAULT_FETCH_TOTAL_MS', 60 * 60 * 1000),
     metadataMs = envInt('VAULT_MAGNET_METADATA_MS', 60000),
     preferredName = null,
+    downloadAll = false,
     WebTorrent: InjectedClient = null,
     trackers = null,
   } = options;
@@ -382,6 +383,128 @@ async function openMagnetSource(options = {}) {
   if (!files.length) {
     cleanup();
     throw new VaultError('empty_file', 'The torrent has no files to save.');
+  }
+
+  // Multi-file "download all" mode: expose every eligible (non-junk, non-blocked)
+  // file so the worker can download, upload, and delete each file sequentially
+  // without filling the runner disk.
+  if (downloadAll) {
+    const eligible = filterTorrentFiles(files);
+    if (!eligible.length) {
+      cleanup();
+      throw new VaultError('source_rejected', 'The torrent contains only blocked or unsupported files.');
+    }
+    if (eligible.length > 1) {
+      for (const f of files) {
+        try { f.deselect(); } catch { /* ignore */ }
+      }
+      const deduped = deduplicateFilenames(eligible);
+      const fitting = [];
+      let budget = maxBytes;
+      for (const entry of deduped) {
+        const size = Number(entry.file.length) || 0;
+        if (size <= 0 || size > budget) continue;
+        fitting.push(entry);
+        budget -= size;
+      }
+      if (!fitting.length) {
+        cleanup();
+        throw new VaultError('too_large', 'The files in this torrent are larger than the allowed size.');
+      }
+      const totalSize = fitting.reduce((sum, e) => sum + (Number(e.file.length) || 0), 0);
+      const entries = fitting.map(({ file: f, filename }) => {
+        const mime = mimeForName(filename) || mimeForName(f.name);
+        const size = Number(f.length) || 0;
+        const cleanupFile = () => {
+          try { f.deselect(); } catch { /* ignore */ }
+          if (workDir && f.path) {
+            const full = path.join(workDir, f.path);
+            try { fs.rmSync(full, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }); } catch { /* ignore */ }
+          }
+        };
+        const createStream = (entrySignal) => {
+          const effSignal = entrySignal || signal;
+          for (const other of files) {
+            if (other !== f) {
+              try { other.deselect(); } catch { /* ignore */ }
+            }
+          }
+          try { f.select(1); } catch { /* default priority is fine */ }
+          let rs = null;
+          let idleTimer = null;
+          let totalTimer = null;
+          let consumed = 0;
+          let streamError = null;
+          const stopStream = (err) => {
+            if (!streamError) streamError = err;
+            try { if (rs) rs.destroy(err); } catch { /* ignore */ }
+          };
+          const onAbort = () => stopStream(new VaultError('cancelled', 'Transfer cancelled.', { retryable: false }));
+          const clearTimers = () => {
+            if (idleTimer) clearTimeout(idleTimer);
+            if (totalTimer) clearTimeout(totalTimer);
+            idleTimer = null;
+            totalTimer = null;
+          };
+          const touch = () => {
+            if (!idleMs) return;
+            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer = setTimeout(
+              () => stopStream(new VaultError('source_unavailable', 'Torrent download stalled.', { retryable: true })),
+              idleMs,
+            );
+            if (idleTimer.unref) idleTimer.unref();
+          };
+          return (async function* () {
+            touch();
+            totalTimer = setTimeout(
+              () => stopStream(new VaultError('source_unavailable', 'Torrent download timed out.', { retryable: true })),
+              remainingMs(),
+            );
+            if (totalTimer.unref) totalTimer.unref();
+            if (effSignal) {
+              if (effSignal.aborted) onAbort();
+              else effSignal.addEventListener('abort', onAbort, { once: true });
+            }
+            try {
+              if (streamError) throw streamError;
+              rs = f.createReadStream();
+              rs.on('error', () => { /* surfaced by for-await */ });
+              for await (const chunk of rs) {
+                touch();
+                consumed += chunk.length;
+                if (consumed > maxBytes) {
+                  throw new VaultError('too_large', 'The file in this torrent is larger than the allowed size.');
+                }
+                yield chunk;
+              }
+              if (streamError) throw streamError;
+            } catch (err) {
+              if (err instanceof VaultError) throw err;
+              throw streamError || new VaultError('source_unavailable', 'The torrent download stopped before it finished.', { retryable: true });
+            } finally {
+              clearTimers();
+              if (effSignal) effSignal.removeEventListener('abort', onAbort);
+              try { if (rs) rs.destroy(); } catch { /* ignore */ }
+              cleanupFile();
+            }
+          })();
+        };
+        return { filename, mime, size, createStream, cleanupFile };
+      });
+      return {
+        mode: 'multi',
+        files: entries,
+        totalSize,
+        fileCount: entries.length,
+        skippedCount: files.length - entries.length,
+        filename: (parsed.name ? sanitizeFilename(parsed.name) : entries[0].filename),
+        mime: entries[0].mime,
+        get numPeers() { return Number(torrent.numPeers) || 0; },
+        get downloadSpeed() { return Number(torrent.downloadSpeed) || 0; },
+        close: cleanup,
+      };
+    }
   }
 
   const chosen = pickFile(files, preferredName);

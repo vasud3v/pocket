@@ -1153,9 +1153,90 @@
     return base.slice(idx + 1).slice(0, 4).toUpperCase();
   }
 
+  function pickAlbumDialog(albums, opts) {
+    var options = opts || {};
+    var dialog = $('albumPickerDialog');
+    if (!dialog) return Promise.resolve(null);
+    var titleEl = $('albumPickerTitle');
+    var subEl = $('albumPickerSub');
+    var warnEl = $('albumPickerWarn');
+    var searchEl = $('albumPickerSearch');
+    var listEl = $('albumPickerList');
+    var emptyEl = $('albumPickerEmpty');
+    var closeBtn = $('albumPickerClose');
+    var cancelBtn = $('albumPickerCancel');
+    if (titleEl) titleEl.textContent = options.title || 'Add to album';
+    if (subEl) subEl.textContent = options.sub || '';
+    if (warnEl) {
+      warnEl.textContent = options.warn || '';
+      warnEl.hidden = !options.warn;
+    }
+    if (searchEl) searchEl.value = '';
+
+    return new Promise(function (resolve) {
+      var done = false;
+      var filtered = albums.slice();
+      function finish(choice) {
+        if (done) return;
+        done = true;
+        closeBtn.removeEventListener('click', onCancel);
+        cancelBtn.removeEventListener('click', onCancel);
+        dialog.removeEventListener('cancel', onCancel);
+        dialog.removeEventListener('click', onBackdrop);
+        searchEl.removeEventListener('input', onInput);
+        searchEl.removeEventListener('keydown', onKey);
+        if (dialog.open) dialog.close();
+        resolve(choice || null);
+      }
+      function render() {
+        var q = String(searchEl.value || '').trim().toLowerCase();
+        filtered = q ? albums.filter(function (a) {
+          return String(a.title || '').toLowerCase().indexOf(q) !== -1
+            || String(a.short || '').toLowerCase().indexOf(q) !== -1;
+        }) : albums.slice();
+        listEl.replaceChildren();
+        filtered.forEach(function (a) {
+          var count = Number(a.fileCount ?? a.count ?? (Array.isArray(a.files) ? a.files.length : 0));
+          var meta = (Number.isFinite(count) ? count + (count === 1 ? ' file · ' : ' files · ') : '') + a.short;
+          var btn = el('button', { type: 'button', class: 'album-picker-option' }, [
+            el('span', { class: 'album-picker-name', text: a.title || a.short }),
+            el('span', { class: 'album-picker-meta', text: meta }),
+          ]);
+          btn.addEventListener('click', function () { finish(a); });
+          listEl.appendChild(el('li', { attrs: { role: 'option' } }, [btn]));
+        });
+        emptyEl.hidden = filtered.length > 0;
+      }
+      function onInput() { render(); }
+      function onKey(e) {
+        if (e.key === 'Enter' && filtered.length) {
+          e.preventDefault();
+          finish(filtered[0]);
+        }
+      }
+      function onCancel(e) {
+        if (e && e.preventDefault) e.preventDefault();
+        finish(null);
+      }
+      function onBackdrop(e) {
+        if (e.target === dialog) finish(null);
+      }
+      render();
+      closeBtn.addEventListener('click', onCancel);
+      cancelBtn.addEventListener('click', onCancel);
+      dialog.addEventListener('cancel', onCancel);
+      dialog.addEventListener('click', onBackdrop);
+      searchEl.addEventListener('input', onInput);
+      searchEl.addEventListener('keydown', onKey);
+      if (!dialog.open) dialog.showModal();
+      setTimeout(function () { try { searchEl.focus(); } catch (e) { /* noop */ } }, 10);
+    });
+  }
+
   function createItemRow(item) {
+    var hasMulti = item.files && item.files.length > 1;
     var file = item.files && item.files.length ? item.files[0] : null;
-    var ext = fileExtension(file && file.name) || fileExtension(item.title) || 'FILE';
+    var ext = hasMulti ? 'PACK' : (fileExtension(file && file.name) || fileExtension(item.title) || 'FILE');
     var isTrash = state.tab === 'trash';
     var kind = mediaKindOf(item, file);
 
@@ -1163,9 +1244,10 @@
     var name = el('h3', { class: 'item-name', text: item.title, attrs: { title: item.title } });
 
     var metaParts = [];
+    if (hasMulti) metaParts.push(item.files.length + ' files');
     if (item.totalBytes != null) metaParts.push(formatBytes(item.totalBytes));
     else if (file && file.size != null) metaParts.push(formatBytes(file.size));
-    if (file && file.mime) metaParts.push(file.mime);
+    if (!hasMulti && file && file.mime) metaParts.push(file.mime);
     var dateStr = isTrash ? formatDateTime(item.deletedAt) : formatDate(item.createdAt);
     if (dateStr) metaParts.push((isTrash ? 'Trashed ' : 'Added ') + dateStr);
 
@@ -1195,15 +1277,51 @@
 
     var actions = el('div', { class: 'item-actions' });
     var canUseFile = Boolean(file && file.name) && !isTrash && item.status !== 'takedown' && item.status !== 'failed';
-    if (canUseFile && kind) {
-      var playBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('play'), document.createTextNode('Play')]);
-      playBtn.addEventListener('click', function () { openPlayer(item, file); });
-      actions.appendChild(playBtn);
-    }
-    if (canUseFile) {
-      var dlBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('download'), document.createTextNode('Download')]);
-      dlBtn.addEventListener('click', function () { downloadItem(item, file, dlBtn); });
-      actions.appendChild(dlBtn);
+    var subList = null;
+    if (canUseFile && hasMulti) {
+      subList = el('ul', { class: 'item-subfiles', attrs: { hidden: '' } });
+      item.files.forEach(function (sf) {
+        var sfKind = mediaKindOf(item, sf);
+        var sfTitle = (sf.raw && sf.raw.original_name) || sf.originalName || sf.name || 'file';
+        var sfMeta = [];
+        if (sf.size != null) sfMeta.push(formatBytes(sf.size));
+        if (sf.mime) sfMeta.push(sf.mime);
+        var sfActions = el('div', { class: 'item-subfile-actions' });
+        if (sfKind) {
+          var sfPlay = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('play'), document.createTextNode('Play')]);
+          sfPlay.addEventListener('click', function () { openPlayer(item, sf); });
+          sfActions.appendChild(sfPlay);
+        }
+        var sfDl = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('download'), document.createTextNode('Download')]);
+        sfDl.addEventListener('click', function () { downloadItem(item, sf, sfDl); });
+        sfActions.appendChild(sfDl);
+        subList.appendChild(el('li', { class: 'item-subfile' }, [
+          el('div', { class: 'item-subfile-info' }, [
+            el('span', { class: 'item-subfile-name', text: sfTitle, attrs: { title: sfTitle } }),
+            el('span', { class: 'item-subfile-meta', text: sfMeta.join(' · ') }),
+          ]),
+          sfActions,
+        ]));
+      });
+      var filesBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'Files (' + item.files.length + ')' });
+      filesBtn.setAttribute('aria-expanded', 'false');
+      filesBtn.addEventListener('click', function () {
+        var open = subList.hidden;
+        subList.hidden = !open;
+        filesBtn.setAttribute('aria-expanded', String(open));
+      });
+      actions.appendChild(filesBtn);
+    } else {
+      if (canUseFile && kind) {
+        var playBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('play'), document.createTextNode('Play')]);
+        playBtn.addEventListener('click', function () { openPlayer(item, file); });
+        actions.appendChild(playBtn);
+      }
+      if (canUseFile) {
+        var dlBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('download'), document.createTextNode('Download')]);
+        dlBtn.addEventListener('click', function () { downloadItem(item, file, dlBtn); });
+        actions.appendChild(dlBtn);
+      }
     }
     if (isTrash) {
       var restoreBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('restore'), document.createTextNode('Restore')]);
@@ -1236,13 +1354,12 @@
               announce('Create an album first from the Albums page.', 'bad');
               return;
             }
-            var menu = albums.map(function (a, i) { return (i + 1) + '. ' + a.title + ' (' + a.short + ')'; }).join('\n');
-            var choice = window.prompt('This will make “' + item.title + '” PUBLIC and add it to an album.\n\n' + menu + '\n\nEnter number or short code:');
-            if (choice === null) return;
-            var raw = String(choice).trim();
-            var idx = /^\d+$/.test(raw) ? Number(raw) - 1 : -1;
-            var target = (idx >= 0 && albums[idx]) || albums.find(function (a) { return String(a.short).toLowerCase() === raw.toLowerCase(); });
-            if (!target) { announce('Album not found.', 'bad'); return; }
+            var target = await pickAlbumDialog(albums, {
+              title: 'Publish to album',
+              sub: item.title,
+              warn: 'This will make “' + item.title + '” PUBLIC so anyone with the album link can view it.',
+            });
+            if (!target) return;
             pubBtn.disabled = true;
             var res = await api('/api/vault/items/' + encodeURIComponent(item.id) + '/publish', {
               method: 'POST',
@@ -1263,7 +1380,9 @@
       actions.appendChild(trashBtn);
     }
 
-    return el('li', { class: 'item', dataset: { id: item.id || '' } }, [tile, main, actions]);
+    var rowChildren = [tile, main, actions];
+    if (subList) rowChildren.push(subList);
+    return el('li', { class: 'item', dataset: { id: item.id || '' } }, rowChildren);
   }
 
   function itemSignature(items) {
@@ -1560,6 +1679,11 @@
     if (!stage) return;
     if (player.media) {
       try {
+        if (player.media.plyr && typeof player.media.plyr.destroy === 'function') {
+          player.media.plyr.destroy();
+        }
+      } catch (e) { /* noop */ }
+      try {
         player.media.pause();
         player.media.removeAttribute('src');
         player.media.load();
@@ -1573,6 +1697,7 @@
     var media;
     if (kind === 'video') {
       media = document.createElement('video');
+      media.className = 'plyr-player';
       media.setAttribute('playsinline', '');
       media.setAttribute('controls', '');
       media.setAttribute('preload', 'metadata');
@@ -1596,7 +1721,7 @@
     player.retryUsed = false;
     clearPlayerTimer();
     hidePlayerError();
-    $('playerTitle').textContent = item.title;
+    $('playerTitle').textContent = (file && (file.originalName || (file.raw && file.raw.original_name))) || item.title;
     var meta = [];
     if (file.mime) meta.push(file.mime);
     if (file.size != null) meta.push(formatBytes(file.size));
@@ -1672,6 +1797,9 @@
       $('playerStage').replaceChildren(media);
       media.src = ticket.url;
       try { media.load(); } catch (e) { /* noop */ }
+      if (player.mediaKind === 'video' && window.MewPlayer && typeof window.MewPlayer.scan === 'function') {
+        try { window.MewPlayer.scan($('playerStage')); } catch (e) { /* keep native controls */ }
+      }
 
       // If a browser allows autoplay we can start even before metadata arrives.
       if (!ticket.expiresAt) scheduleTicketRefresh(token);

@@ -2077,13 +2077,74 @@
         if (moveAlbum) {
           const albums = Array.isArray(data.albums) ? data.albums : [];
           if (!albums.length) { toast('Create an album first from the Albums page.', 'bad'); return; }
-          const menu = albums.map((a, i) => `${i + 1}. ${a.title} (${a.short})`).join('\n');
-          const choice = window.prompt(`Move to which album?\n${menu}\n\nEnter number or short code:`);
-          if (choice === null) return;
-          const raw = String(choice).trim();
-          const idx = /^\d+$/.test(raw) ? Number(raw) - 1 : -1;
-          const target = (idx >= 0 && albums[idx]) || albums.find(a => String(a.short).toLowerCase() === raw.toLowerCase());
-          if (!target) { toast('Album not found.', 'bad'); return; }
+          const target = await new Promise(resolve => {
+            const dialog = document.createElement('dialog');
+            dialog.style.cssText = 'width:min(460px,calc(100% - 32px));max-height:calc(100dvh - 32px);padding:0;border:1px solid var(--border,#d8cde2);border-radius:calc(var(--radius,10px) + 6px);background:var(--card,#fff);color:var(--card-foreground,#1f1726);box-shadow:0 24px 70px rgba(0,0,0,.35);';
+            dialog.innerHTML = `
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:18px 20px 12px;">
+                <div>
+                  <h2 style="margin:0;font-size:17px;line-height:1.3;">Move to album</h2>
+                  <p style="margin:4px 0 0;font-size:12.5px;color:var(--muted-foreground,#6b5d78);overflow-wrap:anywhere;">${esc(moveAlbum.dataset.moveAlbum)}</p>
+                </div>
+                <button type="button" data-ap-close style="padding:6px 10px;border:1px solid var(--border,#d8cde2);border-radius:var(--radius,8px);background:transparent;color:inherit;cursor:pointer;font-size:13px;">Close</button>
+              </div>
+              <div style="padding:0 20px 12px;display:grid;gap:10px;">
+                <input type="search" data-ap-search placeholder="Search albums by name or code…" autocomplete="off" style="width:100%;box-sizing:border-box;min-height:40px;padding:8px 12px;border:1px solid var(--border,#d8cde2);border-radius:var(--radius,8px);background:var(--background,#faf7fc);color:inherit;font:inherit;font-size:14px;">
+                <ul data-ap-list style="list-style:none;margin:0;padding:0;max-height:min(48vh,320px);overflow-y:auto;display:grid;gap:6px;"></ul>
+                <p data-ap-empty hidden style="margin:8px 0;text-align:center;font-size:13px;color:var(--muted-foreground,#6b5d78);">No albums match your search.</p>
+              </div>
+              <div style="display:flex;justify-content:flex-end;padding:0 20px 18px;">
+                <button type="button" data-ap-cancel style="padding:8px 14px;border:1px solid var(--border,#d8cde2);border-radius:var(--radius,8px);background:transparent;color:inherit;cursor:pointer;font-size:13px;">Cancel</button>
+              </div>`;
+            document.body.appendChild(dialog);
+            const searchEl = dialog.querySelector('[data-ap-search]');
+            const listEl = dialog.querySelector('[data-ap-list]');
+            const emptyEl = dialog.querySelector('[data-ap-empty]');
+            let filtered = albums.slice();
+            let done = false;
+            const finish = val => {
+              if (done) return;
+              done = true;
+              if (dialog.open) dialog.close();
+              dialog.remove();
+              resolve(val || null);
+            };
+            const renderList = () => {
+              const q = String(searchEl.value || '').trim().toLowerCase();
+              filtered = q ? albums.filter(a =>
+                String(a.title || '').toLowerCase().includes(q)
+                || String(a.short || '').toLowerCase().includes(q)
+              ) : albums.slice();
+              listEl.innerHTML = '';
+              for (const a of filtered) {
+                const count = Number(a.fileCount ?? a.count ?? (Array.isArray(a.files) ? a.files.length : 0));
+                const meta = `${Number.isFinite(count) ? `${count} ${count === 1 ? 'file' : 'files'} · ` : ''}${a.short}`;
+                const li = document.createElement('li');
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.style.cssText = 'width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--border,#d8cde2);border-radius:var(--radius,8px);background:var(--background,#faf7fc);color:inherit;text-align:left;cursor:pointer;font:inherit;';
+                btn.innerHTML = `<span style="font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.title || a.short)}</span><span style="flex:none;font-size:12px;color:var(--muted-foreground,#6b5d78);font-variant-numeric:tabular-nums;">${esc(meta)}</span>`;
+                btn.addEventListener('click', () => finish(a));
+                btn.addEventListener('mouseenter', () => { btn.style.borderColor = 'var(--primary,#8b5cf6)'; });
+                btn.addEventListener('mouseleave', () => { btn.style.borderColor = 'var(--border,#d8cde2)'; });
+                li.appendChild(btn);
+                listEl.appendChild(li);
+              }
+              emptyEl.hidden = filtered.length > 0;
+            };
+            renderList();
+            searchEl.addEventListener('input', renderList);
+            searchEl.addEventListener('keydown', e => {
+              if (e.key === 'Enter' && filtered.length) { e.preventDefault(); finish(filtered[0]); }
+            });
+            dialog.querySelector('[data-ap-close]').addEventListener('click', () => finish(null));
+            dialog.querySelector('[data-ap-cancel]').addEventListener('click', () => finish(null));
+            dialog.addEventListener('cancel', e => { e.preventDefault(); finish(null); });
+            dialog.addEventListener('click', e => { if (e.target === dialog) finish(null); });
+            dialog.showModal();
+            setTimeout(() => { try { searchEl.focus(); } catch { /* noop */ } }, 10);
+          });
+          if (!target) return;
           moveAlbum.disabled = true;
           try {
             const body = new FormData();
