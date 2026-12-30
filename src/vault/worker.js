@@ -488,19 +488,32 @@ async function readTorrentBuffer(src) {
         return { status: 'done', file: finalized.file, transfer: finalized.transfer };
       }
 
+      const skippedFiles = [];
+      let lastFileErr = null;
       for (let p = 0; p < pendingIndices.length; p++) {
         const i = pendingIndices[p];
         if (effectiveSignal.aborted) {
           throw new VaultError('cancelled', 'Transfer cancelled.', { retryable: false });
         }
         const entry = source.files[i];
-        const isLast = p === pendingIndices.length - 1;
         const originalName = entry.filename || `file-${i + 1}`;
-        const fileNote = `File ${i + 1} of ${source.files.length} · ${originalName}`;
-        await beat({ state: 'uploading', bytesFetched: cumulativeBytes, statusNote: fileNote });
+        const peerInfo = () => {
+          const peers = Number(source.numPeers) || 0;
+          const spd = Number(source.downloadSpeed) || 0;
+          const spdStr = spd >= 1024 * 1024
+            ? `${(spd / (1024 * 1024)).toFixed(1)} MB/s`
+            : spd >= 1024 ? `${Math.round(spd / 1024)} KB/s` : '';
+          const parts = [`File ${i + 1} of ${source.files.length} · ${originalName}`];
+          if (peers > 0 || spdStr) parts.push([`${peers} ${peers === 1 ? 'peer' : 'peers'}`, spdStr].filter(Boolean).join(' · '));
+          if (skippedFiles.length) parts.push(`${skippedFiles.length} skipped`);
+          return parts.join(' · ');
+        };
+        await beat({ state: 'uploading', bytesFetched: cumulativeBytes, statusNote: peerInfo() });
         const remainingBudget = sourceOpts.maxBytes - cumulativeBytes;
         if (Number(entry.size) > 0 && Number(entry.size) > remainingBudget) {
-          throw new VaultError('too_large', 'Remaining files exceed the allowed size for this plan.', { retryable: false });
+          skippedFiles.push(originalName);
+          lastFileErr = new VaultError('too_large', 'Remaining files exceed the allowed size for this plan.', { retryable: false });
+          continue;
         }
         const ext = extensionOf(originalName);
         const fileName = await uniqueFileName(db, ext);
@@ -527,50 +540,77 @@ async function readTorrentBuffer(src) {
           );
         } catch (err) {
           await entryUploader.abort().catch(() => {});
-          throw err;
+          // Fatal cancel / lease loss always aborts the whole transfer.
+          if (effectiveSignal.aborted || (err && (err.code === 'cancelled' || err.code === 'lease_lost'))) {
+            throw err;
+          }
+          // Per-file stall/corrupt/empty error: skip this file and automatically
+          // continue to the remaining files in the pack.
+          const isSkippable = !err || ['source_unavailable', 'empty_file', 'integrity_error', 'storage_unavailable'].includes(err.code);
+          if (!isSkippable) throw err;
+          console.warn(`[vault] skipping file ${i + 1}/${source.files.length} (${originalName}): ${err && err.message}`);
+          skippedFiles.push(originalName);
+          lastFileErr = err;
+          continue;
         } finally {
           try { if (typeof entry.cleanupFile === 'function') entry.cleanupFile(); } catch { /* ignore */ }
         }
         const fileSize = entryResult.size || entry.size || 0;
         cumulativeBytes += fileSize;
-        if (!isLast) {
-          await db.recordFile({
-            name: fileName,
-            ownerHash: transfer.owner_hash,
-            originalName,
-            mime,
-            size: fileSize,
-            storage: 'hf',
-            accountId: entryResult.accountId || null,
-            objectKey: entryResult.key || objectKey,
-            status: 'ready',
-            visibility: 'private',
-            vaultItemId: transfer.item_id,
-          });
-          onBytes(cumulativeBytes);
-        } else {
-          try { source.close(); } catch { /* ignore */ }
-          try { await beat({ bytesFetched: cumulativeBytes, state: 'finalizing', statusNote: null }); } catch { /* finalize checks cancel */ }
-          finalized = await queue.finalizeTransfer({
-            transferId, worker: workerId, fileName, ownerHash: transfer.owner_hash,
-            originalName, mime, size: fileSize, objectKey: entryResult.key || objectKey,
-            accountId: entryResult.accountId || null, sha256: null,
-          });
-          if (!finalized) {
-            await db.vaultHeartbeatTransfer(transferId, workerId, Date.now() + leaseMs, { bytesFetched: cumulativeBytes }).catch(() => {});
-            await queue.failTransfer({ transferId, code: 'cancelled', message: 'Transfer cancelled.', retry: false, backoffMs: 0 });
-            stopCancelPoll();
-            return { status: 'cancelled' };
-          }
-          if (typeof db.vaultUpdateItem === 'function') {
-            await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: cumulativeBytes })).catch(() => {});
-          }
-        }
+        await db.recordFile({
+          name: fileName,
+          ownerHash: transfer.owner_hash,
+          originalName,
+          mime,
+          size: fileSize,
+          storage: 'hf',
+          accountId: entryResult.accountId || null,
+          objectKey: entryResult.key || objectKey,
+          status: 'ready',
+          visibility: 'private',
+          vaultItemId: transfer.item_id,
+        });
+        lastCompletedFile = {
+          name: fileName,
+          original_name: originalName,
+          mime,
+          size: fileSize,
+          object_key: entryResult.key || objectKey,
+          account_id: entryResult.accountId || null,
+        };
+        onBytes(cumulativeBytes);
+      }
+
+      try { source.close(); } catch { /* ignore */ }
+      if (!lastCompletedFile) {
+        throw lastFileErr || new VaultError('source_unavailable', 'No files in this torrent could be downloaded.', { retryable: true });
+      }
+      try { await beat({ bytesFetched: cumulativeBytes, state: 'finalizing', statusNote: null }); } catch { /* finalize checks cancel */ }
+      finalized = await queue.finalizeTransfer({
+        transferId,
+        worker: workerId,
+        fileName: lastCompletedFile.name,
+        ownerHash: transfer.owner_hash,
+        originalName: lastCompletedFile.original_name || 'vault-file',
+        mime: lastCompletedFile.mime || 'application/octet-stream',
+        size: Number(lastCompletedFile.size) || 0,
+        objectKey: lastCompletedFile.object_key || null,
+        accountId: lastCompletedFile.account_id || null,
+        sha256: null,
+      });
+      if (!finalized) {
+        await db.vaultHeartbeatTransfer(transferId, workerId, Date.now() + leaseMs, { bytesFetched: cumulativeBytes }).catch(() => {});
+        await queue.failTransfer({ transferId, code: 'cancelled', message: 'Transfer cancelled.', retry: false, backoffMs: 0 });
+        stopCancelPoll();
+        return { status: 'cancelled' };
+      }
+      if (typeof db.vaultUpdateItem === 'function') {
+        await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: cumulativeBytes })).catch(() => {});
       }
       try {
         await db.vaultEvent(transfer.owner_hash, {
           itemId: transfer.item_id, transferId, type: 'ready',
-          data: { bytes: cumulativeBytes, mode: 'multi', files: source.files.length, resumedSkipped: skippedExisting },
+          data: { bytes: cumulativeBytes, mode: 'multi', files: source.files.length, resumedSkipped: skippedExisting, failedSkipped: skippedFiles.length },
         });
       } catch { /* best effort */ }
       stopCancelPoll();
