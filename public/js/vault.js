@@ -1413,58 +1413,187 @@
     var titleEl = $('albumPickerTitle');
     var subEl = $('albumPickerSub');
     var warnEl = $('albumPickerWarn');
+    var filesSection = $('albumPickerFilesSection');
+    var selSummaryEl = $('albumPickerSelSummary');
+    var filtersWrap = $('albumPickerFilters');
+    var fileSearchEl = $('albumPickerFileSearch');
+    var selectShownBtn = $('albumPickerSelectShown');
+    var clearSelBtn = $('albumPickerClearSel');
+    var filesListEl = $('albumPickerFilesList');
+    var filesEmptyEl = $('albumPickerFilesEmpty');
+    var albumStepLabel = $('albumPickerAlbumStepLabel');
     var searchEl = $('albumPickerSearch');
     var listEl = $('albumPickerList');
     var emptyEl = $('albumPickerEmpty');
     var closeBtn = $('albumPickerClose');
     var cancelBtn = $('albumPickerCancel');
-    if (titleEl) titleEl.textContent = options.title || 'Add to album';
+    var confirmBtn = $('albumPickerConfirm');
+
+    var packFiles = Array.isArray(options.files) ? options.files.filter(function (f) { return f && f.name; }) : [];
+    var showFiles = packFiles.length > 1;
+    dialog.classList.toggle('is-single', !showFiles);
+    if (filesSection) filesSection.hidden = !showFiles;
+    if (albumStepLabel) albumStepLabel.textContent = showFiles ? '2. Choose album' : 'Choose album';
+    if (titleEl) titleEl.textContent = options.title || 'Move to album';
     if (subEl) subEl.textContent = options.sub || '';
     if (warnEl) {
       warnEl.textContent = options.warn || '';
       warnEl.hidden = !options.warn;
     }
     if (searchEl) searchEl.value = '';
+    if (fileSearchEl) fileSearchEl.value = '';
+
+    function kindOf(f) {
+      var k = mediaKindOf(options.item || null, f);
+      return (k === 'video' || k === 'image') ? k : 'other';
+    }
+
+    var counts = { all: packFiles.length, video: 0, image: 0, other: 0 };
+    packFiles.forEach(function (f) { counts[kindOf(f)] += 1; });
+    if (filtersWrap) {
+      filtersWrap.querySelectorAll('[data-ap-filter]').forEach(function (chip) {
+        var key = chip.getAttribute('data-ap-filter');
+        var label = key === 'all' ? 'All' : key === 'video' ? 'Videos' : key === 'image' ? 'Images' : 'Other';
+        chip.textContent = label + ' (' + (counts[key] || 0) + ')';
+        chip.classList.toggle('is-active', key === 'all');
+        chip.hidden = key !== 'all' && !counts[key];
+      });
+    }
+
+    var selectedFiles = new Set(packFiles.map(function (f) { return f.name; }));
+    var selectedAlbum = null;
+    var activeFilter = 'all';
 
     return new Promise(function (resolve) {
       var done = false;
-      var filtered = albums.slice();
-      function finish(choice) {
-        if (done) return;
-        done = true;
-        closeBtn.removeEventListener('click', onCancel);
-        cancelBtn.removeEventListener('click', onCancel);
-        dialog.removeEventListener('cancel', onCancel);
-        dialog.removeEventListener('click', onBackdrop);
-        searchEl.removeEventListener('input', onInput);
-        searchEl.removeEventListener('keydown', onKey);
-        if (dialog.open) dialog.close();
-        resolve(choice || null);
+      var filteredAlbums = albums.slice();
+      var visibleFiles = packFiles.slice();
+
+      function syncSummary() {
+        var bytes = 0;
+        packFiles.forEach(function (f) {
+          if (selectedFiles.has(f.name)) bytes += Number(f.size) || 0;
+        });
+        if (selSummaryEl) {
+          selSummaryEl.textContent = selectedFiles.size + ' of ' + packFiles.length + ' selected' + (bytes > 0 ? ' · ' + formatBytes(bytes) : '');
+        }
+        var canConfirm = Boolean(selectedAlbum && (!showFiles || selectedFiles.size > 0));
+        if (confirmBtn) {
+          confirmBtn.disabled = !canConfirm;
+          if (!selectedAlbum) confirmBtn.textContent = 'Select an album';
+          else if (showFiles && !selectedFiles.size) confirmBtn.textContent = 'Select files';
+          else if (showFiles) confirmBtn.textContent = 'Move ' + selectedFiles.size + (selectedFiles.size === 1 ? ' file' : ' files') + ' to album';
+          else confirmBtn.textContent = 'Move to album';
+        }
       }
-      function render() {
+
+      function renderFiles() {
+        if (!showFiles || !filesListEl) return;
+        var fq = String((fileSearchEl && fileSearchEl.value) || '').trim().toLowerCase();
+        visibleFiles = packFiles.filter(function (f) {
+          if (activeFilter !== 'all' && kindOf(f) !== activeFilter) return false;
+          if (!fq) return true;
+          var label = String(fileDisplayName(f) || f.name || '').toLowerCase();
+          return label.indexOf(fq) !== -1;
+        });
+        filesListEl.replaceChildren();
+        visibleFiles.forEach(function (f) {
+          var k = kindOf(f);
+          var checked = selectedFiles.has(f.name);
+          var cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = checked;
+          var row = el('label', { class: 'album-picker-file-row' + (checked ? ' is-selected' : '') }, [
+            cb,
+            el('span', { class: 'ap-kind-badge is-' + k, text: k === 'video' ? 'VID' : k === 'image' ? 'IMG' : 'FILE' }),
+            el('span', { class: 'ap-file-name', text: fileDisplayName(f) || f.name, attrs: { title: fileDisplayName(f) || f.name } }),
+            el('span', { class: 'ap-file-size', text: f.size != null ? formatBytes(f.size) : '' }),
+          ]);
+          cb.addEventListener('change', function () {
+            if (cb.checked) selectedFiles.add(f.name);
+            else selectedFiles.delete(f.name);
+            row.classList.toggle('is-selected', cb.checked);
+            syncSummary();
+          });
+          filesListEl.appendChild(el('li', {}, [row]));
+        });
+        if (filesEmptyEl) filesEmptyEl.hidden = visibleFiles.length > 0;
+        syncSummary();
+      }
+
+      function renderAlbums() {
         var q = String(searchEl.value || '').trim().toLowerCase();
-        filtered = q ? albums.filter(function (a) {
+        filteredAlbums = q ? albums.filter(function (a) {
           return String(a.title || '').toLowerCase().indexOf(q) !== -1
             || String(a.short || '').toLowerCase().indexOf(q) !== -1;
         }) : albums.slice();
         listEl.replaceChildren();
-        filtered.forEach(function (a) {
+        filteredAlbums.forEach(function (a) {
           var count = Number(a.fileCount ?? a.count ?? (Array.isArray(a.files) ? a.files.length : 0));
-          var meta = (Number.isFinite(count) ? count + (count === 1 ? ' file · ' : ' files · ') : '') + a.short;
-          var btn = el('button', { type: 'button', class: 'album-picker-option' }, [
+          var isSel = selectedAlbum && selectedAlbum.short === a.short;
+          var meta = (isSel ? '✓ ' : '') + (Number.isFinite(count) ? count + (count === 1 ? ' file · ' : ' files · ') : '') + a.short;
+          var btn = el('button', { type: 'button', class: 'album-picker-option' + (isSel ? ' is-selected' : '') }, [
             el('span', { class: 'album-picker-name', text: a.title || a.short }),
             el('span', { class: 'album-picker-meta', text: meta }),
           ]);
-          btn.addEventListener('click', function () { finish(a); });
-          listEl.appendChild(el('li', { attrs: { role: 'option' } }, [btn]));
+          btn.addEventListener('click', function () {
+            selectedAlbum = a;
+            renderAlbums();
+            syncSummary();
+          });
+          listEl.appendChild(el('li', { attrs: { role: 'option', 'aria-selected': String(Boolean(isSel)) } }, [btn]));
         });
-        emptyEl.hidden = filtered.length > 0;
+        emptyEl.hidden = filteredAlbums.length > 0;
+        syncSummary();
       }
-      function onInput() { render(); }
-      function onKey(e) {
-        if (e.key === 'Enter' && filtered.length) {
+
+      function finish(result) {
+        if (done) return;
+        done = true;
+        closeBtn.removeEventListener('click', onCancel);
+        cancelBtn.removeEventListener('click', onCancel);
+        if (confirmBtn) confirmBtn.removeEventListener('click', onConfirm);
+        dialog.removeEventListener('cancel', onCancel);
+        dialog.removeEventListener('click', onBackdrop);
+        searchEl.removeEventListener('input', onAlbumInput);
+        searchEl.removeEventListener('keydown', onAlbumKey);
+        if (fileSearchEl) fileSearchEl.removeEventListener('input', onFileInput);
+        if (filtersWrap) filtersWrap.removeEventListener('click', onFilterClick);
+        if (selectShownBtn) selectShownBtn.removeEventListener('click', onSelectShown);
+        if (clearSelBtn) clearSelBtn.removeEventListener('click', onClearSel);
+        if (dialog.open) dialog.close();
+        resolve(result || null);
+      }
+      function onConfirm() {
+        if (!selectedAlbum) return;
+        if (showFiles && !selectedFiles.size) return;
+        finish({ album: selectedAlbum, fileNames: showFiles ? Array.from(selectedFiles) : null });
+      }
+      function onAlbumInput() { renderAlbums(); }
+      function onFileInput() { renderFiles(); }
+      function onFilterClick(e) {
+        var chip = e.target.closest('[data-ap-filter]');
+        if (!chip) return;
+        activeFilter = chip.getAttribute('data-ap-filter') || 'all';
+        filtersWrap.querySelectorAll('[data-ap-filter]').forEach(function (c) {
+          c.classList.toggle('is-active', c === chip);
+        });
+        renderFiles();
+      }
+      function onSelectShown() {
+        visibleFiles.forEach(function (f) { selectedFiles.add(f.name); });
+        renderFiles();
+      }
+      function onClearSel() {
+        selectedFiles.clear();
+        renderFiles();
+      }
+      function onAlbumKey(e) {
+        if (e.key === 'Enter' && filteredAlbums.length) {
           e.preventDefault();
-          finish(filtered[0]);
+          selectedAlbum = filteredAlbums[0];
+          renderAlbums();
+          syncSummary();
         }
       }
       function onCancel(e) {
@@ -1474,15 +1603,22 @@
       function onBackdrop(e) {
         if (e.target === dialog) finish(null);
       }
-      render();
+
+      if (showFiles) renderFiles();
+      renderAlbums();
       closeBtn.addEventListener('click', onCancel);
       cancelBtn.addEventListener('click', onCancel);
+      if (confirmBtn) confirmBtn.addEventListener('click', onConfirm);
       dialog.addEventListener('cancel', onCancel);
       dialog.addEventListener('click', onBackdrop);
-      searchEl.addEventListener('input', onInput);
-      searchEl.addEventListener('keydown', onKey);
+      searchEl.addEventListener('input', onAlbumInput);
+      searchEl.addEventListener('keydown', onAlbumKey);
+      if (fileSearchEl) fileSearchEl.addEventListener('input', onFileInput);
+      if (filtersWrap) filtersWrap.addEventListener('click', onFilterClick);
+      if (selectShownBtn) selectShownBtn.addEventListener('click', onSelectShown);
+      if (clearSelBtn) clearSelBtn.addEventListener('click', onClearSel);
       if (!dialog.open) dialog.showModal();
-      setTimeout(function () { try { searchEl.focus(); } catch (e) { /* noop */ } }, 10);
+      setTimeout(function () { try { (showFiles && fileSearchEl ? fileSearchEl : searchEl).focus(); } catch (e) { /* noop */ } }, 10);
     });
   }
 
@@ -1580,18 +1716,31 @@
               announce('Create an album first from the Albums page.', 'bad');
               return;
             }
-            var target = await pickAlbumDialog(albums, {
-              title: 'Publish to album',
-              sub: item.title,
-              warn: 'This will make “' + item.title + '” PUBLIC so anyone with the album link can view it.',
+            var choice = await pickAlbumDialog(albums, {
+              title: 'Move to album',
+              sub: item.title + (hasMulti ? ' · ' + item.files.length + ' files' : ''),
+              item: item,
+              files: item.files || [],
+              warn: 'Selected files will become PUBLIC so anyone with the album link can view them.',
             });
-            if (!target) return;
+            if (!choice || !choice.album) return;
+            var target = choice.album;
+            var payload = { albumShort: target.short };
+            if (Array.isArray(choice.fileNames) && choice.fileNames.length) {
+              payload.fileNames = choice.fileNames;
+            }
             pubBtn.disabled = true;
             var res = await api('/api/vault/items/' + encodeURIComponent(item.id) + '/publish', {
               method: 'POST',
-              body: JSON.stringify({ albumShort: target.short }),
+              body: JSON.stringify(payload),
             });
-            announce(res && res.albumUrl ? 'Published to “' + target.title + '”.' : 'Published to album.', 'good');
+            var movedCount = (res && Array.isArray(res.files)) ? res.files.length : (payload.fileNames ? payload.fileNames.length : 1);
+            announce(
+              res && res.albumUrl
+                ? 'Moved ' + movedCount + (movedCount === 1 ? ' file' : ' files') + ' to “' + target.title + '”.'
+                : 'Moved to album.',
+              'good'
+            );
             refreshAll();
           } catch (err) {
             announce((err && err.message) || 'Could not publish to album.', 'bad');

@@ -513,9 +513,18 @@ function register(app) {
     if (!item || item.deleted_at || item.status === 'takedown') {
       return vaultError(res, 404, 'not_found', 'Item not found.');
     }
-    const files = await db.vaultItemFiles(item.id, req.vaultOwner);
-    if (!files || !files.length) {
+    const allFiles = await db.vaultItemFiles(item.id, req.vaultOwner);
+    if (!allFiles || !allFiles.length) {
       return vaultError(res, 404, 'not_found', 'No ready files to publish.');
+    }
+    const requestedNames = Array.isArray(req.body && req.body.fileNames)
+      ? new Set(req.body.fileNames.map(n => String(n || '').trim()).filter(Boolean))
+      : null;
+    const files = requestedNames && requestedNames.size > 0
+      ? allFiles.filter(f => requestedNames.has(f.name))
+      : allFiles;
+    if (!files.length) {
+      return vaultError(res, 400, 'invalid_selection', 'Select at least one valid file to move.');
     }
     const albumShort = String((req.body && req.body.albumShort) || '').trim();
     let targetAlbum = null;

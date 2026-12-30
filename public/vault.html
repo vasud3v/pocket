@@ -10,12 +10,12 @@
 <link rel="icon" type="image/png" sizes="512x512" href="/assets/mewpocket-512.png">
 <link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
 <link rel="preload" as="style" href="/styles.css?v=mewpocket-library-10">
-<link rel="preload" as="style" href="/vault.css?v=8">
+<link rel="preload" as="style" href="/vault.css?v=9">
 <link rel="stylesheet" href="/vendor/plyr.css?v=3.7.8">
 <link rel="stylesheet" href="/styles.css?v=mewpocket-library-10">
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-11">
 <link rel="stylesheet" href="/player.css?v=mewpocket-18">
-<link rel="stylesheet" href="/vault.css?v=8">
+<link rel="stylesheet" href="/vault.css?v=9">
 <script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
 <script src="/vendor/hls.min.js?v=1.6.15" defer></script>
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
@@ -279,21 +279,48 @@
 </dialog>
 
 <dialog id="albumPickerDialog" class="album-picker-dialog" aria-labelledby="albumPickerTitle">
-  <div class="confirm-head">
+  <div class="confirm-head album-picker-head">
     <div>
-      <h2 id="albumPickerTitle">Add to album</h2>
+      <h2 id="albumPickerTitle">Move to album</h2>
       <p class="player-sub" id="albumPickerSub"></p>
     </div>
     <button type="button" class="btn ghost small" id="albumPickerClose" aria-label="Close album picker">Close</button>
   </div>
   <div class="album-picker-body">
     <p class="album-picker-warn" id="albumPickerWarn" hidden></p>
-    <input type="search" class="field album-picker-search" id="albumPickerSearch" placeholder="Search albums by name or code…" autocomplete="off" aria-label="Search albums">
-    <ul class="album-picker-list" id="albumPickerList" role="listbox" aria-label="Albums"></ul>
-    <p class="album-picker-empty" id="albumPickerEmpty" hidden>No albums match your search.</p>
+    <div class="album-picker-grid" id="albumPickerGrid">
+      <section class="album-picker-col" id="albumPickerFilesSection" aria-label="Select files to move" hidden>
+        <div class="album-picker-col-head">
+          <span class="album-picker-label">1. Select files</span>
+          <span class="album-picker-count" id="albumPickerSelSummary">0 selected</span>
+        </div>
+        <div class="album-picker-filters" id="albumPickerFilters" role="tablist" aria-label="Filter files by type">
+          <button type="button" class="ap-chip is-active" data-ap-filter="all">All</button>
+          <button type="button" class="ap-chip" data-ap-filter="video">Videos</button>
+          <button type="button" class="ap-chip" data-ap-filter="image">Images</button>
+          <button type="button" class="ap-chip" data-ap-filter="other">Other</button>
+        </div>
+        <div class="album-picker-tools">
+          <input type="search" class="field album-picker-file-search" id="albumPickerFileSearch" placeholder="Filter files by name…" autocomplete="off" aria-label="Filter files by name">
+          <button type="button" class="btn quiet small" id="albumPickerSelectShown">Select shown</button>
+          <button type="button" class="btn quiet small" id="albumPickerClearSel">Clear</button>
+        </div>
+        <ul class="album-picker-files" id="albumPickerFilesList" aria-label="Files in pack"></ul>
+        <p class="album-picker-empty" id="albumPickerFilesEmpty" hidden>No files match this filter.</p>
+      </section>
+      <section class="album-picker-col" aria-label="Choose destination album">
+        <div class="album-picker-col-head">
+          <span class="album-picker-label" id="albumPickerAlbumStepLabel">2. Choose album</span>
+        </div>
+        <input type="search" class="field album-picker-search" id="albumPickerSearch" placeholder="Search albums by name or code…" autocomplete="off" aria-label="Search albums">
+        <ul class="album-picker-list" id="albumPickerList" role="listbox" aria-label="Albums"></ul>
+        <p class="album-picker-empty" id="albumPickerEmpty" hidden>No albums match your search.</p>
+      </section>
+    </div>
   </div>
-  <div class="confirm-actions">
+  <div class="confirm-actions album-picker-actions">
     <button type="button" class="btn ghost" id="albumPickerCancel">Cancel</button>
+    <button type="button" class="btn primary" id="albumPickerConfirm" disabled>Move to album</button>
   </div>
 </dialog>
 
