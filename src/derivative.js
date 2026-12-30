@@ -1572,7 +1572,9 @@ async function resumePending(limit = 5) {
       if (queued) break;
     }
     if (!queued) {
-      Promise.resolve().then(() => db.setConversionState(row.name, 'failed', { lastError: 'no storage accepted the job' })).catch(() => {});
+      // Never poison a shared queue row just because *this* worker lacks the
+      // storage driver or hasn't registered hfUpload yet; another node (or this
+      // node after boot finishes) can still pick it up.
       continue;
     }
     restarted.push(row.name);
