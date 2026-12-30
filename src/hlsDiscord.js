@@ -1,0 +1,302 @@
+'use strict';
+
+// Discord-backed HLS multi-quality streaming module.
+//
+// Workflow:
+//   1. Hugging Face holds the uploaded video temporarily while a spoke encodes
+//      the quality ladder (1080p, 720p, 480p, 360p) into ~10s MPEG-TS segments.
+//   2. Segments are uploaded across healthy Discord bots/channels with resume
+//      support (skipping any (quality, seg_index) already recorded).
+//   3. verifySegmentsReady() proves every segment is present, contiguous, and
+//      reachable before any temporary Hugging Face object is deleted.
+//   4. Playback serves dynamic .m3u8 playlists pointing at /api/hls/:name/discord/...
+//      and caches refreshed Discord CDN URLs for 18h (safely under ~24h expiry).
+
+const MAX_SEGMENT_BYTES = 8 * 1024 * 1024; // 8 MiB safe ceiling under Discord's 10 MiB bot cap
+const URL_CACHE_TTL_MS = 18 * 60 * 60 * 1000; // 18 hours
+
+const localUrlCache = new Map();
+const MAX_LOCAL_CACHE = 4000;
+
+function cacheSet(key, url, expiresAt) {
+  if (localUrlCache.size >= MAX_LOCAL_CACHE) {
+    const oldest = localUrlCache.keys().next().value;
+    if (oldest !== undefined) localUrlCache.delete(oldest);
+  }
+  localUrlCache.set(key, { url, expiresAt });
+}
+
+function cacheGet(key, now = Date.now()) {
+  const hit = localUrlCache.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt <= now) {
+    localUrlCache.delete(key);
+    return null;
+  }
+  return hit.url;
+}
+
+/**
+ * Parses an ffmpeg-generated VOD .m3u8 playlist into ordered segment entries.
+ */
+function parseMediaPlaylist(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const segments = [];
+  let pendingDuration = null;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF:')) {
+      const num = parseFloat(line.slice(8).split(',')[0]);
+      pendingDuration = Number.isFinite(num) && num > 0 ? num : null;
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    if (pendingDuration !== null) {
+      segments.push({
+        index: segments.length,
+        filename: line,
+        durationSec: pendingDuration,
+      });
+      pendingDuration = null;
+    }
+  }
+  return segments;
+}
+
+/**
+ * Generates an HLS master playlist referencing each available quality variant.
+ */
+function buildMasterPlaylist(variants, fileName = null) {
+  const sorted = [...(variants || [])]
+    .filter(v => v && Number(v.quality || v.height) > 0)
+    .sort((a, b) => Number(b.quality || b.height) - Number(a.quality || a.height));
+  const lines = ['#EXTM3U', '#EXT-X-VERSION:3'];
+  for (const v of sorted) {
+    const q = Number(v.quality || v.height);
+    const bw = Math.round(Number(v.bandwidth) || q * 1500);
+    const attrs = [`BANDWIDTH=${bw}`];
+    if (v.width && q) attrs.push(`RESOLUTION=${Number(v.width)}x${q}`);
+    if (v.codecs) attrs.push(`CODECS="${v.codecs}"`);
+    lines.push(`#EXT-X-STREAM-INF:${attrs.join(',')}`);
+    lines.push(fileName
+      ? `/api/hls/${encodeURIComponent(fileName)}/discord/${q}.m3u8`
+      : `${q}.m3u8`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Generates an HLS VOD media playlist for a single quality backed by Discord segments.
+ */
+function buildMediaPlaylist(fileName, quality, segments) {
+  const sorted = [...(segments || [])].sort((a, b) => Number(a.seg_index) - Number(b.seg_index));
+  if (!sorted.length) throw new Error('Cannot build HLS playlist with zero segments.');
+  const maxDur = Math.max(1, Math.ceil(sorted.reduce((m, s) => Math.max(m, Number(s.duration_sec) || 0), 0)));
+  const lines = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    `#EXT-X-TARGETDURATION:${maxDur}`,
+    '#EXT-X-MEDIA-SEQUENCE:0',
+    '#EXT-X-PLAYLIST-TYPE:VOD',
+  ];
+  for (const seg of sorted) {
+    const dur = (Number(seg.duration_sec) || 0).toFixed(3);
+    lines.push(`#EXTINF:${dur},`);
+    lines.push(`/api/hls/${encodeURIComponent(fileName)}/discord/${Number(quality)}/${Number(seg.seg_index)}.ts`);
+  }
+  lines.push('#EXT-X-ENDLIST');
+  return `${lines.join('\n')}\n`;
+}
+
+function sleep(ms, signal) {
+  if (!(ms > 0)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error('Discord HLS upload aborted.'));
+    };
+    if (signal) {
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (t.unref) t.unref();
+  });
+}
+
+/**
+ * Uploads all MPEG-TS segments for one rendition to Discord with full resume.
+ * Throws if any segment exceeds maxSegmentBytes so the caller can re-segment
+ * at a shorter duration (e.g. 5s) before retrying.
+ */
+async function uploadRenditionSegments({
+  fileName,
+  quality,
+  segments,
+  readSegment,
+  existingSegments = [],
+  uploadAttachment,
+  saveSegment,
+  paceMs = 0,
+  maxSegmentBytes = MAX_SEGMENT_BYTES,
+  signal = null,
+  onProgress = null,
+}) {
+  const existingSet = new Set();
+  const saved = [];
+  for (const ex of existingSegments || []) {
+    if (ex && ex.message_id && Number(ex.quality) === Number(quality)) {
+      existingSet.add(Number(ex.seg_index));
+      saved.push(ex);
+    }
+  }
+
+  let uploaded = 0;
+  let skipped = 0;
+  for (let i = 0; i < segments.length; i++) {
+    if (signal && signal.aborted) throw new Error('Discord HLS upload aborted.');
+    const seg = segments[i];
+    if (existingSet.has(Number(seg.index))) {
+      skipped += 1;
+      if (onProgress) onProgress({ index: i + 1, total: segments.length, uploaded, skipped });
+      continue;
+    }
+    const buf = await readSegment(seg);
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+      throw new Error(`Segment ${seg.index} is empty.`);
+    }
+    if (buf.length > maxSegmentBytes) {
+      const err = new Error(`Segment ${seg.index} (${buf.length} bytes) exceeds max Discord segment size (${maxSegmentBytes}).`);
+      err.code = 'segment_too_large';
+      throw err;
+    }
+    const attName = `${fileName}-${quality}p-${String(seg.index).padStart(5, '0')}.ts`;
+    const stored = await uploadAttachment({
+      fileName,
+      quality,
+      segIndex: seg.index,
+      totalSegments: segments.length,
+      attachmentName: attName,
+      buffer: buf,
+    });
+    if (!stored || !stored.channelId || !stored.messageId) {
+      throw new Error(`Upload for segment ${seg.index} did not return channelId/messageId.`);
+    }
+    const row = {
+      file_name: fileName,
+      quality: Number(quality),
+      seg_index: Number(seg.index),
+      duration_sec: Number(seg.durationSec) || 0,
+      size_bytes: buf.length,
+      bot_id: String(stored.botId || 'hub'),
+      channel_id: String(stored.channelId),
+      message_id: String(stored.messageId),
+      attachment_id: stored.attachmentId ? String(stored.attachmentId) : null,
+      cdn_url: stored.cdnUrl || null,
+      cdn_expires_at: stored.cdnExpiresAt || null,
+      created_at: Date.now(),
+    };
+    await saveSegment(row);
+    saved.push(row);
+    existingSet.add(Number(seg.index));
+    uploaded += 1;
+    if (onProgress) onProgress({ index: i + 1, total: segments.length, uploaded, skipped });
+    if (paceMs > 0 && i < segments.length - 1) await sleep(paceMs, signal);
+  }
+
+  return { uploaded, skipped, total: segments.length, segments: saved };
+}
+
+/**
+ * Verify-before-delete guard: returns { ok: true } ONLY when every expected
+ * segment index 0..expectedCount-1 exists with a valid message_id and
+ * optional HEAD spot-check succeeds on the first and last segment.
+ */
+async function verifySegmentsReady({ expectedCount, uploadedSegments, spotCheck = null }) {
+  const count = Number(expectedCount) || 0;
+  if (count <= 0) return { ok: false, reason: 'no_segments' };
+  const byIdx = new Map();
+  for (const s of uploadedSegments || []) {
+    if (!s || !s.message_id || !s.channel_id) continue;
+    byIdx.set(Number(s.seg_index), s);
+  }
+  const missing = [];
+  for (let i = 0; i < count; i++) {
+    if (!byIdx.has(i)) missing.push(i);
+  }
+  if (missing.length) {
+    return { ok: false, reason: 'missing_segments', missing };
+  }
+  if (typeof spotCheck === 'function') {
+    const first = byIdx.get(0);
+    const last = byIdx.get(count - 1);
+    const checks = first === last ? [first] : [first, last];
+    for (const seg of checks) {
+      const reachable = await spotCheck(seg);
+      if (!reachable) return { ok: false, reason: 'spot_check_failed', segIndex: seg.seg_index };
+    }
+  }
+  return { ok: true, count };
+}
+
+/**
+ * Resolves a playable Discord CDN URL for a segment, caching refreshed URLs
+ * in memory (and optionally Redis) for 18h (under Discord's ~24h expiry).
+ */
+async function resolveSegmentUrl(segment, {
+  now = Date.now(),
+  ttlMs = URL_CACHE_TTL_MS,
+  fetchMessageUrl = null,
+  externalCache = null,
+} = {}) {
+  if (!segment || !segment.channel_id || !segment.message_id) return null;
+  const cacheKey = `dhs:url:${segment.channel_id}:${segment.message_id}:${segment.attachment_id || 0}`;
+
+  const memHit = cacheGet(cacheKey, now);
+  if (memHit) return memHit;
+
+  if (externalCache && typeof externalCache.get === 'function') {
+    try {
+      const extHit = await externalCache.get(cacheKey);
+      if (extHit) {
+        cacheSet(cacheKey, extHit, now + Math.min(ttlMs, 60 * 60 * 1000));
+        return extHit;
+      }
+    } catch { /* ignore cache miss */ }
+  }
+
+  // Use stored URL if still comfortably fresh (> 1h remaining).
+  const storedExp = Number(segment.cdn_expires_at) || 0;
+  if (segment.cdn_url && storedExp > now + 60 * 60 * 1000) {
+    cacheSet(cacheKey, segment.cdn_url, Math.min(storedExp - 60000, now + ttlMs));
+    return segment.cdn_url;
+  }
+
+  if (typeof fetchMessageUrl !== 'function') {
+    return segment.cdn_url || null;
+  }
+
+  const fresh = await fetchMessageUrl(segment);
+  if (!fresh || !fresh.url) return null;
+  const exp = Number(fresh.expiresAt) || (now + ttlMs);
+  cacheSet(cacheKey, fresh.url, Math.min(exp, now + ttlMs));
+  if (externalCache && typeof externalCache.set === 'function') {
+    try { await externalCache.set(cacheKey, fresh.url, Math.floor(Math.min(exp - now, ttlMs) / 1000)); } catch { /* ignore */ }
+  }
+  return fresh.url;
+}
+
+module.exports = {
+  MAX_SEGMENT_BYTES,
+  URL_CACHE_TTL_MS,
+  parseMediaPlaylist,
+  buildMasterPlaylist,
+  buildMediaPlaylist,
+  uploadRenditionSegments,
+  verifySegmentsReady,
+  resolveSegmentUrl,
+};

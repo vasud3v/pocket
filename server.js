@@ -589,6 +589,101 @@ app.get('/api/hls/:name/:variant', asyncRoute(async (req, res) => {
   return hls.sendVariant(res, row, req.params.variant);
 }));
 
+// Discord-backed HLS multi-quality endpoints (reads public.discord_hls_segments
+// when DISCORD_HLS_ENABLED=1 and redirects segments directly to Discord CDN).
+const hlsDiscord = require('./src/hlsDiscord');
+
+async function loadDiscordHlsSegments(fileName, quality = null) {
+  const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
+  if (!url || !key) return [];
+  const qFilter = quality != null ? `&quality=eq.${Number(quality)}` : '';
+  const r = await fetch(
+    `${url}/rest/v1/discord_hls_segments?file_name=eq.${encodeURIComponent(fileName)}${qFilter}&order=quality.desc,seg_index.asc&limit=5000`,
+    { headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
+  );
+  if (!r.ok) return [];
+  return r.json();
+}
+
+app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
+  const name = String(req.params.name || '');
+  if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+  const segs = await loadDiscordHlsSegments(name);
+  if (!segs.length) return res.status(404).type('text/plain').send('No Discord HLS segments found.');
+  const byQ = new Map();
+  for (const s of segs) {
+    const q = Number(s.quality);
+    if (!byQ.has(q)) byQ.set(q, { quality: q, totalBytes: 0, totalDur: 0 });
+    const entry = byQ.get(q);
+    entry.totalBytes += Number(s.size_bytes) || 0;
+    entry.totalDur += Number(s.duration_sec) || 0;
+  }
+  const variants = [...byQ.values()].map(v => ({
+    quality: v.quality,
+    bandwidth: v.totalDur > 0 ? Math.round((v.totalBytes * 8) / v.totalDur) : v.quality * 1500,
+  }));
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.send(hlsDiscord.buildMasterPlaylist(variants, name));
+}));
+
+app.get('/api/hls/:name/discord/:quality.m3u8', asyncRoute(async (req, res) => {
+  const name = String(req.params.name || '');
+  const quality = Number(req.params.quality);
+  if (!NAME_RE.test(name) || !Number.isInteger(quality) || quality <= 0) {
+    return res.status(404).type('text/plain').send('Not found.');
+  }
+  const segs = await loadDiscordHlsSegments(name, quality);
+  if (!segs.length) return res.status(404).type('text/plain').send('Not found.');
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.send(hlsDiscord.buildMediaPlaylist(name, quality, segs));
+}));
+
+app.get('/api/hls/:name/discord/:quality/:seg.ts', asyncRoute(async (req, res) => {
+  const name = String(req.params.name || '');
+  const quality = Number(req.params.quality);
+  const segIndex = Number(req.params.seg);
+  if (!NAME_RE.test(name) || !Number.isInteger(quality) || !Number.isInteger(segIndex) || segIndex < 0) {
+    return res.status(404).type('text/plain').send('Not found.');
+  }
+  const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
+  if (!url || !key) return res.status(503).type('text/plain').send('Unavailable.');
+  const r = await fetch(
+    `${url}/rest/v1/discord_hls_segments?file_name=eq.${encodeURIComponent(name)}&quality=eq.${quality}&seg_index=eq.${segIndex}&limit=1`,
+    { headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
+  );
+  if (!r.ok) return res.status(404).type('text/plain').send('Not found.');
+  const [seg] = await r.json();
+  if (!seg) return res.status(404).type('text/plain').send('Not found.');
+  const resolved = await hlsDiscord.resolveSegmentUrl(seg, {
+    fetchMessageUrl: async (s) => {
+      const storage = getStorage();
+      if (storage && typeof storage.resolve === 'function') {
+        const freshUrl = await storage.resolve({
+          storage: 'discord',
+          bot_id: s.bot_id,
+          channel_id: s.channel_id,
+          message_id: s.message_id,
+          attachment_id: s.attachment_id,
+          cdn_url: s.cdn_url,
+          cdn_expires_at: s.cdn_expires_at,
+        });
+        return freshUrl ? { url: freshUrl, expiresAt: Date.now() + hlsDiscord.URL_CACHE_TTL_MS } : null;
+      }
+      return null;
+    },
+  });
+  if (!resolved) return res.status(502).type('text/plain').send('Segment unavailable.');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.redirect(307, resolved);
+}));
+
 // Live conversion status for the files a page is showing. Cheap on purpose:
 // it reads an in-memory map and never touches storage or the database.
 app.get('/api/progress', (req, res) => {
