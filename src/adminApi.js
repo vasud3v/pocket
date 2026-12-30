@@ -585,6 +585,92 @@ function register(app) {
     res.json({ ok: true });
   }));
 
+  /* ---------------------------- vault admin ----------------------------- */
+
+  async function resolveVaultTarget(raw) {
+    const value = String(raw || '').trim();
+    if (!value) return null;
+    if (typeof db.findUserByName === 'function') {
+      const byName = await db.findUserByName(value);
+      if (byName && byName.userhash) return { owner: byName.userhash, user: byName };
+    }
+    if (/^[a-f0-9]{16,64}$/i.test(value)) return { owner: value, user: null };
+    return null;
+  }
+
+  app.get('/api/admin/vault/plans', asyncRoute(async (_req, res) => {
+    const vaultPlans = require('./vault/plans');
+    const rows = typeof db.vaultPlans === 'function' ? await db.vaultPlans() : [];
+    const list = (Array.isArray(rows) && rows.length ? rows.map(vaultPlans.normalizePlan) : Object.values(vaultPlans.PLANS))
+      .filter(Boolean);
+    res.json({ plans: list });
+  }));
+
+  app.get('/api/admin/vault/membership', asyncRoute(async (req, res) => {
+    const vaultUsage = require('./vault/usage');
+    const target = await resolveVaultTarget(req.query.user || req.query.username || req.query.owner);
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    const membership = await db.vaultMembership(target.owner);
+    const snap = await vaultUsage.snapshot(target.owner);
+    res.json({
+      owner: target.owner,
+      username: target.user ? target.user.username : null,
+      role: target.user ? target.user.role : null,
+      membership,
+      usage: snap,
+    });
+  }));
+
+  app.post('/api/admin/vault/membership', json, asyncRoute(async (req, res) => {
+    const vaultPlans = require('./vault/plans');
+    const vaultUsage = require('./vault/usage');
+    const body = req.body || {};
+    const target = await resolveVaultTarget(body.username || body.user || body.owner || body.ownerUserhash);
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    const planCode = String(body.plan || body.planCode || '').trim();
+    const rows = typeof db.vaultPlans === 'function' ? await db.vaultPlans() : [];
+    const matched = (Array.isArray(rows) ? rows : []).find(r => r && r.code === planCode);
+    let plan = matched ? vaultPlans.normalizePlan(matched) : null;
+    if (!plan) {
+      try { plan = vaultPlans.normalizePlan(vaultPlans.getPlan(planCode)); } catch { plan = null; }
+    }
+    if (!plan) return res.status(400).json({ error: 'Unknown vault plan.' });
+    const now = Date.now();
+    const periodStart = Number.isFinite(Number(body.periodStart)) && Number(body.periodStart) > 0 ? Number(body.periodStart) : now;
+    const periodEnd = Number.isFinite(Number(body.periodEnd)) && Number(body.periodEnd) > periodStart
+      ? Number(body.periodEnd)
+      : now + 30 * 24 * 60 * 60 * 1000;
+    const status = body.status === 'inactive' ? 'inactive' : 'active';
+    const actor = (req.user && req.user.username) || (req.user && req.user.userhash) || 'admin';
+    const membership = await db.vaultSetMembership({
+      ownerHash: target.owner,
+      planCode: plan.code,
+      status,
+      periodStart,
+      periodEnd,
+      source: 'admin',
+      grantedBy: actor,
+    });
+    if (typeof db.vaultEvent === 'function') {
+      await db.vaultEvent(target.owner, {
+        type: 'admin.membership',
+        data: { plan: plan.code, status, periodStart, periodEnd, actor },
+      }).catch(() => {});
+    }
+    record(req, 'admin.vault.membership', {
+      user: target.user ? target.user.username : target.owner.slice(0, 12),
+      plan: plan.code,
+      status,
+    });
+    const usage = await vaultUsage.snapshot(target.owner, { now });
+    res.json({
+      owner: target.owner,
+      username: target.user ? target.user.username : null,
+      membership,
+      usage,
+    });
+  }));
+
   // Structured audit endpoint for the console (process-local ring buffer).
   app.use('/api/admin', (error, _req, res, _next) => {
     console.error('admin api error:', error);

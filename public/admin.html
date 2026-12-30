@@ -215,6 +215,7 @@
           <button type="button" data-tab="nodes">Nodes</button>
           <button type="button" data-tab="discord_bots">Discord bots</button>
           <button type="button" data-tab="upload_journal">Journal</button>
+          <button type="button" data-tab="vault">Vault plans</button>
           <button type="button" data-tab="audit">Audit log</button>
           <button type="button" data-tab="settings">Settings</button>
         </nav>
@@ -248,6 +249,8 @@
         <div id="view-audit" class="view" hidden></div>
 
         <div id="view-jobs" class="view" hidden></div>
+
+        <div id="view-vault" class="view" hidden></div>
 
         <div id="view-settings" class="view" hidden>
           <div class="grid-2">
@@ -556,17 +559,23 @@
       const isSettings = tab === 'settings';
       const isAudit = tab === 'audit';
       const isJobs = tab === 'jobs';
+      const isVault = tab === 'vault';
       const isTable = Boolean(TABLES[tab]);
       $('view-overview').hidden = tab !== 'overview';
       $('view-settings').hidden = !isSettings;
       $('view-audit').hidden = !isAudit;
       $('view-jobs').hidden = !isJobs;
+      $('view-vault').hidden = !isVault;
       $('view-table').hidden = !isTable;
 
       if (isJobs) {
         $('viewTitle').textContent = 'Jobs & batches';
         $('viewLede').textContent = 'Queue health, retries, bot distribution and batch progress.';
         await loadJobs();
+      } else if (isVault) {
+        $('viewTitle').textContent = 'Vault plans';
+        $('viewLede').textContent = 'Check a user’s current vault plan and grant or revoke access.';
+        await loadVault();
       } else if (isAudit) {
         $('viewTitle').textContent = 'Audit log';
         $('viewLede').textContent = 'Recent operator actions. Oldest entries roll off after 250 events.';
@@ -585,6 +594,112 @@
         $('viewLede').textContent = cfg.lede;
         $('tableTitle').textContent = cfg.title;
         await loadTable(tab);
+      }
+    }
+
+    async function loadVault() {
+      const host = $('view-vault');
+      try {
+        const data = await api('/api/admin/vault/plans');
+        const list = data.plans || [];
+        const options = list.map(p => `<option value="${esc(p.code)}">${esc(p.displayName || p.code)} (${esc(p.code)})</option>`).join('');
+        const planRows = list.map(p => `<tr>
+          <td class="mono">${esc(p.code)}</td>
+          <td>${esc(p.displayName || p.code)}</td>
+          <td>${human(Number(p.storageBytes) || 0)}</td>
+          <td>${human(Number(p.monthlyFetchBytes) || 0)}</td>
+          <td>${human(Number(p.maxFileBytes) || 0)}</td>
+          <td>${esc(p.maxActiveTransfers)}</td>
+        </tr>`).join('');
+        host.innerHTML = `
+          <div class="panel">
+            <div class="panel-head"><h3>Manage user membership</h3></div>
+            <div class="panel-body">
+              <form id="vaultForm" style="display:grid;gap:12px;max-width:520px">
+                <div class="field-row">
+                  <label for="vaultUser">Username or userhash</label>
+                  <input id="vaultUser" type="text" placeholder="e.g. apunlegendhai" required>
+                </div>
+                <div class="field-row">
+                  <label for="vaultPlan">Plan</label>
+                  <select id="vaultPlan">${options}</select>
+                </div>
+                <div class="field-row">
+                  <label for="vaultDuration">Duration</label>
+                  <select id="vaultDuration">
+                    <option value="30d">30 days</option>
+                    <option value="365d">1 year</option>
+                    <option value="perm">Permanent (2100)</option>
+                  </select>
+                </div>
+                <div class="field-row">
+                  <label for="vaultStatus">Status</label>
+                  <select id="vaultStatus">
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button id="vaultCheckBtn" class="btn" type="button">Check user</button>
+                  <button class="btn primary" type="submit">Save plan</button>
+                </div>
+                <p id="vaultResult" class="hint" role="status"></p>
+                <p id="vaultError" class="error" role="alert"></p>
+              </form>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>Plan catalog</h3></div>
+            <div class="table-wrap"><table><thead><tr>
+              <th>Code</th><th>Name</th><th>Storage</th><th>Monthly fetch</th><th>Max file</th><th>Active transfers</th>
+            </tr></thead><tbody>${planRows || '<tr><td colspan="6">No plans found.</td></tr>'}</tbody></table></div>
+          </div>`;
+        const renderInfo = (info) => {
+          const plan = (info.usage && info.usage.plan) || {};
+          const end = info.membership && info.membership.period_end ? date(info.membership.period_end) : 'none';
+          const who = info.username ? `${info.username} (${info.owner.slice(0, 10)}…)` : info.owner;
+          $('vaultResult').textContent = `${who} — plan: ${plan.code || 'free'}, status: ${(info.membership && info.membership.status) || 'default'}, expires: ${end}, storage used: ${human((info.usage && info.usage.storageUsedBytes) || 0)}.`;
+        };
+        $('vaultCheckBtn').addEventListener('click', async () => {
+          $('vaultError').textContent = '';
+          const user = $('vaultUser').value.trim();
+          if (!user) { $('vaultError').textContent = 'Enter a username or userhash.'; return; }
+          try {
+            const info = await api(`/api/admin/vault/membership?user=${encodeURIComponent(user)}`);
+            renderInfo(info);
+            if (info.membership && info.membership.plan_code) $('vaultPlan').value = info.membership.plan_code;
+            if (info.membership && info.membership.status) $('vaultStatus').value = info.membership.status;
+          } catch (err) {
+            $('vaultError').textContent = err.message || 'Lookup failed.';
+          }
+        });
+        $('vaultForm').addEventListener('submit', async (event) => {
+          event.preventDefault();
+          $('vaultError').textContent = '';
+          const user = $('vaultUser').value.trim();
+          if (!user) { $('vaultError').textContent = 'Enter a username or userhash.'; return; }
+          const dur = $('vaultDuration').value;
+          const periodEnd = dur === 'perm'
+            ? Date.UTC(2100, 0, 1)
+            : Date.now() + (dur === '365d' ? 365 : 30) * 24 * 60 * 60 * 1000;
+          try {
+            const info = await api('/api/admin/vault/membership', {
+              method: 'POST',
+              body: JSON.stringify({
+                user,
+                plan: $('vaultPlan').value,
+                status: $('vaultStatus').value,
+                periodEnd,
+              }),
+            });
+            renderInfo(info);
+            toast('Vault plan updated.');
+          } catch (err) {
+            $('vaultError').textContent = err.message || 'Update failed.';
+          }
+        });
+      } catch (err) {
+        host.innerHTML = `<div class="panel"><div class="panel-body"><p class="error">${esc(err.message || 'Failed to load vault plans.')}</p></div></div>`;
       }
     }
 
