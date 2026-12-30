@@ -9,6 +9,7 @@ const {
   uploadRenditionSegments,
   verifySegmentsReady,
   resolveSegmentUrl,
+  deleteDiscordHlsMessages,
 } = require('../src/hlsDiscord');
 
 test('parseMediaPlaylist extracts ordered segments and durations', () => {
@@ -124,4 +125,35 @@ test('resolveSegmentUrl refreshes expired URLs and caches results', async () => 
   assert.equal(u1, 'https://fresh-cdn/seg.ts');
   assert.equal(u2, 'https://fresh-cdn/seg.ts');
   assert.equal(fetches, 1);
+
+  let persisted = null;
+  const u3 = await resolveSegmentUrl(seg, {
+    now: 106000,
+    forceRefresh: true,
+    fetchMessageUrl: async () => {
+      fetches += 1;
+      return { url: 'https://refreshed-cdn/seg.ts', expiresAt: 100000 + 7200 * 1000 };
+    },
+    persistUrl: async (_s, url, exp) => { persisted = { url, exp }; },
+  });
+  assert.equal(u3, 'https://refreshed-cdn/seg.ts');
+  assert.equal(fetches, 2);
+  assert.equal(persisted.url, 'https://refreshed-cdn/seg.ts');
+});
+
+test('deleteDiscordHlsMessages deduplicates shared message IDs and counts failures', async () => {
+  const removed = [];
+  const res = await deleteDiscordHlsMessages([
+    { channel_id: 'c1', message_id: 'm1' },
+    { channel_id: 'c1', message_id: 'm1' }, // duplicate
+    { channel_id: 'c1', message_id: 'm2' },
+  ], {
+    paceMs: 0,
+    removeMessage: async (s) => {
+      removed.push(s.message_id);
+      if (s.message_id === 'm2') throw new Error('gone');
+    },
+  });
+  assert.deepEqual(removed, ['m1', 'm2']);
+  assert.deepEqual(res, { deleted: 1, failed: 1, total: 2 });
 });

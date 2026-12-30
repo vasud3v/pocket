@@ -250,30 +250,36 @@ async function verifySegmentsReady({ expectedCount, uploadedSegments, spotCheck 
 async function resolveSegmentUrl(segment, {
   now = Date.now(),
   ttlMs = URL_CACHE_TTL_MS,
+  forceRefresh = false,
   fetchMessageUrl = null,
   externalCache = null,
+  persistUrl = null,
 } = {}) {
   if (!segment || !segment.channel_id || !segment.message_id) return null;
   const cacheKey = `dhs:url:${segment.channel_id}:${segment.message_id}:${segment.attachment_id || 0}`;
 
-  const memHit = cacheGet(cacheKey, now);
-  if (memHit) return memHit;
+  if (forceRefresh) {
+    localUrlCache.delete(cacheKey);
+  } else {
+    const memHit = cacheGet(cacheKey, now);
+    if (memHit) return memHit;
 
-  if (externalCache && typeof externalCache.get === 'function') {
-    try {
-      const extHit = await externalCache.get(cacheKey);
-      if (extHit) {
-        cacheSet(cacheKey, extHit, now + Math.min(ttlMs, 60 * 60 * 1000));
-        return extHit;
-      }
-    } catch { /* ignore cache miss */ }
-  }
+    if (externalCache && typeof externalCache.get === 'function') {
+      try {
+        const extHit = await externalCache.get(cacheKey);
+        if (extHit) {
+          cacheSet(cacheKey, extHit, now + Math.min(ttlMs, 60 * 60 * 1000));
+          return extHit;
+        }
+      } catch { /* ignore cache miss */ }
+    }
 
-  // Use stored URL if still comfortably fresh (> 1h remaining).
-  const storedExp = Number(segment.cdn_expires_at) || 0;
-  if (segment.cdn_url && storedExp > now + 60 * 60 * 1000) {
-    cacheSet(cacheKey, segment.cdn_url, Math.min(storedExp - 60000, now + ttlMs));
-    return segment.cdn_url;
+    // Use stored URL if still comfortably fresh (> 1h remaining).
+    const storedExp = Number(segment.cdn_expires_at) || 0;
+    if (segment.cdn_url && storedExp > now + 60 * 60 * 1000) {
+      cacheSet(cacheKey, segment.cdn_url, Math.min(storedExp - 60000, now + ttlMs));
+      return segment.cdn_url;
+    }
   }
 
   if (typeof fetchMessageUrl !== 'function') {
@@ -287,7 +293,40 @@ async function resolveSegmentUrl(segment, {
   if (externalCache && typeof externalCache.set === 'function') {
     try { await externalCache.set(cacheKey, fresh.url, Math.floor(Math.min(exp - now, ttlMs) / 1000)); } catch { /* ignore */ }
   }
+  if (typeof persistUrl === 'function') {
+    try { await persistUrl(segment, fresh.url, exp); } catch { /* best effort */ }
+  }
   return fresh.url;
+}
+
+/**
+ * Deletes every unique Discord attachment message referenced by a file's HLS
+ * segments so removing a file never orphans Discord messages.
+ */
+async function deleteDiscordHlsMessages(segments, { removeMessage, paceMs = 150, signal = null } = {}) {
+  if (typeof removeMessage !== 'function') return { deleted: 0, failed: 0 };
+  const seen = new Set();
+  const targets = [];
+  for (const s of segments || []) {
+    if (!s || !s.channel_id || !s.message_id) continue;
+    const key = `${s.channel_id}:${s.message_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push(s);
+  }
+  let deleted = 0;
+  let failed = 0;
+  for (let i = 0; i < targets.length; i++) {
+    if (signal && signal.aborted) break;
+    try {
+      await removeMessage(targets[i]);
+      deleted += 1;
+    } catch {
+      failed += 1;
+    }
+    if (paceMs > 0 && i < targets.length - 1) await sleep(paceMs, signal);
+  }
+  return { deleted, failed, total: targets.length };
 }
 
 module.exports = {
@@ -299,4 +338,5 @@ module.exports = {
   uploadRenditionSegments,
   verifySegmentsReady,
   resolveSegmentUrl,
+  deleteDiscordHlsMessages,
 };

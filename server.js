@@ -598,17 +598,35 @@ async function loadDiscordHlsSegments(fileName, quality = null) {
   const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
   if (!url || !key) return [];
   const qFilter = quality != null ? `&quality=eq.${Number(quality)}` : '';
-  const r = await fetch(
-    `${url}/rest/v1/discord_hls_segments?file_name=eq.${encodeURIComponent(fileName)}${qFilter}&order=quality.desc,seg_index.asc&limit=5000`,
-    { headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
-  );
-  if (!r.ok) return [];
-  return r.json();
+  const all = [];
+  const pageSize = 1000;
+  for (let offset = 0; offset < 50000; offset += pageSize) {
+    const r = await fetch(
+      `${url}/rest/v1/discord_hls_segments?file_name=eq.${encodeURIComponent(fileName)}${qFilter}&order=quality.desc,seg_index.asc&limit=${pageSize}&offset=${offset}`,
+      { headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
+    );
+    if (!r.ok) break;
+    const page = await r.json();
+    if (!Array.isArray(page) || !page.length) break;
+    all.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return all;
+}
+
+async function ensurePublicDiscordHlsFile(name, res) {
+  if (!NAME_RE.test(name)) { res.status(404).type('text/plain').send('Not found.'); return null; }
+  const row = await mediaCache.getRow(name, () => db.getFile(name));
+  if (!row || !isPublicFileRow(row) || (row.expires_at && row.expires_at <= Date.now())) {
+    res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
+    return null;
+  }
+  return row;
 }
 
 app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
   const name = String(req.params.name || '');
-  if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+  if (!(await ensurePublicDiscordHlsFile(name, res))) return;
   const segs = await loadDiscordHlsSegments(name);
   if (!segs.length) return res.status(404).type('text/plain').send('No Discord HLS segments found.');
   const byQ = new Map();
@@ -621,6 +639,8 @@ app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
   }
   const variants = [...byQ.values()].map(v => ({
     quality: v.quality,
+    width: Math.max(2, Math.round((v.quality * 16) / 9 / 2) * 2),
+    codecs: 'avc1.640028,mp4a.40.2',
     bandwidth: v.totalDur > 0 ? Math.round((v.totalBytes * 8) / v.totalDur) : v.quality * 1500,
   }));
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
@@ -632,9 +652,8 @@ app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
 app.get('/api/hls/:name/discord/:quality.m3u8', asyncRoute(async (req, res) => {
   const name = String(req.params.name || '');
   const quality = Number(req.params.quality);
-  if (!NAME_RE.test(name) || !Number.isInteger(quality) || quality <= 0) {
-    return res.status(404).type('text/plain').send('Not found.');
-  }
+  if (!Number.isInteger(quality) || quality <= 0) return res.status(404).type('text/plain').send('Not found.');
+  if (!(await ensurePublicDiscordHlsFile(name, res))) return;
   const segs = await loadDiscordHlsSegments(name, quality);
   if (!segs.length) return res.status(404).type('text/plain').send('Not found.');
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
@@ -647,9 +666,10 @@ app.get('/api/hls/:name/discord/:quality/:seg.ts', asyncRoute(async (req, res) =
   const name = String(req.params.name || '');
   const quality = Number(req.params.quality);
   const segIndex = Number(req.params.seg);
-  if (!NAME_RE.test(name) || !Number.isInteger(quality) || !Number.isInteger(segIndex) || segIndex < 0) {
+  if (!Number.isInteger(quality) || !Number.isInteger(segIndex) || segIndex < 0) {
     return res.status(404).type('text/plain').send('Not found.');
   }
+  if (!(await ensurePublicDiscordHlsFile(name, res))) return;
   const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
   const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
   if (!url || !key) return res.status(503).type('text/plain').send('Unavailable.');
@@ -660,7 +680,9 @@ app.get('/api/hls/:name/discord/:quality/:seg.ts', asyncRoute(async (req, res) =
   if (!r.ok) return res.status(404).type('text/plain').send('Not found.');
   const [seg] = await r.json();
   if (!seg) return res.status(404).type('text/plain').send('Not found.');
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   const resolved = await hlsDiscord.resolveSegmentUrl(seg, {
+    forceRefresh,
     fetchMessageUrl: async (s) => {
       const storage = getStorage();
       if (storage && typeof storage.resolve === 'function') {
@@ -670,17 +692,25 @@ app.get('/api/hls/:name/discord/:quality/:seg.ts', asyncRoute(async (req, res) =
           channel_id: s.channel_id,
           message_id: s.message_id,
           attachment_id: s.attachment_id,
-          cdn_url: s.cdn_url,
-          cdn_expires_at: s.cdn_expires_at,
+          cdn_url: forceRefresh ? null : s.cdn_url,
+          cdn_expires_at: forceRefresh ? 0 : s.cdn_expires_at,
         });
         return freshUrl ? { url: freshUrl, expiresAt: Date.now() + hlsDiscord.URL_CACHE_TTL_MS } : null;
       }
       return null;
     },
+    persistUrl: async (s, freshUrl, exp) => {
+      await fetch(`${url}/rest/v1/discord_hls_segments?id=eq.${encodeURIComponent(s.id)}`, {
+        method: 'PATCH',
+        headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cdn_url: freshUrl, cdn_expires_at: exp }),
+        signal: AbortSignal.timeout(5000),
+      });
+    },
   });
   if (!resolved) return res.status(502).type('text/plain').send('Segment unavailable.');
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('Cache-Control', forceRefresh ? 'no-store' : 'public, max-age=3600');
   res.redirect(307, resolved);
 }));
 
