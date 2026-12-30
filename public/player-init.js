@@ -704,11 +704,11 @@
       const tag = (event.target && event.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (event.target && event.target.isContentEditable)) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const modal = document.querySelector('.media-modal video.plyr-player');
+      const modal = document.querySelector('.media-modal video.plyr-player, #playerDialog[open] video.plyr-player, .mwp-player-shell video.plyr-player');
       const video = modal || (document.body.classList.contains('watch-page') ? document.querySelector('video.plyr-player') : null);
       if (!video) return;
       if (video.closest('.plyr') && video.closest('.plyr').querySelector('.mwp-tl')) return;
-      const scope = modal ? modal.closest('.media-modal') : document;
+      const scope = modal ? (modal.closest('.media-modal, #playerDialog, .mwp-player-shell') || document) : document;
       if (typeof event.key !== 'string') return;
       const key = event.key.toLowerCase();
       if (key === 'k') {
@@ -738,9 +738,41 @@
     });
   }
 
+  // Global mount helper: creates a single unified player inside any container
+  // across Dashboard, Albums, Vault, and standalone watch pages.
+  function mount(container, opts = {}) {
+    if (!container) return null;
+    container.classList.add('mwp-player-shell');
+    const video = document.createElement('video');
+    video.className = 'plyr-player';
+    video.setAttribute('controls', '');
+    video.setAttribute('playsinline', '');
+    video.setAttribute('preload', opts.preload || 'metadata');
+    if (opts.fileName) video.dataset.mwpFile = String(opts.fileName);
+    if (opts.hlsUrl) video.dataset.hls = String(opts.hlsUrl);
+    if (opts.ariaLabel) video.setAttribute('aria-label', String(opts.ariaLabel));
+    if (Array.isArray(opts.sources) && opts.sources.length) {
+      for (const s of opts.sources) {
+        if (!s || !s.src) continue;
+        const source = document.createElement('source');
+        source.src = s.src;
+        if (s.type) source.type = s.type;
+        if (s.size) source.setAttribute('size', String(s.size));
+        if (s.codec) source.dataset.codec = String(s.codec);
+        video.appendChild(source);
+      }
+    } else if (opts.src) {
+      video.src = opts.src;
+    }
+    container.replaceChildren(video);
+    const plyr = init(video);
+    return { video, plyr, destroy: () => destroy(video) };
+  }
+
   window.MewPlayer = {
     init,
     scan,
+    mount,
     destroy,
     controls: CONTROLS,
     formatClock,

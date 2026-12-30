@@ -650,11 +650,31 @@
 }
 
 /* --------------------------------------------------------------------------
-   Fullscreen
+   Global Fullscreen Contract — applies identically to Dashboard/Albums modal,
+   Vault dialog, and standalone /watch/:name regardless of parent shell CSS.
    -------------------------------------------------------------------------- */
+.mwp-player-shell {
+  width: 100%;
+  background: #000;
+}
+
 .plyr:fullscreen,
 .plyr--fullscreen-fallback {
-  border-radius: 0;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+  background: #000 !important;
+}
+
+.plyr:fullscreen video,
+.plyr--fullscreen-fallback video {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: contain !important;
 }
 
 .plyr:fullscreen .plyr__controls,
