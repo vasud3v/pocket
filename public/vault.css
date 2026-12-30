@@ -51,15 +51,18 @@
   font-weight: 650;
   line-height: 1.25;
   text-decoration: none;
-  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .15s ease-out;
 }
-.btn:hover {
-  border-color: var(--border);
-  background: var(--accent);
-  color: var(--accent-foreground);
-  text-decoration: none;
+@media (hover: hover) {
+  .btn:hover {
+    border-color: var(--border);
+    background: var(--accent);
+    color: var(--accent-foreground);
+    text-decoration: none;
+  }
 }
-.btn:active { transform: translateY(1px); }
+.btn:not([disabled]):not([aria-busy="true"]):active { transform: scale(0.96); }
 .btn[disabled],
 .btn[aria-busy="true"] { opacity: .55; cursor: not-allowed; transform: none; }
 .btn.primary {
@@ -67,19 +70,23 @@
   background: var(--primary);
   color: var(--primary-foreground);
 }
-.btn.primary:hover {
-  border-color: var(--primary);
-  background: var(--primary-hover);
-  color: var(--primary-foreground);
+@media (hover: hover) {
+  .btn.primary:hover {
+    border-color: var(--primary);
+    background: var(--primary-hover);
+    color: var(--primary-foreground);
+  }
 }
 .btn.ghost {
   border-color: var(--border);
   background: transparent;
   color: var(--ui-link);
 }
-.btn.ghost:hover {
-  background: var(--secondary);
-  color: var(--secondary-foreground);
+@media (hover: hover) {
+  .btn.ghost:hover {
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+  }
 }
 .btn.quiet {
   min-height: 36px;
@@ -88,20 +95,24 @@
   background: transparent;
   color: var(--muted-foreground);
 }
-.btn.quiet:hover {
-  border-color: transparent;
-  background: var(--secondary);
-  color: var(--foreground);
+@media (hover: hover) {
+  .btn.quiet:hover {
+    border-color: transparent;
+    background: var(--secondary);
+    color: var(--foreground);
+  }
 }
 .btn.danger {
   border-color: color-mix(in oklch, var(--destructive) 45%, var(--border));
   background: color-mix(in oklch, var(--destructive) 12%, var(--card));
   color: var(--error-text);
 }
-.btn.danger:hover {
-  border-color: var(--destructive);
-  background: color-mix(in oklch, var(--destructive) 20%, var(--card));
-  color: var(--error-text);
+@media (hover: hover) {
+  .btn.danger:hover {
+    border-color: var(--destructive);
+    background: color-mix(in oklch, var(--destructive) 20%, var(--card));
+    color: var(--error-text);
+  }
 }
 .btn.small { min-height: 36px; padding: 7px 11px; font-size: 13px; }
 .icon { width: 16px; height: 16px; flex: none; }
@@ -137,7 +148,7 @@
   margin-bottom: 8px;
 }
 .usage-label { color: var(--muted-foreground); font-size: 13px; }
-.usage-big { color: var(--foreground); font-size: 21px; font-weight: 650; line-height: 1.15; text-align: right; }
+.usage-big { color: var(--foreground); font-size: 21px; font-weight: 650; line-height: 1.15; text-align: right; font-variant-numeric: tabular-nums; }
 .usage-big small { margin-left: 3px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
 .meter {
   height: 8px;
@@ -197,7 +208,7 @@
   border-color: var(--error-text);
   box-shadow: 0 0 0 3px color-mix(in oklch, var(--error-text) 18%, transparent);
 }
-.add-submit { align-self: end; min-height: 44px; padding-inline: 18px; }
+.add-submit { align-self: start; margin-top: 25px; min-height: 44px; padding-inline: 18px; }
 .add-status { margin-top: 10px; color: var(--muted-foreground); font-size: 13px; }
 .add-status:empty { display: none; }
 
@@ -242,6 +253,7 @@
   margin-top: 7px;
   color: var(--muted-foreground);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .transfer-meta .bad { color: var(--error-text); }
 .transfer-actions { display: flex; align-items: center; gap: 6px; }
@@ -270,8 +282,12 @@
   color: var(--muted-foreground);
   font-size: 13px;
   font-weight: 650;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .15s ease, color .15s ease;
 }
-.tabs button:hover { color: var(--foreground); }
+@media (hover: hover) {
+  .tabs button:hover { color: var(--foreground); }
+}
 .tabs button[aria-selected="true"] {
   background: var(--secondary);
   color: var(--secondary-foreground);
@@ -287,6 +303,7 @@
   color: var(--accent-foreground);
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 .search { position: relative; }
 .search .icon {
@@ -420,7 +437,7 @@
   text-transform: uppercase;
   white-space: nowrap;
 }
-.plan-price { margin: 0; color: var(--foreground); font-size: 24px; font-weight: 650; line-height: 1.15; }
+.plan-price { margin: 0; color: var(--foreground); font-size: 24px; font-weight: 650; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .plan-price small { margin-left: 2px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
 .plan-list { list-style: none; margin: 2px 0 0; padding: 0; display: grid; gap: 6px; color: var(--muted-foreground); font-size: 12.5px; }
 .plan-list li { display: flex; gap: 8px; }
@@ -446,6 +463,7 @@ dialog {
   background: var(--card);
   color: var(--card-foreground);
   box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+  overscroll-behavior: contain;
 }
 dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px); }
 .player-head, .confirm-head {
@@ -514,7 +532,7 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
 @media (max-width: 900px) {
   .add-form { grid-template-columns: 1fr 1fr; }
   .add-form .field-group:first-child { grid-column: 1 / -1; }
-  .add-submit { grid-column: 1 / -1; justify-self: start; }
+  .add-submit { grid-column: 1 / -1; justify-self: start; margin-top: 0; }
   .plan-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
@@ -538,6 +556,7 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
   .toast { bottom: max(14px, env(safe-area-inset-bottom)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .meter.indeterminate > span { animation: none; width: 100% !important; }
-  .toast, .meter > span { transition: none; }
+  .meter.indeterminate > span { animation: none; width: 100% !important; opacity: .65; }
+  .btn, .tabs button, .toast, .meter > span { transition: none; }
+  .btn:not([disabled]):not([aria-busy="true"]):active { transform: none; }
 }
