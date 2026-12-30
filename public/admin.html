@@ -657,7 +657,51 @@
           <div class="panel">
             <div class="panel-head"><h3>HF &rarr; Discord backups</h3></div>
             <div class="panel-body"><p id="backupStatusText" class="hint">Loading backup status…</p></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>HF Vault Orphans</h3></div>
+            <div class="panel-body" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+              <button type="button" class="btn" id="scanOrphansBtn">Scan HF orphans</button>
+              <button type="button" class="btn danger" id="purgeOrphansBtn" hidden>Purge orphans</button>
+              <p id="orphanStatusText" class="hint" style="margin:0;">Scan Hugging Face buckets for unreferenced Vault files.</p>
+            </div>
           </div>`;
+        const scanOrphansBtn = $('scanOrphansBtn');
+        const purgeOrphansBtn = $('purgeOrphansBtn');
+        const orphanText = $('orphanStatusText');
+        if (scanOrphansBtn && orphanText) {
+          scanOrphansBtn.addEventListener('click', async () => {
+            scanOrphansBtn.disabled = true;
+            purgeOrphansBtn.hidden = true;
+            orphanText.textContent = 'Scanning Hugging Face buckets…';
+            try {
+              const s = await api('/api/admin/vault/orphans');
+              const accts = (s.accounts || []).map(a => `${a.id}: ${a.count || 0} objs (${human(a.totalBytes || 0)})`).join(' · ');
+              orphanText.textContent = `${s.totalOrphans || 0} orphan(s) (${human(s.totalOrphanBytes || 0)})${accts ? ' · ' + accts : ''}.`;
+              if (s.totalOrphans > 0) purgeOrphansBtn.hidden = false;
+            } catch (e) {
+              orphanText.textContent = `Scan failed: ${e && e.message || 'error'}`;
+            } finally {
+              scanOrphansBtn.disabled = false;
+            }
+          });
+        }
+        if (purgeOrphansBtn && orphanText) {
+          purgeOrphansBtn.addEventListener('click', async () => {
+            if (!window.confirm('Permanently delete all scanned Hugging Face Vault orphans?')) return;
+            purgeOrphansBtn.disabled = true;
+            orphanText.textContent = 'Purging orphans…';
+            try {
+              const p = await api('/api/admin/vault/orphans/purge', { method: 'POST', body: '{}' });
+              orphanText.textContent = `Deleted ${p.deleted || 0} orphan(s), freed ${human(p.freedBytes || 0)} (${(p.failed || []).length} failed).`;
+              purgeOrphansBtn.hidden = true;
+            } catch (e) {
+              orphanText.textContent = `Purge failed: ${e && e.message || 'error'}`;
+            } finally {
+              purgeOrphansBtn.disabled = false;
+            }
+          });
+        }
         api('/api/admin/backups/status').then(b => {
           const el = $('backupStatusText');
           if (!el) return;

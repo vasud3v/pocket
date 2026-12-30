@@ -1936,12 +1936,13 @@
     return media;
   }
 
-  function openPlayer(item, file) {
+  function openPlayer(item, file, opts) {
     var dialog = $('playerDialog');
     if (!dialog) return;
     player.open = true;
     player.item = item;
     player.file = file;
+    player.autoAdvance = Boolean((opts && opts.autoAdvance) || (player.autoAdvance && !(opts && opts.autoAdvance === false)));
     player.mediaKind = mediaKindOf(item, file) || 'video';
     player.retryUsed = false;
     clearPlayerTimer();
@@ -2031,6 +2032,11 @@
 
       media.addEventListener('waiting', function () {
         // no-op; the native control shows its own spinner
+      });
+
+      media.addEventListener('ended', function () {
+        if (token !== player.seq || !player.open || !player.autoAdvance) return;
+        stepPlayerFile(1);
       });
 
       $('playerStage').replaceChildren(media);
@@ -2237,6 +2243,14 @@
     var torrentBtn = $('torrentUploadBtn');
     var packBackBtn = $('packBackBtn');
     if (packBackBtn) packBackBtn.addEventListener('click', closePackView);
+    var packPlayAllBtn = $('packPlayAllBtn');
+    if (packPlayAllBtn) packPlayAllBtn.addEventListener('click', function () {
+      if (!packView.item) return;
+      var firstVideo = (packView.filtered.length ? packView.filtered : (packView.item.files || []))
+        .find(function (f) { return mediaKindOf(packView.item, f) === 'video'; });
+      if (!firstVideo) { announce('No videos in this view to play.', 'bad'); return; }
+      openPlayer(packView.item, firstVideo, { autoAdvance: true });
+    });
     var packSearch = $('packSearchInput');
     if (packSearch) packSearch.addEventListener('input', function () {
       packView.query = packSearch.value;
