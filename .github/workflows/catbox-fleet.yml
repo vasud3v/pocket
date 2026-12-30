@@ -141,10 +141,9 @@ jobs:
           exit 0
         fi
         node scripts/purge-cdn.js || true
-        if node scripts/verify-deploy.js; then
-          exit 0
-        fi
-        echo "::error::Live site did not serve the freshly deployed assets — check the Worker deploy and cache."
+        # Freshness is verified by the hub leg once the control plane is publicly ready;
+        # during a fleet swap the old hub is already gone, so the site is expected to be
+        # briefly unreachable while the Worker assets are being uploaded.
         exit 0
     - name: "\U0001F511 Expose GitHub Actions cache runtime credentials"
       uses: 'actions/github-script@v9'
@@ -1065,10 +1064,6 @@ jobs:
         if ($LASTEXITCODE -eq 0) {
           Write-Host "Frontend Worker deployed successfully."
           node scripts/purge-cdn.js
-          node scripts/verify-deploy.js
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::Live site did not serve the freshly deployed assets - check the Worker deploy and cache."
-          }
           exit 0
         }
         $text = ($lines -join "`n")
@@ -1300,6 +1295,16 @@ jobs:
           Write-Host "  Metrics   : $env:PUBLIC_BASE_URL/api/metrics"
           Write-Host "  Ops       : $env:PUBLIC_BASE_URL/ops"
           Write-Host '======================================='
+
+          # Verify the live site is actually serving the assets from this checkout
+          # (content-hashed app.js + matching bytes). This runs only after the hub and
+          # tunnel are publicly ready, so a brief fleet-swap outage never trips it.
+          node scripts/verify-deploy.js
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::error::Live site did not serve the freshly deployed assets - check the Worker deploy and cache.'
+          } else {
+            Write-Host 'Fresh deploy verified against the live site.'
+          }
 
           # Keep alive: stream logs, watch both processes, hold the session
           # open. 330 min, not the 360 min job cap: a run killed by the cap
