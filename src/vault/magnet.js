@@ -442,9 +442,13 @@ async function openMagnetSource(options = {}) {
           let totalTimer = null;
           let consumed = 0;
           let streamError = null;
+          let rejectAbort = null;
+          const abortPromise = new Promise((_, reject) => { rejectAbort = reject; });
+          abortPromise.catch(() => {});
           const stopStream = (err) => {
             if (!streamError) streamError = err;
             try { if (rs) rs.destroy(err); } catch { /* ignore */ }
+            if (rejectAbort) { const r = rejectAbort; rejectAbort = null; r(err); }
           };
           const onAbort = () => stopStream(new VaultError('cancelled', 'Transfer cancelled.', { retryable: false }));
           const clearTimers = () => {
@@ -473,11 +477,16 @@ async function openMagnetSource(options = {}) {
               if (effSignal.aborted) onAbort();
               else effSignal.addEventListener('abort', onAbort, { once: true });
             }
+            let iter = null;
             try {
               if (streamError) throw streamError;
               rs = f.createReadStream();
-              rs.on('error', () => { /* surfaced by for-await */ });
-              for await (const chunk of rs) {
+              rs.on('error', () => { /* surfaced by iterator below */ });
+              iter = rs[Symbol.asyncIterator]();
+              while (true) {
+                const next = await Promise.race([iter.next(), abortPromise]);
+                if (next.done) break;
+                const chunk = next.value;
                 touch();
                 consumed += chunk.length;
                 if (consumed > maxBytes) {
@@ -492,6 +501,7 @@ async function openMagnetSource(options = {}) {
             } finally {
               clearTimers();
               if (effSignal) effSignal.removeEventListener('abort', onAbort);
+              try { if (iter && typeof iter.return === 'function') iter.return().catch(() => {}); } catch { /* ignore */ }
               try { if (rs) rs.destroy(); } catch { /* ignore */ }
               cleanupFile();
             }
@@ -540,10 +550,14 @@ async function openMagnetSource(options = {}) {
   let totalTimer = null;
   let consumed = 0;
   let streamError = null;
+  let rejectAbort = null;
+  const abortPromise = new Promise((_, reject) => { rejectAbort = reject; });
+  abortPromise.catch(() => {});
 
   const stopStream = (err) => {
     if (!streamError) streamError = err;
     try { if (rs) rs.destroy(err); } catch { /* ignore */ }
+    if (rejectAbort) { const r = rejectAbort; rejectAbort = null; r(err); }
   };
   const onAbort = () => stopStream(new VaultError('cancelled', 'Transfer cancelled.', { retryable: false }));
   const clearTimers = () => {
@@ -573,11 +587,16 @@ async function openMagnetSource(options = {}) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
+    let iter = null;
     try {
       if (streamError) throw streamError;
       rs = chosen.createReadStream();
-      rs.on('error', () => { /* surfaced by the for-await below */ });
-      for await (const chunk of rs) {
+      rs.on('error', () => { /* surfaced by iterator below */ });
+      iter = rs[Symbol.asyncIterator]();
+      while (true) {
+        const next = await Promise.race([iter.next(), abortPromise]);
+        if (next.done) break;
+        const chunk = next.value;
         touch();
         consumed += chunk.length;
         if (consumed > maxBytes) {
@@ -592,6 +611,7 @@ async function openMagnetSource(options = {}) {
     } finally {
       clearTimers();
       if (signal) signal.removeEventListener('abort', onAbort);
+      try { if (iter && typeof iter.return === 'function') iter.return().catch(() => {}); } catch { /* ignore */ }
       try { if (rs) rs.destroy(); } catch { /* ignore */ }
       cleanup();
     }
