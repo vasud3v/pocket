@@ -67,9 +67,9 @@
         </div>
         <form id="transferForm" class="add-form" novalidate>
           <div class="field-group">
-            <label class="field-label" for="urlInput">File URL or magnet link</label>
-            <input class="field" id="urlInput" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com/video.mp4 or magnet:?xt=urn:btih:…" required aria-describedby="urlHint formErrorText" maxlength="4096">
-            <p class="field-hint" id="urlHint">Direct file links and magnet links work. Pages that need a sign-in, or links that expire, will not work. A torrent with several files saves its largest file.</p>
+            <label class="field-label" for="urlInput">File URL or magnet link(s)</label>
+            <textarea class="field" id="urlInput" name="url" rows="2" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com/video.mp4 or magnet:?xt=urn:btih:… (one per line for batch)" required aria-describedby="urlHint formErrorText" maxlength="20480" style="resize:vertical;min-height:44px;font-family:inherit"></textarea>
+            <p class="field-hint" id="urlHint">Paste one link or several (one per line). Direct file links, .torrent URLs, and magnet links work.</p>
           </div>
           <div class="field-group">
             <label class="field-label" for="nameInput">File name <span class="muted">(optional)</span></label>
@@ -287,6 +287,6 @@
     .catch(function () { /* keep placeholder */ });
 })();
 </script>
-<script src="/js/vault.js?v=3" defer></script>
+<script src="/js/vault.js?v=4" defer></script>
 </body>
 </html>

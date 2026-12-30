@@ -35,7 +35,7 @@ const PLANS = Object.freeze({
     softFetchBytes: 1000 * GiB,
     storageBytes: 1000 * GiB,
     maxFileBytes: 50 * GiB,
-    maxActiveTransfers: 3,
+    maxActiveTransfers: 5,
     deliveryBps: 0,
     priceCents: 0,
   }),

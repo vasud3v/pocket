@@ -17,7 +17,7 @@ const HOUR = 3600 * 1000;
 test('getPlan returns the numeric catalog and rejects unknown names', () => {
   assert.equal(getPlan('free').monthlyFetchBytes, 2 * 1024 ** 3);
   assert.equal(getPlan('plus').maxFileBytes, 20 * 1024 ** 3);
-  assert.equal(getPlan('unlimited').maxActiveTransfers, 3);
+  assert.equal(getPlan('unlimited').maxActiveTransfers, 5);
   assert.equal(getPlan('plus').priceCents, 499);
   assert.throws(() => getPlan('platinum'), (err) => err.code === 'unknown_plan');
 });

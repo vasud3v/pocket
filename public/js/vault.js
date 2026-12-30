@@ -935,30 +935,92 @@
     if (state.formBusy) return;
     var urlInput = $('urlInput');
     var nameInput = $('nameInput');
-    var url = urlInput.value.trim();
+    var rawLines = urlInput.value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+    var seen = {};
+    var uniqueUrls = rawLines.filter(function (u) {
+      if (seen[u]) return false;
+      seen[u] = true;
+      return true;
+    });
+    var url = uniqueUrls[0] || '';
     var name = nameInput.value.trim();
 
     $('formRetry').hidden = true;
     state.formErrorRetry = null;
-    if (!url) {
+    if (!uniqueUrls.length) {
       showFormError('Enter the link of the file you want to add.', null);
       urlInput.focus();
       return;
     }
+
+    function isValidVaultLink(candidate) {
+      if (/^magnet:\?/i.test(candidate)) {
+        return /[?&]xt=urn(:|%3a)bt(ih|mh)(:|%3a)/i.test(candidate)
+          || /[?&]xt=urn(:|%3a)btih(:|%3a)/i.test(decodeURIComponent(candidate));
+      }
+      try {
+        var p = new URL(candidate);
+        return p.protocol === 'http:' || p.protocol === 'https:';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // Batch mode: queue each unique valid link independently without failing the whole batch.
+    if (uniqueUrls.length > 1) {
+      state.formBusy = true;
+      var bBtn = $('transferSubmit');
+      bBtn.disabled = true;
+      bBtn.setAttribute('aria-busy', 'true');
+      $('transferSubmitLabel').textContent = 'Adding ' + uniqueUrls.length + '…';
+      $('addStatus').textContent = '';
+
+      var queued = 0;
+      var duplicates = 0;
+      var failed = 0;
+      var batchSkipped = rawLines.length - uniqueUrls.length;
+      (async function () {
+        for (var i = 0; i < uniqueUrls.length; i++) {
+          var itemUrl = uniqueUrls[i];
+          if (!isValidVaultLink(itemUrl)) { failed += 1; continue; }
+          try {
+            var res = await api('/api/vault/transfers', {
+              method: 'POST',
+              body: JSON.stringify({ url: itemUrl }),
+            });
+            if (res && res.duplicate) duplicates += 1;
+            else queued += 1;
+          } catch (e) {
+            failed += 1;
+          }
+        }
+        state.formBusy = false;
+        bBtn.disabled = false;
+        bBtn.removeAttribute('aria-busy');
+        $('transferSubmitLabel').textContent = 'Add to vault';
+        if (queued > 0) urlInput.value = '';
+        var parts = [];
+        if (queued) parts.push(queued + ' queued');
+        if (duplicates + batchSkipped) parts.push((duplicates + batchSkipped) + ' duplicate');
+        if (failed) parts.push(failed + ' failed');
+        var summary = parts.join(' · ') || 'Nothing queued';
+        $('addStatus').textContent = summary + '.';
+        announce(summary, failed && !queued ? 'bad' : 'good');
+        refreshAll();
+      })();
+      return;
+    }
+
     if (/^magnet:\?/i.test(url)) {
-      if (!/[?&]xt=urn(:|%3a)bt(ih|mh)(:|%3a)/i.test(url) && !/[?&]xt=urn(:|%3a)btih(:|%3a)/i.test(decodeURIComponent(url))) {
+      if (!isValidVaultLink(url)) {
         showFormError('That magnet link is missing a torrent hash (xt=urn:btih:…).', null);
         urlInput.focus();
         return;
       }
-    } else {
-      var parsed;
-      try { parsed = new URL(url); } catch (e) { parsed = null; }
-      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
-        showFormError('Enter a full http or https link, or a magnet link.', null);
-        urlInput.focus();
-        return;
-      }
+    } else if (!isValidVaultLink(url)) {
+      showFormError('Enter a full http or https link, or a magnet link.', null);
+      urlInput.focus();
+      return;
     }
 
     state.formBusy = true;
