@@ -88,12 +88,14 @@
     function syncClock() {
       const now = formatClock(video.currentTime || 0);
       if (now !== lastCurrent) { current.textContent = now; lastCurrent = now; }
-      const whole = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-      const text = formatClock(whole);
+      const rawDur = Number.isFinite(video.duration) && video.duration > 0
+        ? video.duration
+        : (Number.isFinite(video._mwpDuration) && video._mwpDuration > 0 ? video._mwpDuration : 0);
+      const text = rawDur > 0 ? formatClock(rawDur) : '--:--';
       if (text !== lastTotal) { total.textContent = text; lastTotal = text; }
       // timeupdate fires several times a second; only touch the DOM when the
       // announced value actually changes.
-      const label = `Time ${now} of ${whole > 0 ? formatClock(whole) : 'unknown'}`;
+      const label = `Time ${now} of ${rawDur > 0 ? formatClock(rawDur) : 'unknown'}`;
       if (label !== lastLabel) { duration.setAttribute('aria-label', label); lastLabel = label; }
     }
     syncClock();
@@ -589,6 +591,13 @@
       });
       player.attachMediaElement(video);
       player.load();
+      player.on(window.mpegts.Events.MEDIA_INFO, info => {
+        const ms = Number(info && info.duration);
+        if (Number.isFinite(ms) && ms > 0) {
+          video._mwpDuration = ms / 1000;
+          video.dispatchEvent(new Event('durationchange'));
+        }
+      });
       player.on(window.mpegts.Events.ERROR, (errType, errDetail) => {
         console.warn('[player] mpegts.js error:', errType, errDetail);
         if (video._mwpMpegTs !== player) return;

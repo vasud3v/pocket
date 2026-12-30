@@ -811,7 +811,7 @@
   height: 3px;
   margin-top: -1.5px;
   border-radius: 0;
-  background: var(--vc-track-bg);
+  background: rgba(255, 255, 255, 0.35);
   box-shadow: none;
   transition: height 0.14s ease, margin-top 0.14s ease;
 }

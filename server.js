@@ -1458,7 +1458,7 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-11">
-<link rel="stylesheet" href="/player.css?v=mewpocket-16">
+<link rel="stylesheet" href="/player.css?v=mewpocket-17">
 </head>
 <body class="watch-page">
 <main>
@@ -1472,7 +1472,7 @@ ${media}
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
 <script src="/timeline.js?v=mewpocket-14" defer></script>
-<script src="/player-init.js?v=15" defer></script>
+<script src="/player-init.js?v=16" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){

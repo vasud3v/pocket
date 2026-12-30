@@ -513,6 +513,7 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
   min-height: 260px;
   border-block: 0;
   background: #000;
+  overflow: hidden;
 }
 #playerDialog .player-stage .plyr { max-height: min(76vh, 720px); }
 #playerDialog .player-stage video { max-height: min(76vh, 720px); background: #000; }
