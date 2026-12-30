@@ -711,8 +711,8 @@
       rows.push({ t: pendingTransfers[key], pending: true, key: key });
     });
     state.transfers.forEach(function (t) {
-      // Terminal transfers that are done do not need to stay on screen.
-      if (!isActiveTransfer(t) && t.state !== 'failed' && t.state !== 'cancelled') return;
+      // Terminal transfers that are done or cancelled do not need to stay on screen.
+      if (!isActiveTransfer(t) && t.state !== 'failed') return;
       rows.push({ t: t, pending: false, key: t.id });
     });
 
