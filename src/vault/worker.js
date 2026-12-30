@@ -363,7 +363,23 @@ async function readTorrentBuffer(src) {
     const openSource = isMagnet
       ? selectTorrentOpener(deps)
       : openVaultSource;
-    source = await openSource(sourceOpts);
+    try {
+      source = await openSource(sourceOpts);
+    } catch (err) {
+      // On Azure/GitHub Actions runners where aria2c can hit exit code 7 (no peers/UDP blocked),
+      // automatically fall back to WebTorrent (which also uses wss:// trackers) before failing.
+      const canFallback = isMagnet
+        && openSource === openAria2Source
+        && !deps.openMagnet
+        && err
+        && err.code !== 'cancelled'
+        && err.code !== 'invalid_url'
+        && err.code !== 'too_large'
+        && !effectiveSignal.aborted;
+      if (!canFallback) throw err;
+      console.warn(`[vault] aria2c failed (${err.message}); falling back to WebTorrent`);
+      source = await openMagnetSource(sourceOpts);
+    }
     // Auto-handoff .torrent URLs / application/x-bittorrent responses to aria2/WebTorrent
     // so Vault downloads the actual content instead of the tiny metadata file.
     if (!isMagnet && source && (isTorrentUrl(transfer.source_url) || /^application\/x-bittorrent\b/i.test(String(source.mime || '')))) {
@@ -375,7 +391,20 @@ async function readTorrentBuffer(src) {
         try { metaSrc.close(); } catch { /* ignore */ }
       }
       const openTorrent = selectTorrentOpener(deps);
-      source = await openTorrent({ ...sourceOpts, torrentBuffer });
+      try {
+        source = await openTorrent({ ...sourceOpts, torrentBuffer });
+      } catch (err) {
+        const canFallback = openTorrent === openAria2Source
+          && !deps.openMagnet
+          && err
+          && err.code !== 'cancelled'
+          && err.code !== 'invalid_url'
+          && err.code !== 'too_large'
+          && !effectiveSignal.aborted;
+        if (!canFallback) throw err;
+        console.warn(`[vault] aria2c .torrent failed (${err.message}); falling back to WebTorrent`);
+        source = await openMagnetSource({ ...sourceOpts, torrentBuffer });
+      }
     }
     const knownTotal = Number(source && source.totalSize);
     if (Number.isFinite(knownTotal) && knownTotal > 0 && typeof db.vaultUpdateItem === 'function') {
