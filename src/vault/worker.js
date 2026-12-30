@@ -421,18 +421,84 @@ async function readTorrentBuffer(src) {
 
     // Multi-file torrent: download, upload, and delete each file sequentially
     // so runner disk usage stays bounded even for huge multi-video packs.
+    // On retry / runner rotation, skip files already saved as `ready` under
+    // this vault_item so we resume right where the previous runner left off.
     if (source && source.mode === 'multi' && Array.isArray(source.files) && source.files.length) {
+      const existingRows = typeof db.vaultFilesForItemAll === 'function'
+        ? (await db.vaultFilesForItemAll(transfer.item_id, transfer.owner_hash).catch(() => []))
+        : [];
+      const existingByKey = new Map();
+      for (const row of Array.isArray(existingRows) ? existingRows : []) {
+        if (!row || row.deleted_at || row.status !== 'ready') continue;
+        const k = `${String(row.original_name || '').toLowerCase()}::${Number(row.size) || 0}`;
+        existingByKey.set(k, row);
+      }
+
+      const pendingIndices = [];
       let cumulativeBytes = 0;
-      let finalized = null;
+      let skippedExisting = 0;
+      let lastCompletedFile = null;
       for (let i = 0; i < source.files.length; i++) {
+        const entry = source.files[i];
+        const originalName = entry.filename || `file-${i + 1}`;
+        const k = `${String(originalName).toLowerCase()}::${Number(entry.size) || 0}`;
+        const found = existingByKey.get(k);
+        if (found) {
+          cumulativeBytes += Number(found.size) || Number(entry.size) || 0;
+          lastCompletedFile = found;
+          skippedExisting += 1;
+        } else {
+          pendingIndices.push(i);
+        }
+      }
+      if (skippedExisting > 0) {
+        console.log(`[vault] resuming multi-file transfer ${transferId}: skipping ${skippedExisting}/${source.files.length} already-saved file(s)`);
+      }
+
+      let finalized = null;
+      if (!pendingIndices.length && lastCompletedFile) {
+        // All files were already uploaded before the previous runner died;
+        // just finalize cleanly using the last saved row.
+        try { source.close(); } catch { /* ignore */ }
+        try { await beat({ bytesFetched: cumulativeBytes, state: 'finalizing', statusNote: null }); } catch { /* finalize checks cancel */ }
+        finalized = await queue.finalizeTransfer({
+          transferId,
+          worker: workerId,
+          fileName: lastCompletedFile.name,
+          ownerHash: transfer.owner_hash,
+          originalName: lastCompletedFile.original_name || 'vault-file',
+          mime: lastCompletedFile.mime || 'application/octet-stream',
+          size: Number(lastCompletedFile.size) || 0,
+          objectKey: lastCompletedFile.object_key || null,
+          accountId: lastCompletedFile.account_id || null,
+          sha256: null,
+        });
+        if (!finalized) {
+          await queue.failTransfer({ transferId, code: 'cancelled', message: 'Transfer cancelled.', retry: false, backoffMs: 0 });
+          stopCancelPoll();
+          return { status: 'cancelled' };
+        }
+        if (typeof db.vaultUpdateItem === 'function') {
+          await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: cumulativeBytes })).catch(() => {});
+        }
+        stopCancelPoll();
+        return { status: 'done', file: finalized.file, transfer: finalized.transfer };
+      }
+
+      for (let p = 0; p < pendingIndices.length; p++) {
+        const i = pendingIndices[p];
         if (effectiveSignal.aborted) {
           throw new VaultError('cancelled', 'Transfer cancelled.', { retryable: false });
         }
         const entry = source.files[i];
-        const isLast = i === source.files.length - 1;
+        const isLast = p === pendingIndices.length - 1;
         const originalName = entry.filename || `file-${i + 1}`;
         const fileNote = `File ${i + 1} of ${source.files.length} · ${originalName}`;
         await beat({ state: 'uploading', bytesFetched: cumulativeBytes, statusNote: fileNote });
+        const remainingBudget = sourceOpts.maxBytes - cumulativeBytes;
+        if (Number(entry.size) > 0 && remainingBudget > 0 && Number(entry.size) > remainingBudget) {
+          throw new VaultError('too_large', 'Remaining files exceed the allowed size for this plan.', { retryable: false });
+        }
         const ext = extensionOf(originalName);
         const fileName = await uniqueFileName(db, ext);
         const fileId = crypto.randomUUID();
@@ -447,7 +513,7 @@ async function readTorrentBuffer(src) {
           mime, ext, objectKey, storage, partSize,
           concurrency: partConcurrency, signal: effectiveSignal, putImpl: deps.putImpl,
         });
-        entryUploader.setLimit(Math.max(1, sourceOpts.maxBytes - cumulativeBytes));
+        entryUploader.setLimit(Math.max(1, remainingBudget));
         let entryResult;
         try {
           const entryStream = entry.createStream(effectiveSignal);
@@ -481,7 +547,7 @@ async function readTorrentBuffer(src) {
           onBytes(cumulativeBytes);
         } else {
           try { source.close(); } catch { /* ignore */ }
-          try { await beat({ bytesFetched: cumulativeBytes, state: 'finalizing' }); } catch { /* finalize checks cancel */ }
+          try { await beat({ bytesFetched: cumulativeBytes, state: 'finalizing', statusNote: null }); } catch { /* finalize checks cancel */ }
           finalized = await queue.finalizeTransfer({
             transferId, worker: workerId, fileName, ownerHash: transfer.owner_hash,
             originalName, mime, size: fileSize, objectKey: entryResult.key || objectKey,
@@ -501,7 +567,7 @@ async function readTorrentBuffer(src) {
       try {
         await db.vaultEvent(transfer.owner_hash, {
           itemId: transfer.item_id, transferId, type: 'ready',
-          data: { bytes: cumulativeBytes, mode: 'multi', files: source.files.length },
+          data: { bytes: cumulativeBytes, mode: 'multi', files: source.files.length, resumedSkipped: skippedExisting },
         });
       } catch { /* best effort */ }
       stopCancelPoll();
