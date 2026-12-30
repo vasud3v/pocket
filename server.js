@@ -2086,6 +2086,14 @@ if (require.main === module) {
     }
   }
 
+  if (process.env.HF_BACKUP_ENABLED === '1') {
+    try {
+      require('./src/backup/scheduler').startBackupScheduler({});
+    } catch (err) {
+      console.warn('[hf-backup] failed to start scheduler:', err && err.message);
+    }
+  }
+
   const server = app.listen(config.port, () => {
     console.log(`File sharing service listening on http://localhost:${config.port}${config.nodeMode ? ' (spoke)' : ' (hub)'}`);
   });
