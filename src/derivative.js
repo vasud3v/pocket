@@ -161,7 +161,7 @@ function buildFfmpegArgs(kind, input, output, {
     const decode = /nvenc$/.test(encoder) ? 'cuda' : encoder === 'h264_qsv' ? 'qsv' : 'd3d11va';
     args.push('-hwaccel', decode);
   }
-  args.push('-y', '-i', input);
+  args.push('-y', '-fflags', '+genpts+discardcorrupt', '-err_detect', 'ignore_err', '-i', input);
   if (encoder === 'remux') {
     // Bitstream copy: no decode/encode at all, just a container change.
     // Explicitly map video + optional audio to drop data/teletext tracks
@@ -478,8 +478,15 @@ async function transcodeVideo(input, output, sizeBytes, probe, decision, onProgr
     : undefined;
   if (plan.mode === 'remux') {
     const args = buildFfmpegArgs('video', input, output, { encoder: 'remux', copyAudio, audio: plan.audio });
-    await runFfmpegArgs(args, attemptBudgetMs(sizeBytes, 600, 2 * MINUTE, 15 * MINUTE), { onOutTime: reporter });
-    return 'remux';
+    try {
+      await runFfmpegArgs(args, attemptBudgetMs(sizeBytes, 600, 2 * MINUTE, 15 * MINUTE), { onOutTime: reporter });
+      return 'remux';
+    } catch (remuxErr) {
+      // Corrupt timestamps/packets/bitstream can reject stream copy; clean up
+      // and fall through to a fault-tolerant re-encode so the video still plays.
+      console.warn(`[derivative] remux failed for ${path.basename(input)}, falling back to re-encode: ${remuxErr.message}`);
+      await fsp.rm(output, { force: true }).catch(() => {});
+    }
   }
   const preferred = await detectVideoEncoder();
   const attempts = [];

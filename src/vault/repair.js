@@ -16,7 +16,11 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { needsVideoRepair } = require('../hlsDiscord');
 
-const REPAIR_EXTS = new Set(['.ts', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.ogv', '.m4v']);
+const REPAIR_EXTS = new Set([
+  '.ts', '.mts', '.m2ts', '.mkv', '.avi', '.mov', '.wmv', '.asf',
+  '.flv', '.f4v', '.ogv', '.m4v', '.mpg', '.mpeg', '.mpe', '.m2v',
+  '.vob', '.webm', '.3gp', '.3g2', '.divx',
+]);
 const MIN_EXTRA_DISK_BYTES = 1024 * 1024 * 1024; // 1 GiB safety margin
 const DEFAULT_REMUX_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_ENCODE_TIMEOUT_MS = 30 * 60 * 1000;
