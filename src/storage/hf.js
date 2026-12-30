@@ -88,22 +88,34 @@ function parseError(status, text, headers) {
 class HfAccount {
   constructor(options) {
     const opts = options || {};
-    this.id = String(opts.id || opts.namespace || 'hf');
     this.namespace = String(opts.namespace || '').trim();
     this.bucket = String(opts.bucket || 'mewpocket').trim();
     this.accessKey = String(opts.accessKey || '');
     this.secretKey = String(opts.secretKey || '');
     this.region = String(opts.region || REGION);
+    const rawEndpoint = opts.endpoint ? String(opts.endpoint).trim() : '';
+    this.provider = opts.provider
+      ? String(opts.provider).toLowerCase()
+      : (!this.namespace && rawEndpoint ? 's3' : 'hf');
+    this.priority = Number.isFinite(Number(opts.priority))
+      ? Number(opts.priority)
+      : (this.provider === 's3' ? 10 : 0);
+    this.id = String(opts.id || this.namespace || this.bucket || this.provider);
     // Quota is a policy knob, not a provider limit. Keeping it well under the
     // provider ceiling is the deliberate lever on abuse-enforcement risk.
     this.quotaBytes = Number(opts.quotaBytes) > 0 ? Number(opts.quotaBytes) : 250 * 1024 ** 3;
     this.visibility = opts.visibility === 'private' ? 'private' : 'public';
-    this.publicBase = String(opts.publicBase || 'https://huggingface.co/buckets').replace(/\/+$/, '');
-    this.endpoint = String(opts.endpoint || `https://${this.namespace}.${DEFAULT_ENDPOINT_SUFFIX}`).replace(/\/+$/, '');
+    this.endpoint = (rawEndpoint || (this.namespace ? `https://${this.namespace}.${DEFAULT_ENDPOINT_SUFFIX}` : '')).replace(/\/+$/, '');
+    this.publicBase = String(
+      opts.publicBase || (this.provider === 'hf' ? 'https://huggingface.co/buckets' : this.endpoint)
+    ).replace(/\/+$/, '');
+    this.publicUrlStyle = opts.publicUrlStyle
+      ? String(opts.publicUrlStyle).toLowerCase()
+      : (this.provider === 'hf' ? 'hf' : 'path');
   }
 
   get configured() {
-    return Boolean(this.namespace && this.accessKey && this.secretKey);
+    return Boolean(this.endpoint && this.bucket && this.accessKey && this.secretKey);
   }
 
   // S3 path for an object key. Keys already contain slashes and are stored
@@ -250,7 +262,7 @@ class HfAccount {
       if (err instanceof HfError && err.status === 404) return;
       const isAuthErr = err instanceof HfError && (err.status === 403 || /SignatureDoesNotMatch/i.test(err.code || err.message || ''));
       const hfToken = this.hfToken || process.env.HF_TOKEN || process.env.SUPA_HF_TOKEN || '';
-      if (!isAuthErr || !hfToken || !this.namespace || !this.bucket) throw err;
+      if (this.provider !== 'hf' || !isAuthErr || !hfToken || !this.namespace || !this.bucket) throw err;
       // Fallback: HF Buckets HTTP batch API (deleteFile NDJSON) works when
       // S3 presigned DELETE is rejected with SignatureDoesNotMatch / 403.
       const res = await fetch(`https://huggingface.co/api/buckets/${encodeURIComponent(this.namespace)}/${encodeURIComponent(this.bucket)}/batch`, {
@@ -325,7 +337,14 @@ class HfAccount {
   // GET that our /files/:name route redirects to.
   publicUrl(key) {
     const clean = String(key || '').replace(/^\/+/, '');
-    return `${this.publicBase}/${uriEncode(this.namespace)}/${uriEncode(this.bucket)}/resolve/${clean.split('/').map(uriEncode).join('/')}`;
+    const encodedKey = clean.split('/').map(uriEncode).join('/');
+    if (this.publicUrlStyle === 'hf') {
+      return `${this.publicBase}/${uriEncode(this.namespace)}/${uriEncode(this.bucket)}/resolve/${encodedKey}`;
+    }
+    if (this.publicUrlStyle === 'direct') {
+      return `${this.publicBase}/${encodedKey}`;
+    }
+    return `${this.publicBase}/${uriEncode(this.bucket)}/${encodedKey}`;
   }
 
   signedGetUrl(key, { expires = 60 * 60, method = 'GET', responseContentDisposition, responseContentType } = {}) {

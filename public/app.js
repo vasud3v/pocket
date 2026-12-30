@@ -700,7 +700,7 @@
   const HF_RESUME_KEY = 'mewpocket.hf.v1';
   const HF_RESUME_TTL = 24 * 60 * 60 * 1000;
   // Server-tunable (HF_PART_CONCURRENCY); the value from /api/config wins.
-  let HF_PART_CONCURRENCY = 4;
+  let HF_PART_CONCURRENCY = 8;
   // Chunks in flight for the Discord path. Each one costs a round trip of
   // latency that used to be spent waiting, so the link idles less.
   const PIPELINE_DEPTH = 5;

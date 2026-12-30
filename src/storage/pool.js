@@ -92,10 +92,10 @@ class HfPool {
 
   async refreshUsage() {
     const hfToken = process.env.HF_TOKEN || process.env.SUPA_HF_TOKEN || '';
-    if (hfToken && this.accounts.length) {
+    const hfAccounts = this.accounts.filter(account => account && (account.provider || 'hf') === 'hf' && account.namespace && account.bucket);
+    if (hfToken && hfAccounts.length) {
       let updated = 0;
-      for (const account of this.accounts) {
-        if (!account || !account.namespace || !account.bucket) continue;
+      for (const account of hfAccounts) {
         try {
           const res = await fetch(
             `https://huggingface.co/api/buckets/${encodeURIComponent(account.namespace)}/${encodeURIComponent(account.bucket)}`,
@@ -168,6 +168,8 @@ class HfPool {
         const health = this.health.get(account.id) || {};
         return {
           id: account.id,
+          provider: account.provider || 'hf',
+          priority: Number(account.priority) || 0,
           visibility: normaliseVisibility(account.visibility),
           quotaBytes: account.quotaBytes,
           usedBytes: this.used(account.id),
@@ -187,8 +189,10 @@ class HfPool {
     return health.until <= now;
   }
 
-  // Most headroom wins. Size must fit entirely in one account because a single
-  // multipart upload cannot span two buckets.
+  // Highest priority wins first (so owned S3 servers take new writes ahead of
+  // HF fallback buckets); within the same priority, most headroom wins.
+  // Size must fit entirely in one account because a single multipart upload
+  // cannot span two buckets.
   // `visibility` restricts placement to buckets with that policy, so a request
   // for private storage can never silently land in a public bucket.
   pick(size, { exclude = [], visibility = null } = {}) {
@@ -196,6 +200,7 @@ class HfPool {
     const skip = new Set(exclude);
     const wanted = visibility ? normaliseVisibility(visibility) : null;
     let best = null;
+    let bestPriority = -Infinity;
     let bestHeadroom = 0;
     for (const account of this.accounts) {
       if (skip.has(account.id)) continue;
@@ -203,8 +208,10 @@ class HfPool {
       if (!this.isUsable(account.id, now)) continue;
       const headroom = this.headroom(account);
       if (headroom < size) continue;
-      if (!best || headroom > bestHeadroom) {
+      const priority = Number(account.priority) || 0;
+      if (!best || priority > bestPriority || (priority === bestPriority && headroom > bestHeadroom)) {
         best = account;
+        bestPriority = priority;
         bestHeadroom = headroom;
       }
     }

@@ -53,44 +53,61 @@ function repairJson(text) {
     .replace(/:\s*([A-Za-z0-9_\-\./:@"']+)(?=\s*[,}\]])/g, ': "$1"');
 }
 
-function parseHfAccounts() {
-  const raw = process.env.HF_ACCOUNTS;
+function parseAccountList(raw, { defaultProvider = 'hf', label = 'HF_ACCOUNTS' } = {}) {
   const accounts = [];
-  if (raw) {
-    let parsed = null;
+  if (!raw) return accounts;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
     try {
-      parsed = JSON.parse(raw);
+      parsed = JSON.parse(repairJson(raw));
+      console.warn(`[hf] ${label} was not strict JSON; interpreted it as {key:value} pairs. Quote the keys and values to silence this.`);
     } catch {
-      try {
-        parsed = JSON.parse(repairJson(raw));
-        console.warn('[hf] HF_ACCOUNTS was not strict JSON; interpreted it as {key:value} pairs. Quote the keys and values to silence this.');
-      } catch {
-        console.warn('[hf] HF_ACCOUNTS could not be parsed as JSON; large uploads are disabled.');
-        parsed = null;
-      }
-    }
-    if (parsed) {
-      if (Array.isArray(parsed)) {
-        for (const entry of parsed) {
-          if (!entry || !entry.namespace) continue;
-          const accessKey = entry.accessKey || entry.access_key || entry.key;
-          const secretKey = entry.secret || entry.secretKey || entry.secret_key;
-          if (!accessKey || !secretKey) continue;
-          accounts.push({
-            id: String(entry.id || entry.namespace),
-            namespace: String(entry.namespace),
-            bucket: String(entry.bucket || process.env.HF_BUCKET || 'mewpocket'),
-            accessKey: String(accessKey),
-            secretKey: String(secretKey),
-            quotaBytes: Number(entry.quotaBytes || entry.quota_bytes) || undefined,
-            visibility: entry.visibility,
-            endpoint: entry.endpoint,
-            publicBase: entry.publicBase,
-          });
-        }
-      }
+      console.warn(`[hf] ${label} could not be parsed as JSON; ignoring it.`);
+      parsed = null;
     }
   }
+  if (Array.isArray(parsed)) {
+    for (const entry of parsed) {
+      if (!entry || (!entry.namespace && !entry.endpoint)) continue;
+      const accessKey = entry.accessKey || entry.access_key || entry.key;
+      const secretKey = entry.secret || entry.secretKey || entry.secret_key;
+      if (!accessKey || !secretKey) continue;
+      const provider = entry.provider
+        ? String(entry.provider).toLowerCase()
+        : (!entry.namespace && entry.endpoint ? 's3' : defaultProvider);
+      const priority = Number.isFinite(Number(entry.priority))
+        ? Number(entry.priority)
+        : (provider === 's3' ? 10 : 0);
+      accounts.push({
+        id: String(entry.id || entry.namespace || entry.bucket || provider),
+        provider,
+        priority,
+        namespace: entry.namespace ? String(entry.namespace) : '',
+        bucket: String(entry.bucket || process.env.HF_BUCKET || 'mewpocket'),
+        accessKey: String(accessKey),
+        secretKey: String(secretKey),
+        region: entry.region ? String(entry.region) : undefined,
+        quotaBytes: Number(entry.quotaBytes || entry.quota_bytes) || undefined,
+        visibility: entry.visibility,
+        endpoint: entry.endpoint ? String(entry.endpoint) : undefined,
+        publicBase: entry.publicBase ? String(entry.publicBase) : undefined,
+        publicUrlStyle: entry.publicUrlStyle ? String(entry.publicUrlStyle) : undefined,
+      });
+    }
+  }
+  return accounts;
+}
+
+function parseHfAccounts() {
+  // Owned S3-compatible accounts (MinIO, Garage, SeaweedFS, R2) are parsed
+  // ahead of HF_ACCOUNTS and default to higher priority so new writes land on
+  // your own storage first while existing HF buckets remain readable fallback.
+  const accounts = [
+    ...parseAccountList(process.env.S3_ACCOUNTS, { defaultProvider: 's3', label: 'S3_ACCOUNTS' }),
+    ...parseAccountList(process.env.HF_ACCOUNTS, { defaultProvider: 'hf', label: 'HF_ACCOUNTS' }),
+  ];
   if (!accounts.length) {
     const namespace = process.env.HF_NAMESPACE;
     const accessKey = process.env.HF_S3_ACCESS_KEY;
@@ -98,6 +115,8 @@ function parseHfAccounts() {
     if (namespace && accessKey && secretKey) {
       accounts.push({
         id: process.env.HF_ACCOUNT_ID || namespace,
+        provider: 'hf',
+        priority: 0,
         namespace,
         bucket: process.env.HF_BUCKET || 'mewpocket',
         accessKey,
@@ -192,7 +211,7 @@ const config = {
     partSize: parseSize(process.env.HF_PART_SIZE, 8 * 1024 ** 2),
     // Concurrent part uploads. Each one is an independent connection to the
     // bucket, which is what makes a high-latency link usable.
-    partConcurrency: Math.max(1, Math.min(16, Number(process.env.HF_PART_CONCURRENCY) || 4)),
+    partConcurrency: Math.max(1, Math.min(16, Number(process.env.HF_PART_CONCURRENCY) || 8)),
     // Anything at or below this many bytes keeps using Discord. Above it the
     // account gate applies. It always equals MAX_FILE_SIZE: one number decides
     // both "which backend" and "does this need an account".
