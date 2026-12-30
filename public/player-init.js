@@ -645,27 +645,38 @@
       video.dataset.plyr = '1';
       plyr.__vcChrome = buildChrome(plyr, video);
       // Guarantee fullscreen works even if Plyr's container call is blocked
-      // inside a modal <dialog> top layer (fallback to native video or dialog FS).
+      // inside a modal <dialog> top layer or headless/restricted browsers.
       const fsBtn = plyr.elements && plyr.elements.controls && plyr.elements.controls.querySelector('[data-plyr="fullscreen"]');
       if (fsBtn) {
+        const container = plyr.elements && plyr.elements.container;
+        const setFallbackFs = (active) => {
+          if (!container) return;
+          container.classList.toggle('plyr--fullscreen-fallback', active);
+          container.classList.toggle('plyr--fullscreen-active', active);
+          fsBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        };
+        document.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape' && container && container.classList.contains('plyr--fullscreen-fallback')) {
+            setFallbackFs(false);
+          }
+        });
         fsBtn.addEventListener('click', () => {
-          const container = plyr.elements && plyr.elements.container;
-          const wasFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement || (container && container.classList.contains('plyr--fullscreen-fallback')));
-          if (wasFs) return;
+          const hadNative = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+          const hadFallback = Boolean(container && container.classList.contains('plyr--fullscreen-fallback'));
+          if (hadFallback) {
+            setFallbackFs(false);
+            return;
+          }
+          if (hadNative) return;
           setTimeout(() => {
             try {
-              const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement || (container && container.classList.contains('plyr--fullscreen-fallback')));
-              if (!isFs && container && typeof container.requestFullscreen === 'function') {
-                container.requestFullscreen().catch(() => {
-                  if (typeof video.webkitEnterFullscreen === 'function') {
-                    try { video.webkitEnterFullscreen(); } catch { /* noop */ }
-                  } else {
-                    container.classList.add('plyr--fullscreen-fallback');
-                  }
-                });
+              const isNative = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+              const isFallback = Boolean(container && container.classList.contains('plyr--fullscreen-fallback'));
+              if (!isNative && !isFallback && container) {
+                setFallbackFs(true);
               }
             } catch { /* noop */ }
-          }, 80);
+          }, 120);
         });
       }
       if (!attachMpegTsPlayer(video)) {

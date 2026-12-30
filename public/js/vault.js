@@ -1924,7 +1924,7 @@
     stage.replaceChildren(node);
   }
 
-  function buildMediaElement(kind, file) {
+  function buildMediaElement(kind, file, ticket) {
     var media;
     if (kind === 'image') {
       media = document.createElement('img');
@@ -1935,11 +1935,13 @@
       media = document.createElement('video');
       media.className = 'plyr-player';
       if (file && file.name) media.dataset.mwpFile = file.name;
-      var readyPreview = file && (file.previewStatus === 'ready' || file.preview_status === 'ready');
+      var readyPreview = (ticket && ticket.previewStatus === 'ready')
+        || (file && (file.previewStatus === 'ready' || file.preview_status === 'ready'));
       if (readyPreview) {
-        media.dataset.mime = file.previewMime || file.preview_mime || 'video/mp4';
+        media.dataset.mime = (ticket && ticket.previewMime) || file.previewMime || file.preview_mime || 'video/mp4';
       } else {
-        if (file && file.mime) media.dataset.mime = file.mime;
+        var resolvedMime = (ticket && ticket.mime) || (file && file.mime) || '';
+        if (resolvedMime) media.dataset.mime = resolvedMime;
         if (file && (file.originalName || file.original_name)) {
           media.dataset.originalName = file.originalName || file.original_name;
         }
@@ -2014,7 +2016,7 @@
       player.retryUsed = retried;
       player.expiresAt = ticket.expiresAt || 0;
 
-      var media = buildMediaElement(player.mediaKind, file);
+      var media = buildMediaElement(player.mediaKind, file, ticket);
       player.media = media;
 
       if (player.mediaKind === 'image') {

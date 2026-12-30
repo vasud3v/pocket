@@ -473,7 +473,14 @@ function register(app) {
     const url = kind === 'hls'
       ? `${origin}/vault/hls/${token}/master.m3u8`
       : `${origin}/vault/media/${token}`;
-    res.json({ url, expiresAt: ticket ? ticket.exp : now + ttl * 1000 });
+    const previewReady = kind === 'stream' && file.preview_status === 'ready' && Boolean(file.preview_key);
+    res.json({
+      url,
+      expiresAt: ticket ? ticket.exp : now + ttl * 1000,
+      previewStatus: file.preview_status || null,
+      previewMime: previewReady ? (file.preview_mime || 'video/mp4') : null,
+      mime: previewReady ? (file.preview_mime || 'video/mp4') : (file.mime || null),
+    });
   }));
 
   router.post('/items/:id/publish', requireVaultUser, jsonBody, wrap(async (req, res) => {
