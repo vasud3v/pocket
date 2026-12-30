@@ -1634,6 +1634,12 @@
 
   let mediaModalState = null;
   function openMediaPlayer(url, title, opener, file) {
+    // Always open public videos inside their standalone watch page so every
+    // surface uses the exact same cinema player experience.
+    if (file && file.name && !String(location.pathname || '').startsWith('/files/')) {
+      window.location.href = `/files/${encodeURIComponent(file.name)}`;
+      return;
+    }
     closeMediaPlayer();
     const wrap = document.createElement('div');
     wrap.className = 'media-modal';

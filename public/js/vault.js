@@ -2054,6 +2054,11 @@
     if (!stage) return;
     if (player.media) {
       try {
+        if (window.MewImageViewer && typeof window.MewImageViewer.detach === 'function') {
+          window.MewImageViewer.detach(player.media);
+        }
+      } catch (e) { /* noop */ }
+      try {
         if (window.MewPlayer && typeof window.MewPlayer.destroy === 'function') {
           window.MewPlayer.destroy(player.media);
         } else {
@@ -2171,6 +2176,12 @@
       if (player.mediaKind === 'image') {
         media.addEventListener('error', function () {
           handleMediaError(token);
+        }, { once: true });
+        media.addEventListener('load', function () {
+          if (token !== player.seq || !player.open) return;
+          if (window.MewImageViewer && typeof window.MewImageViewer.attach === 'function') {
+            window.MewImageViewer.attach(media, { inline: true, minHeight: 420 });
+          }
         }, { once: true });
         $('playerStage').replaceChildren(media);
         media.src = ticket.url;
