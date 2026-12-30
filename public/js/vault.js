@@ -1239,12 +1239,24 @@
       }, { rootMargin: '200px' });
     }
 
+    var processingCount = 0;
+    (item.files || []).forEach(function (f) {
+      var st = String((f && (f.previewStatus || (f.raw && f.raw.preview_status))) || '').toLowerCase();
+      if (st === 'pending' || st === 'running' || st === 'processing') processingCount += 1;
+    });
+    if (processingCount > 0) {
+      var procNote = el('div', { class: 'pack-processing-banner', text: processingCount + (processingCount === 1 ? ' video is' : ' videos are') + ' currently processing for web playback…' });
+      grid.appendChild(procNote);
+    }
+
     shown.forEach(function (f) {
       var kind = mediaKindOf(item, f) || 'other';
       var title = fileDisplayName(f);
       var ext = fileExtension(title) || fileExtension(f.name) || kind.toUpperCase();
+      var pStatus = String((f && (f.previewStatus || (f.raw && f.raw.preview_status))) || '').toLowerCase();
+      var isProcessing = pStatus === 'pending' || pStatus === 'running' || pStatus === 'processing';
       var thumb = el('button', { type: 'button', class: 'pack-thumb', attrs: { 'aria-label': (kind === 'image' ? 'View ' : 'Play ') + title } });
-      thumb.appendChild(el('span', { class: 'pack-thumb-badge', text: ext }));
+      thumb.appendChild(el('span', { class: 'pack-thumb-badge', text: isProcessing ? 'PROCESSING' : ext }));
 
       var cached = packView.thumbCache[f.name];
       if (kind === 'image') {
@@ -1303,7 +1315,7 @@
         thumb,
         el('div', { class: 'pack-card-body' }, [
           el('div', { class: 'pack-card-name', text: title, attrs: { title: title } }),
-          el('div', { class: 'pack-card-meta', text: formatBytes(f.size) || '—' }),
+          el('div', { class: 'pack-card-meta', text: (formatBytes(f.size) || '—') + (isProcessing ? ' · Processing…' : '') }),
           acts,
         ]),
       ]));
