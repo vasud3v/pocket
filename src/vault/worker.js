@@ -531,7 +531,7 @@ async function readTorrentBuffer(src) {
         const fileSize = entryResult.size || entry.size || 0;
         cumulativeBytes += fileSize;
         if (!isLast) {
-          await db.saveFile({
+          await db.recordFile({
             name: fileName,
             ownerHash: transfer.owner_hash,
             originalName,
