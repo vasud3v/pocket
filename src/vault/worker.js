@@ -140,23 +140,61 @@ async function purgeAccount({ db, storage, ownerHash } = {}) {
   return { cancelled: active.length, purged, failed };
 }
 
-async function pumpRanged(source, uploader, partSize, onBytes) {
+// Parallel producer-consumer pipeline: up to `concurrency` workers fetch HTTP
+// byte ranges and upload S3 multipart parts simultaneously, while tracking true
+// uploaded byte progress (only counting bytes that have landed in storage).
+async function pumpRanged(source, uploader, partSize, onBytes, concurrency = 8) {
   let offset = 0;
-  let partNumber = 1;
+  let nextPart = 1;
+  let bytesDone = 0;
+  const tasks = [];
+
   if (source.first && source.first.length) {
-    await uploader.putRange(partNumber, source.first);
-    offset = source.first.length;
-    partNumber += 1;
-    if (onBytes) onBytes(offset);
+    const firstBytes = source.first;
+    const firstPart = nextPart++;
+    offset = firstBytes.length;
+    tasks.push(
+      uploader.putRange(firstPart, firstBytes).then(() => {
+        bytesDone += firstBytes.length;
+        if (onBytes) onBytes(bytesDone);
+      })
+    );
   }
+
+  const ranges = [];
   while (offset < source.totalSize) {
+    const start = offset;
     const end = Math.min(offset + partSize - 1, source.totalSize - 1);
-    const buf = await source.fetchRange(offset, end);
-    await uploader.putRange(partNumber, buf);
+    ranges.push({ partNumber: nextPart++, start, end });
     offset = end + 1;
-    partNumber += 1;
-    if (onBytes) onBytes(offset);
   }
+
+  const workersCount = Math.max(1, Math.min(16, Number(concurrency) || 8, ranges.length || 1));
+  let cursor = 0;
+  let fatal = null;
+  const runWorker = async () => {
+    while (!fatal) {
+      const idx = cursor++;
+      if (idx >= ranges.length) break;
+      const { partNumber, start, end } = ranges[idx];
+      try {
+        const buf = await source.fetchRange(start, end);
+        if (fatal) break;
+        await uploader.putRange(partNumber, buf);
+        bytesDone += buf.length;
+        if (onBytes) onBytes(bytesDone);
+      } catch (err) {
+        if (!fatal) fatal = err;
+        break;
+      }
+    }
+  };
+
+  if (ranges.length) {
+    for (let i = 0; i < workersCount; i++) tasks.push(runWorker());
+  }
+  await Promise.all(tasks);
+  if (fatal) throw fatal;
   return uploader.finish({ totalSize: source.totalSize });
 }
 
@@ -261,7 +299,7 @@ async function processTransfer(transfer, deps = {}) {
       });
       uploader.setLimit(sourceOpts.maxBytes);
       result = source.mode === 'ranged'
-        ? await pumpRanged(source, uploader, partSize, onBytes)
+        ? await pumpRanged(source, uploader, partSize, onBytes, rangeConcurrency)
         : await pumpStream(source, uploader, onBytes);
     } catch (err) {
       // Range integrity failure: abort and restart once as a single stream.
