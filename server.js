@@ -1737,6 +1737,7 @@ app.get(browserPages, (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 app.get('/ops', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ops.html')));
+app.get('/status', (req, res) => res.sendFile(path.join(__dirname, 'public', 'status.html')));
 
 /* ------------------------------ contact -------------------------------- */
 

@@ -6,6 +6,7 @@
 // Also sweeps expired trash.
 
 const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const { openVaultSource, extensionOf } = require('./fetch');
@@ -518,6 +519,22 @@ function startVaultWorker(options = {}) {
   const loops = [];
 
   async function sweep() {
+    try {
+      // Remove orphaned aria2 temp directories older than 2 hours (e.g. Windows EBUSY).
+      const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+      let cleanedTmp = 0;
+      for (const name of fs.readdirSync(os.tmpdir())) {
+        if (!name.startsWith('mewpocket-aria2-')) continue;
+        const full = path.join(os.tmpdir(), name);
+        try {
+          if (fs.statSync(full).mtimeMs < cutoff) {
+            fs.rmSync(full, { recursive: true, force: true });
+            cleanedTmp += 1;
+          }
+        } catch { /* ignore */ }
+      }
+      if (cleanedTmp) console.log(`[vault] cleaned ${cleanedTmp} stale aria2 temp dir(s)`);
+    } catch { /* ignore */ }
     try {
       const db = options.db || backend();
       const result = await purgeExpiredTrash({

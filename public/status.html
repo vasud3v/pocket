@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Status · MewPocket</title>
+<meta name="description" content="Live status of MewPocket services, storage pool, and fleet nodes.">
+<meta name="theme-color" content="#f3edf7">
+<link rel="icon" type="image/png" sizes="512x512" href="/assets/mewpocket-512.png">
+<link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
+<link rel="stylesheet" href="/styles.css?v=mewpocket-library-10">
+<style>
+  .status-wrap { width: min(760px, 100%); margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .status-hero { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    min-height: 30px; padding: 4px 12px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--secondary);
+    color: var(--foreground); font-size: 13px; font-weight: 650;
+  }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-foreground); flex: none; }
+  .status-dot.ok { background: #237446; }
+  .status-dot.warn { background: #b45309; }
+  .status-dot.bad { background: var(--destructive); }
+  :root[data-theme="dark"] .status-dot.ok { background: #8fd6a6; }
+  :root[data-theme="dark"] .status-dot.warn { background: #e6c07a; }
+  .status-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .status-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 0; border-top: 1px solid var(--border); font-size: 14px;
+  }
+  .status-row:first-child { border-top: 0; padding-top: 2px; }
+  .status-row:last-child { padding-bottom: 2px; }
+  .status-name { font-weight: 650; color: var(--foreground); }
+  .status-detail { color: var(--muted-foreground); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; }
+  .status-state { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 650; white-space: nowrap; }
+  .status-meta { color: var(--muted-foreground); font-size: 12.5px; margin: 0; }
+</style>
+<script>
+(function () {
+  var dark = /(?:^|;\s*)darktheme=1(?:;|$)/.test(document.cookie);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+})();
+</script>
+</head>
+<body>
+<div class="classic-dashboard">
+  <header class="legacy-page-header">
+    <a class="home-button" href="/">Home</a>
+  </header>
+
+  <main id="main" class="legacy-content">
+    <div class="status-wrap">
+      <section class="library-card">
+        <div class="status-hero">
+          <div>
+            <span class="eyebrow">SYSTEM STATUS</span>
+            <h1 style="margin:2px 0 4px">MewPocket Status</h1>
+            <p class="status-meta" id="updatedAt">Checking live services…</p>
+          </div>
+          <span class="status-pill" id="overallPill"><span class="status-dot" id="overallDot"></span><span id="overallText">Checking…</span></span>
+        </div>
+      </section>
+
+      <section class="library-card" aria-labelledby="coreHeading">
+        <h2 id="coreHeading" style="margin:0 0 10px">Core services</h2>
+        <ul class="status-list" id="coreList"><li class="status-row"><span class="status-name">Loading…</span></li></ul>
+      </section>
+
+      <section class="library-card" aria-labelledby="storageHeading">
+        <h2 id="storageHeading" style="margin:0 0 10px">Storage pool</h2>
+        <ul class="status-list" id="storageList"><li class="status-row"><span class="status-name">Loading…</span></li></ul>
+      </section>
+
+      <section class="library-card" aria-labelledby="fleetHeading">
+        <h2 id="fleetHeading" style="margin:0 0 10px">Fleet nodes</h2>
+        <ul class="status-list" id="fleetList"><li class="status-row"><span class="status-name">Loading…</span></li></ul>
+      </section>
+    </div>
+  </main>
+
+  <footer class="legacy-footer">
+    <a href="/vault">Vault</a>
+    <a href="/faq.php">FAQ</a>
+    <a href="/legal.php">Terms &amp; privacy</a>
+    <a href="/contact.php">Contact</a>
+  </footer>
+</div>
+<script>
+(function () {
+  'use strict';
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function fmtBytes(n) {
+    var b = Number(n) || 0;
+    if (b >= 1024 ** 3) return (b / 1024 ** 3).toFixed(1) + ' GiB';
+    if (b >= 1024 ** 2) return (b / 1024 ** 2).toFixed(1) + ' MiB';
+    if (b >= 1024) return (b / 1024).toFixed(1) + ' KiB';
+    return b + ' B';
+  }
+  function fmtUptime(s) {
+    var n = Math.max(0, Math.floor(Number(s) || 0));
+    var h = Math.floor(n / 3600);
+    var m = Math.floor((n % 3600) / 60);
+    return h ? h + 'h ' + m + 'm' : m + 'm ' + (n % 60) + 's';
+  }
+  function row(name, detail, state, tone) {
+    var li = el('li', 'status-row');
+    var left = el('div');
+    left.appendChild(el('div', 'status-name', name));
+    if (detail) left.appendChild(el('div', 'status-detail', detail));
+    var badge = el('span', 'status-state');
+    badge.appendChild(el('span', 'status-dot ' + tone));
+    badge.appendChild(document.createTextNode(state));
+    li.appendChild(left);
+    li.appendChild(badge);
+    return li;
+  }
+  function fill(id, items) {
+    var host = document.getElementById(id);
+    host.replaceChildren.apply(host, items);
+  }
+  async function refresh() {
+    try {
+      var res = await fetch('/api/metrics', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      var m = await res.json();
+      var cache = m.cache || {};
+      var nodes = Array.isArray(m.nodes) ? m.nodes : [];
+      var upNodes = nodes.filter(function (n) { return n.status === 'up'; }).length;
+      var degraded = !cache.remoteReady || (nodes.length > 0 && upNodes < nodes.length);
+
+      document.getElementById('overallDot').className = 'status-dot ' + (m.ok ? (degraded ? 'warn' : 'ok') : 'bad');
+      document.getElementById('overallText').textContent = m.ok ? (degraded ? 'Degraded' : 'All systems operational') : 'Issues detected';
+      document.getElementById('updatedAt').textContent = 'Updated ' + new Date().toLocaleTimeString() + ' · Hub uptime ' + fmtUptime(m.uptimeSeconds);
+
+      var core = [
+        row('Website & API', 'Backend: ' + (m.backend || 'unknown'), m.ok ? 'Operational' : 'Down', m.ok ? 'ok' : 'bad'),
+        row('Shared cache', (cache.backend || 'memory') + (cache.hitRate != null ? ' · ' + Math.round(cache.hitRate * 100) + '% hit rate' : ''), cache.remoteReady ? 'Operational' : 'Fallback (L1)', cache.remoteReady ? 'ok' : 'warn'),
+      ];
+      if (m.vault && m.vault.enabled) {
+        core.push(row('Vault worker', (m.vault.engine || 'auto') + ' · ' + (m.vault.active || 0) + '/' + (m.vault.concurrency || 0) + ' active', 'Operational', 'ok'));
+      }
+      fill('coreList', core);
+
+      var accounts = (m.large && Array.isArray(m.large.accounts)) ? m.large.accounts : [];
+      fill('storageList', accounts.length ? accounts.map(function (a) {
+        var used = fmtBytes(a.usedBytes) + ' / ' + fmtBytes(a.quotaBytes);
+        return row((a.id || 'bucket') + ' (' + (a.visibility || 'public') + ')', used + ' · ' + fmtBytes(a.headroomBytes) + ' free', a.healthy ? 'Healthy' : 'Degraded', a.healthy ? 'ok' : 'bad');
+      }) : [row('Storage pool', 'No buckets reported', 'Unknown', 'warn')]);
+
+      fill('fleetList', nodes.length ? nodes.map(function (n) {
+        var detail = (n.pending || 0) + ' pending · ' + (n.active || 0) + ' active' + (n.draining ? ' · draining' : '');
+        return row(n.id, detail, n.status === 'up' ? 'Online' : 'Offline', n.status === 'up' ? 'ok' : 'bad');
+      }) : [row('Fleet', 'No nodes reporting', 'Unknown', 'warn')]);
+    } catch (e) {
+      document.getElementById('overallDot').className = 'status-dot bad';
+      document.getElementById('overallText').textContent = 'Unreachable';
+      document.getElementById('updatedAt').textContent = 'Last check failed (' + e.message + ')';
+    }
+  }
+  refresh();
+  setInterval(refresh, 15000);
+})();
+</script>
+</body>
+</html>
