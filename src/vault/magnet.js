@@ -38,6 +38,33 @@ const MIME_BY_EXT = {
   epub: 'application/epub+zip', iso: 'application/x-iso9660-image',
 };
 
+const LIVE_TRACKERS_URL = process.env.VAULT_TRACKERS_URL
+  || 'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt';
+const LIVE_TRACKERS_TTL_MS = 6 * 60 * 60 * 1000;
+let liveTrackersCache = { at: 0, list: [] };
+
+async function loadLiveTrackers() {
+  if (process.env.VAULT_LIVE_TRACKERS === '0') return [];
+  const now = Date.now();
+  if (liveTrackersCache.list.length && now - liveTrackersCache.at < LIVE_TRACKERS_TTL_MS) {
+    return liveTrackersCache.list;
+  }
+  try {
+    const res = await fetch(LIVE_TRACKERS_URL, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return liveTrackersCache.list;
+    const text = await res.text();
+    const list = text
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => /^(udp|https?|wss?):\/\//i.test(line))
+      .slice(0, 60);
+    if (list.length) liveTrackersCache = { at: now, list };
+    return liveTrackersCache.list;
+  } catch {
+    return liveTrackersCache.list;
+  }
+}
+
 let cachedClient = null;
 
 function envInt(name, fallback) {
@@ -225,9 +252,12 @@ async function openMagnetSource(options = {}) {
   };
 
   try {
+    // Only fetch live public trackers when using the real WebTorrent client
+    // (never hit the network when a test injects a fake client).
+    const liveTrackers = InjectedClient || trackers ? [] : await loadLiveTrackers();
     const addOpts = {
       deselect: true,
-      announce: mergeTrackers(parsed.trackers, trackers || DEFAULT_TRACKERS),
+      announce: mergeTrackers(parsed.trackers, mergeTrackers(trackers || DEFAULT_TRACKERS, liveTrackers)),
     };
     if (parsed.webSeeds && parsed.webSeeds.length) addOpts.urlList = parsed.webSeeds;
     torrent = client.add(isBuffer ? torrentBuffer : parsed.url, addOpts);
