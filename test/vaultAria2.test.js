@@ -13,6 +13,8 @@ test('buildAria2Args configures fast non-seeding DHT/PEX download with trackers'
   });
 
   assert.ok(args.includes('--seed-time=0'));
+  assert.ok(args.includes('--bt-stop-timeout=60'));
+  assert.ok(args.includes('--follow-torrent=mem'));
   assert.ok(args.includes('--enable-dht=true'));
   assert.ok(args.includes('--bt-enable-lpd=true'));
   assert.ok(args.includes('--enable-peer-exchange=true'));

@@ -62,14 +62,17 @@ function pickLargest(files, preferredName) {
   return files.reduce((best, f) => (f.size > best.size ? f : best), files[0]);
 }
 
-function buildAria2Args({ target, dir, trackers, maxConns = 80, dhtFilePath = null }) {
+function buildAria2Args({ target, dir, trackers, maxConns = 80, dhtFilePath = null, stopTimeoutSec = 60 }) {
   const args = [
     '--seed-time=0',
+    `--bt-stop-timeout=${Math.max(15, Math.min(600, Math.round(Number(stopTimeoutSec) || 60)))}`,
     '--enable-dht=true',
     '--dht-entry-point=router.bittorrent.com:6881',
     '--bt-enable-lpd=true',
     '--enable-peer-exchange=true',
     '--bt-metadata-only=false',
+    '--bt-hash-check-seed=false',
+    '--follow-torrent=mem',
     '--file-allocation=none',
     '--summary-interval=1',
     '--continue=true',
@@ -131,11 +134,13 @@ async function openAria2Source(options = {}) {
 
     const live = trackers ? [] : await (typeof loadLiveTrackers === 'function' ? loadLiveTrackers() : Promise.resolve([]));
     const merged = mergeTrackers(parsed.trackers, mergeTrackers(trackers || DEFAULT_TRACKERS, live));
+    const stopTimeoutSec = Math.max(15, Math.round((Number(options.metadataMs || process.env.VAULT_MAGNET_METADATA_MS) || 60000) / 1000));
     const args = buildAria2Args({
       target,
       dir: workDir,
       trackers: merged,
       maxConns: Number(process.env.VAULT_MAGNET_MAX_CONNS) || 80,
+      stopTimeoutSec,
     });
 
     await new Promise((resolve, reject) => {
