@@ -277,6 +277,7 @@ async function openMagnetSource(options = {}) {
     torrentBuffer = null,
     maxBytes = Number.MAX_SAFE_INTEGER, signal,
     idleMs = envInt('VAULT_FETCH_IDLE_MS', 30000),
+    torrentIdleMs = envInt('VAULT_TORRENT_IDLE_MS', 120000),
     totalMs = envInt('VAULT_FETCH_TOTAL_MS', 60 * 60 * 1000),
     metadataMs = envInt('VAULT_MAGNET_METADATA_MS', 60000),
     preferredName = null,
@@ -412,10 +413,9 @@ async function openMagnetSource(options = {}) {
         throw new VaultError('too_large', 'The files in this torrent are larger than the allowed size.');
       }
       const totalSize = fitting.reduce((sum, e) => sum + (Number(e.file.length) || 0), 0);
-      const entries = fitting.map(({ file: f, filename }, idx) => {
+      const entries = fitting.map(({ file: f, filename }) => {
         const mime = mimeForName(filename) || mimeForName(f.name);
         const size = Number(f.length) || 0;
-        const nextEntry = fitting[idx + 1] ? fitting[idx + 1].file : null;
         const cleanupFile = () => {
           try { f.deselect(); } catch { /* ignore */ }
           if (workDir && f.path) {
@@ -426,17 +426,13 @@ async function openMagnetSource(options = {}) {
         const createStream = (entrySignal) => {
           const effSignal = entrySignal || signal;
           for (const other of files) {
-            if (other !== f && other !== nextEntry) {
+            if (other !== f) {
               try { other.deselect(); } catch { /* ignore */ }
             }
           }
-          // Download the active file at high priority and softly warm the very
-          // next file at low priority so peer connections stay saturated
-          // between files while bounding disk usage to at most 2 files.
+          // Focus 100% of peer bandwidth on the active file so large pieces
+          // (8-32 MiB on big packs) finish verifying as fast as possible.
           try { f.select(1); } catch { /* default priority is fine */ }
-          if (nextEntry) {
-            try { nextEntry.select(0); } catch { /* ignore */ }
-          }
           let rs = null;
           let idleTimer = null;
           let totalTimer = null;
@@ -457,12 +453,13 @@ async function openMagnetSource(options = {}) {
             idleTimer = null;
             totalTimer = null;
           };
+          const effectiveIdleMs = options.idleMs !== undefined ? options.idleMs : torrentIdleMs;
           const touch = () => {
-            if (!idleMs) return;
+            if (!effectiveIdleMs) return;
             if (idleTimer) clearTimeout(idleTimer);
             idleTimer = setTimeout(
               () => stopStream(new VaultError('source_unavailable', 'Torrent download stalled.', { retryable: true })),
-              idleMs,
+              effectiveIdleMs,
             );
             if (idleTimer.unref) idleTimer.unref();
           };
