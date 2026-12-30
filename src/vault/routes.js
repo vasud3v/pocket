@@ -605,6 +605,109 @@ function register(app) {
     res.json({ membership, usage: snap });
   }));
 
+  // Standalone owner-authenticated Vault watch page — matches /files/:name
+  // cinema player layout identically, with Prev/Next pack nav and Download.
+  app.get('/vault/watch/:name', wrap(async (req, res) => {
+    if (!req.user || !req.user.userhash) {
+      return res.redirect(302, '/user/login.php');
+    }
+    const owner = req.user.userhash;
+    const db = backend();
+    const name = String(req.params.name || '');
+    const file = await db.getFile(name);
+    if (!file || file.deleted_at || !file.vault_item_id || file.owner_hash !== owner) {
+      return res.status(404).type('text/plain').send('Vault video not found.');
+    }
+    const item = await db.vaultGetItem(file.vault_item_id, owner, { includeDeleted: true });
+    if (!item || item.deleted_at || item.status === 'takedown') {
+      return res.status(404).type('text/plain').send('Vault video not found.');
+    }
+    const origin = vaultOrigin(process.env);
+    const now = Date.now();
+    const ttlRaw = Number(process.env.VAULT_TICKET_TTL || 1800);
+    const ttl = Math.min(Math.max(Number.isFinite(ttlRaw) ? ttlRaw : 1800, 300), tickets.MAX_TTL_SECONDS);
+    const streamToken = tickets.mintTicket({
+      fid: name, item: item.id, kind: 'stream', oid: owner, exp: now + ttl * 1000,
+    }, { secret: process.env.VAULT_URL_SECRET, now, ttlSeconds: ttl });
+    const dlToken = tickets.mintTicket({
+      fid: name, item: item.id, kind: 'download', oid: owner, exp: now + ttl * 1000,
+    }, { secret: process.env.VAULT_URL_SECRET, now, ttlSeconds: ttl });
+    const streamUrl = `${origin}/vault/media/${streamToken}`;
+    const downloadUrl = `${origin}/vault/media/${dlToken}`;
+
+    const previewReady = file.preview_status === 'ready' && Boolean(file.preview_key);
+    const servedMime = previewReady ? (file.preview_mime || 'video/mp4') : (file.mime || '');
+    const siblings = (await db.vaultItemFiles(item.id, owner) || []).filter(f => (
+      /^video\//i.test(String(f.mime || '')) || /\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|ogv|ts|mts|m2ts)$/i.test(String(f.name || ''))
+    ));
+    const idx = siblings.findIndex(f => f.name === name);
+    const prevFile = idx > 0 ? siblings[idx - 1] : null;
+    const nextFile = idx >= 0 && idx < siblings.length - 1 ? siblings[idx + 1] : null;
+
+    const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const title = esc(file.original_name || file.name);
+    const nonce = require('crypto').randomBytes(16).toString('base64');
+    const navLinks = [
+      `<a href="${esc(downloadUrl)}">Download</a>`,
+      prevFile ? `<a href="/vault/watch/${encodeURIComponent(prevFile.name)}">&lsaquo; Prev</a>` : '',
+      nextFile ? `<a href="/vault/watch/${encodeURIComponent(nextFile.name)}">Next &rsaquo;</a>` : '',
+      `<a href="/vault">Back to Vault</a>`,
+    ].filter(Boolean).join('');
+    const mimeAttr = servedMime ? ` data-mime="${esc(servedMime)}"` : '';
+    const origAttr = !previewReady && file.original_name ? ` data-original-name="${esc(file.original_name)}"` : '';
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#221d27">
+<title>${title} · Vault · MewPocket</title>
+<link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
+<link rel="stylesheet" href="/vendor/plyr.css?v=3.7.8">
+<link rel="stylesheet" href="/timeline.css?v=mewpocket-11">
+<link rel="stylesheet" href="/player.css?v=mewpocket-18">
+<style>
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;min-height:100vh;padding:24px 16px;display:flex;align-items:center;justify-content:center;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(1100px 640px at 50% -12%,#2b1c34 0%,#171120 52%,#0b0810 100%)}
+main{width:min(1040px,100%);margin:0 auto}
+figure{margin:0}
+.plyr{background:#050308}
+figcaption{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 4px 0}
+figcaption .name{font-size:14.5px;font-weight:650;line-height:1.35;word-break:break-all;color:rgba(255,255,255,.95)}
+figcaption h1{margin:0}
+figcaption nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+figcaption nav a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid rgba(255,255,255,.14);border-radius:999px;background:rgba(255,255,255,.06);color:#fff;font-size:12.5px;font-weight:600;text-decoration:none;transition:background-color .16s ease,border-color .16s ease}
+figcaption nav a:hover{background:rgba(255,255,255,.13);border-color:rgba(255,255,255,.24)}
+figcaption nav a:first-child{background:#f472b6;border-color:transparent;color:#1a1020;font-weight:700}
+figcaption nav a:first-child:hover{background:#f9a8d4}
+.badge{display:inline-block;margin-left:8px;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.4);color:#fcd34d;vertical-align:middle}
+</style>
+</head>
+<body class="watch-page">
+<main>
+<figure>
+<video class="plyr-player" controls playsinline preload="auto" data-mwp-file="${esc(name)}"${mimeAttr}${origAttr} src="${esc(streamUrl)}"></video>
+<figcaption><h1 class="name">${title}${!previewReady && /\.(ts|mts|m2ts)$/i.test(name) ? '<span class="badge">Processing</span>' : ''}</h1><nav>${navLinks}</nav></figcaption>
+</figure>
+</main>
+<script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
+<script src="/vendor/hls.min.js?v=1.6.15" defer></script>
+<script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
+<script src="/timeline.js?v=mewpocket-14" defer></script>
+<script src="/player-init.js?v=19" defer></script>
+<script nonce="${nonce}">
+document.addEventListener('DOMContentLoaded',function(){
+  if(window.MewPlayer){window.MewPlayer.scan(document);}
+});
+</script>
+</body>
+</html>`;
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.status(200).type('text/html; charset=utf-8').send(html);
+  }));
+
   app.use('/api/vault', router);
 }
 

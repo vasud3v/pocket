@@ -2114,13 +2114,20 @@
   }
 
   function openPlayer(item, file, opts) {
+    var kind = mediaKindOf(item, file) || 'video';
+    // Always open Vault videos on their own standalone watch page (matching
+    // /files/:name identically). Images open in the inline Viewer.js modal.
+    if (kind === 'video' && file && file.name) {
+      window.location.href = '/vault/watch/' + encodeURIComponent(file.name);
+      return;
+    }
     var dialog = $('playerDialog');
     if (!dialog) return;
     player.open = true;
     player.item = item;
     player.file = file;
     player.autoAdvance = Boolean((opts && opts.autoAdvance) || (player.autoAdvance && !(opts && opts.autoAdvance === false)));
-    player.mediaKind = mediaKindOf(item, file) || 'video';
+    player.mediaKind = kind;
     player.retryUsed = false;
     clearPlayerTimer();
     hidePlayerError();
