@@ -439,7 +439,19 @@
     var u = state.usage;
     if (!u) return;
     $('usagePlan').textContent = u.planName;
-    $('usagePeriod').textContent = u.periodKey ? 'This period · ' + u.periodKey : 'This period';
+    var periodLabel = 'This period';
+    if (u.periodKey) {
+      var pk = String(u.periodKey);
+      if (/^\d{12,15}$/.test(pk)) {
+        var pd = new Date(Number(pk));
+        if (!isNaN(pd.getTime())) {
+          periodLabel = 'This period · since ' + pd.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        }
+      } else {
+        periodLabel = 'This period · ' + pk;
+      }
+    }
+    $('usagePeriod').textContent = periodLabel;
 
     var fetchTotal = u.monthlyLimit;
     var fetchUsed = u.fetched;
@@ -628,12 +640,24 @@
   function transferLabel(t) {
     if (t.requestedName) return t.requestedName;
     if (t.sourceUrl) {
+      var raw = String(t.sourceUrl).trim();
+      if (/^magnet:\?/i.test(raw)) {
+        try {
+          var mp = new URL(raw);
+          var dn = mp.searchParams.get('dn');
+          if (dn) return dn;
+          var xt = mp.searchParams.get('xt') || '';
+          var m = /urn:btih:([a-z0-9]+)/i.exec(xt);
+          if (m) return 'Magnet ' + m[1].slice(0, 8);
+        } catch (e) { /* fall through */ }
+        return 'Magnet download';
+      }
       try {
-        var u = new URL(t.sourceUrl);
+        var u = new URL(raw);
         var base = u.pathname.split('/').filter(Boolean).pop();
         if (base) { try { return decodeURIComponent(base); } catch (e) { return base; } }
-        return u.hostname;
-      } catch (e) { return t.sourceUrl; }
+        if (u.hostname) return u.hostname;
+      } catch (e) { return raw; }
     }
     return 'File';
   }
