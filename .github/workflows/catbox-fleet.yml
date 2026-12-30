@@ -1690,6 +1690,7 @@ jobs:
         VAULT_WORKER_ENABLED: '1'
         VAULT_WORKER_ID: 'spoke-${{ matrix.leg.idx }}'
         VAULT_WORKER_CONCURRENCY: '2'
+        DERIVATIVE_CONCURRENCY: '1'
         VAULT_CLAIM_DELAY_MS: '0'
         VAULT_SWEEP_ENABLED: '0'
         VAULT_MIN_FREE_BYTES: '5368709120'

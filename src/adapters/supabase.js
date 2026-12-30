@@ -466,16 +466,21 @@ async function enqueueConversion({ name, plan, size }) {
 
 async function claimConversion(name, leaseMs = 90 * 1000) {
   const now = Date.now();
-  const row = await first('conversion_jobs', { name: `eq.${name}`, limit: 1 });
-  if (!row) return false;
-  const available = Number(row.lease_until) < now || ['pending', 'interrupted'].includes(row.state);
-  if (!available) return false;
-  await patch('conversion_jobs', { name: `eq.${name}` }, {
+  // Single atomic conditional PATCH so two spokes polling simultaneously can
+  // never both claim and encode the same conversion job.
+  const rows = await patch('conversion_jobs', {
+    name: `eq.${name}`,
+    or: `(lease_until.lt.${now},state.in.(pending,interrupted))`,
+  }, {
     state: 'running',
     lease_until: now + leaseMs,
-    attempts: (Number(row.attempts) || 0) + 1,
     updated_at: now,
   });
+  if (!Array.isArray(rows) || !rows.length) return false;
+  const claimed = rows[0];
+  await patch('conversion_jobs', { name: `eq.${name}` }, {
+    attempts: (Number(claimed.attempts) || 0) + 1,
+  }).catch(() => {});
   return true;
 }
 

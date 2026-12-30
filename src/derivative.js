@@ -1366,11 +1366,16 @@ async function runJob(job) {
         }
       }
       const row = await db.getConversion(durableName);
+      // Skip immediately if the user deleted the file while it waited in queue.
+      const currentFile = await Promise.resolve(db.getFile(durableName)).catch(() => null);
+      if (currentFile && currentFile.deleted_at) {
+        await Promise.resolve(db.setConversionState(durableName, 'done')).catch(() => {});
+        return;
+      }
       job.checkpoint = (row && row.checkpoint) || { parts: [] };
       job.saveCheckpoint = checkpoint => db.saveConversionCheckpoint(durableName, checkpoint);
-      // The SQLite adapter is synchronous and the Supabase one is not, so every
-      // queue call goes through Promise.resolve rather than being chained.
-      lease = setInterval(() => { Promise.resolve().then(() => db.heartbeatConversion(durableName)).catch(() => {}); }, 30 * 1000);
+      // Renew well inside the 90 s lease (every 20 s) so slow encodes never get stolen.
+      lease = setInterval(() => { Promise.resolve().then(() => db.heartbeatConversion(durableName)).catch(() => {}); }, 20 * 1000);
       if (typeof lease.unref === 'function') lease.unref();
     } catch { /* the queue is an optimisation, not a prerequisite */ }
   }
