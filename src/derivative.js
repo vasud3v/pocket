@@ -1581,6 +1581,42 @@ async function resumePending(limit = 5) {
   return restarted;
 }
 
+// Automatically discover HF/Vault videos with preview_status IS NULL that
+// aren't already tracked in conversion_jobs (e.g. Vault packs that skipped
+// local repair or older uploads) and enqueue them cleanly.
+async function sweepUnconvertedVideos(limit = 30) {
+  if (typeof db.findFilesNeedingPreview !== 'function') return [];
+  if (typeof db.enqueueConversion !== 'function') return [];
+  let candidates = [];
+  try {
+    candidates = await db.findFilesNeedingPreview(limit) || [];
+  } catch {
+    return [];
+  }
+  const queued = [];
+  for (const file of candidates) {
+    if (!file || !file.name) continue;
+    const plan = derivativePlan({
+      mime: file.mime,
+      originalName: file.original_name || file.name,
+      size: Number(file.size) || 0,
+      expiresAt: file.expires_at || null,
+    });
+    if (!plan) continue;
+    let existing = null;
+    try { existing = await db.getConversion(file.name); } catch { existing = null; }
+    if (existing) continue;
+    try {
+      await db.enqueueConversion({ name: file.name, plan, size: Number(file.size) || 0 });
+      queued.push(file.name);
+    } catch { /* retry next sweep */ }
+  }
+  if (queued.length) {
+    console.log(`[derivative] auto-sweep queued ${queued.length} unconverted video(s): ${queued.join(', ')}`);
+  }
+  return queued;
+}
+
 module.exports = {
   existingObject,
   derivativePlan, previewKeyFor, buildFfmpegArgs, enqueueDerive, hasFfmpeg,
@@ -1597,7 +1633,7 @@ module.exports = {
   deriveOnce,
   // Queue visibility for /api/metrics and for the capacity rules' tests.
   queueDepth, maxPending, canEnqueue, droppedCount: () => droppedForCapacity,
-  registerQueuer, resumePending,
+  registerQueuer, resumePending, sweepUnconvertedVideos,
   // Pool visibility: how many encodes are running, how many may run, and how
   // many threads each one is allowed.
   encodingSlots, threadsPerJob, sessionRemainingMs,

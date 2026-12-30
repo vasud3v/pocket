@@ -592,6 +592,19 @@ function findFilesByPreviewStatus(status, limit = 20) {
   ).all(status, bounded);
 }
 
+function findFilesNeedingPreview(limit = 30) {
+  const bounded = Math.max(1, Math.min(100, Number(limit) || 30));
+  return getDb().prepare(
+    `SELECT * FROM files
+      WHERE storage = 'hf'
+        AND preview_status IS NULL
+        AND COALESCE(original_dropped, 0) = 0
+        AND status = 'ready'
+      ORDER BY uploaded_at ASC
+      LIMIT ?`
+  ).all(bounded);
+}
+
 // Confirmed bytes per bucket account. This is what the pool starts from: the
 // provider exposes no quota endpoint, so our own rows are the source of truth.
 function storageUsage() {
@@ -1735,7 +1748,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   createApiToken, apiTokensByUser, findApiTokenByHash, touchApiToken, deleteApiToken, deleteApiTokensForUser,
   recordFile, getFile, filesByOwner, usageByOwner, deleteFilesOwnedBy,
   expiredFiles, deleteFileRows, purgeExpiredFiles, recentFiles,
-  findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus,
+  findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,

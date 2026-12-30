@@ -2199,6 +2199,25 @@ if (enableConversionSweep) {
   const sweepMs = config.nodeMode ? 60 * 1000 : 2 * 60 * 1000;
   setTimeout(() => { resumeTick(); }, 15 * 1000).unref();
   setInterval(resumeTick, sweepMs).unref();
+
+  // Hub-only periodic scan for HF/Vault videos with preview_status IS NULL
+  // that aren't already in conversion_jobs.
+  if (!config.nodeMode) {
+    let sweeping = false;
+    const scanUnconvertedTick = async () => {
+      if (sweeping) return;
+      sweeping = true;
+      try {
+        await require('./src/derivative').sweepUnconvertedVideos(30);
+      } catch (err) {
+        console.warn('unconverted video sweep failed:', err.message);
+      } finally {
+        sweeping = false;
+      }
+    };
+    setTimeout(() => { scanUnconvertedTick(); }, 30 * 1000).unref();
+    setInterval(scanUnconvertedTick, 10 * 60 * 1000).unref();
+  }
 }
 
 if (require.main === module) {

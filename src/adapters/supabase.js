@@ -423,6 +423,15 @@ async function findFilesByPreviewStatus(status, limit = 20) {
   );
 }
 
+// HF/Vault files that have never been planned for conversion yet.
+async function findFilesNeedingPreview(limit = 30) {
+  const bounded = Math.max(1, Math.min(100, Number(limit) || 30));
+  return rawSelect(
+    'files',
+    `storage=eq.hf&preview_status=is.null&or=(original_dropped.is.null,original_dropped.eq.false)&status=eq.ready&order=uploaded_at.asc&limit=${bounded}`,
+  );
+}
+
 /* ---------------- redundant originals ---------------- */
 
 async function listFailedConversions(limit = 50) {
@@ -1445,7 +1454,7 @@ module.exports = {
   createSession, getSession, destroySession,
   createApiToken, apiTokensByUser, findApiTokenByHash, touchApiToken, deleteApiToken, deleteApiTokensForUser,
   recordFile, getFile, filesByOwner, usageByOwner, deleteFilesOwnedBy, recentFiles,
-  findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus,
+  findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,
