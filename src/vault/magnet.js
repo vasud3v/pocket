@@ -5,6 +5,9 @@
 // the same source shape as openVaultSource in fetch.js, so the worker can pump
 // it into the normal private vault upload path.
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const crypto = require('crypto');
 const { VaultError } = require('./errors');
 const { sanitizeFilename } = require('./fetch');
@@ -298,6 +301,14 @@ async function openMagnetSource(options = {}) {
   });
   client.on('error', () => { /* handled per transfer */ });
 
+  const baseTmp = process.env.VAULT_TEMP_DIR || os.tmpdir();
+  const workDir = (!InjectedClient && baseTmp)
+    ? path.join(baseTmp, `mewpocket-wt-${crypto.randomBytes(6).toString('hex')}`)
+    : null;
+  if (workDir) {
+    try { fs.mkdirSync(workDir, { recursive: true }); } catch { /* ignore */ }
+  }
+
   let torrent = null;
   let cleaned = false;
   const cleanup = () => {
@@ -305,6 +316,9 @@ async function openMagnetSource(options = {}) {
     cleaned = true;
     try { if (torrent) torrent.destroy({ destroyStore: true }); } catch { /* ignore */ }
     try { client.destroy(); } catch { /* ignore */ }
+    if (workDir) {
+      try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
   };
 
   try {
@@ -315,6 +329,7 @@ async function openMagnetSource(options = {}) {
       deselect: true,
       announce: mergeTrackers(parsed.trackers, mergeTrackers(trackers || DEFAULT_TRACKERS, liveTrackers)),
     };
+    if (workDir) addOpts.path = workDir;
     if (parsed.webSeeds && parsed.webSeeds.length) addOpts.urlList = parsed.webSeeds;
     torrent = client.add(isBuffer ? torrentBuffer : parsed.url, addOpts);
   } catch (err) {

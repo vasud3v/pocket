@@ -111,7 +111,9 @@ async function openAria2Source(options = {}) {
   const parsed = isBuffer ? { url: null, name: null, trackers: [] } : parseMagnet(url);
   if (!isBuffer && !parsed) throw new VaultError('invalid_url', 'Enter a valid magnet link.');
 
-  const workDir = path.join(os.tmpdir(), `mewpocket-aria2-${crypto.randomBytes(6).toString('hex')}`);
+  const baseTmp = process.env.VAULT_TEMP_DIR || os.tmpdir();
+  fs.mkdirSync(baseTmp, { recursive: true });
+  const workDir = path.join(baseTmp, `mewpocket-aria2-${crypto.randomBytes(6).toString('hex')}`);
   fs.mkdirSync(workDir, { recursive: true });
 
   let cleaned = false;

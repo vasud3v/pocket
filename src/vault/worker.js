@@ -23,11 +23,17 @@ let activeWorkerStats = {
   claimDelayMs: 0,
 };
 
+function vaultTempDir() {
+  const dir = process.env.VAULT_TEMP_DIR || os.tmpdir();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { /* ignore */ }
+  return dir;
+}
+
 function getVaultWorkerStats() {
   let freeDiskBytes = null;
   if (typeof fs.statfsSync === 'function') {
     try {
-      const stat = fs.statfsSync(os.tmpdir());
+      const stat = fs.statfsSync(vaultTempDir());
       const free = Number(stat.bavail) * Number(stat.bsize);
       if (Number.isFinite(free)) freeDiskBytes = free;
     } catch { /* ignore */ }
@@ -498,7 +504,7 @@ async function readTorrentBuffer(src) {
 function hasEnoughDiskSpace(minFreeBytes) {
   if (!(minFreeBytes > 0) || typeof fs.statfsSync !== 'function') return true;
   try {
-    const stat = fs.statfsSync(os.tmpdir());
+    const stat = fs.statfsSync(vaultTempDir());
     const free = Number(stat.bavail) * Number(stat.bsize);
     return !Number.isFinite(free) || free >= minFreeBytes;
   } catch {
@@ -590,12 +596,13 @@ async function reapStuckTransfers({ db, now = Date.now(), maxAttempts = envInt('
       if (reaped.reaped) console.log(`[vault] reaped ${reaped.reaped} stuck transfer(s)`);
     } catch { /* ignore */ }
     try {
-      // Remove orphaned aria2 temp directories older than 2 hours (e.g. Windows EBUSY).
+      // Remove orphaned aria2/WebTorrent temp directories older than 2 hours (e.g. Windows EBUSY).
       const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+      const baseTmp = vaultTempDir();
       let cleanedTmp = 0;
-      for (const name of fs.readdirSync(os.tmpdir())) {
-        if (!name.startsWith('mewpocket-aria2-')) continue;
-        const full = path.join(os.tmpdir(), name);
+      for (const name of fs.readdirSync(baseTmp)) {
+        if (!name.startsWith('mewpocket-aria2-') && !name.startsWith('mewpocket-wt-')) continue;
+        const full = path.join(baseTmp, name);
         try {
           if (fs.statSync(full).mtimeMs < cutoff) {
             fs.rmSync(full, { recursive: true, force: true });
@@ -603,7 +610,7 @@ async function reapStuckTransfers({ db, now = Date.now(), maxAttempts = envInt('
           }
         } catch { /* ignore */ }
       }
-      if (cleanedTmp) console.log(`[vault] cleaned ${cleanedTmp} stale aria2 temp dir(s)`);
+      if (cleanedTmp) console.log(`[vault] cleaned ${cleanedTmp} stale torrent temp dir(s)`);
     } catch { /* ignore */ }
     try {
       const db = options.db || backend();
