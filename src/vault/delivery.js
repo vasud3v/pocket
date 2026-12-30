@@ -92,51 +92,87 @@ function sendEmpty(res, status, headers) {
   res.status(status).end();
 }
 
-// A signed storage request to the provider, streamed back to the client. The
-// upstream request is aborted when the client disconnects.
+// A signed storage request to the provider, streamed back to the client.
+// Follows 301/302/303/307/308 redirects (Hugging Face always redirects signed
+// bucket GETs to its CDN), preserving Range and stripping Authorization on
+// cross-origin hops. Aborts upstream if the client disconnects.
 function proxyFromStorage(req, res, signed, { headers, throttle, rangeHeader, method }) {
   return new Promise((resolve) => {
-    let parsed;
-    try { parsed = new URL(signed.url); } catch { sendEmpty(res, 502, { 'Cache-Control': 'private, no-store' }); return resolve(); }
-    const mod = parsed.protocol === 'https:' ? https : http;
-    const upstreamHeaders = { ...(signed.headers || {}) };
-    if (rangeHeader) upstreamHeaders.Range = rangeHeader;
-    const up = mod.request({
-      protocol: parsed.protocol, host: parsed.hostname, port: parsed.port || undefined,
-      path: parsed.pathname + parsed.search, method: method === 'HEAD' ? 'HEAD' : 'GET',
-      headers: upstreamHeaders,
-    }, (upRes) => {
-      for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
-      const passthrough = ['content-range', 'content-length', 'etag', 'last-modified', 'content-type'];
-      for (const name of passthrough) {
-        if (upRes.headers[name] !== undefined && name !== 'content-type') res.setHeader(name, upRes.headers[name]);
-      }
-      res.statusCode = upRes.statusCode || 200;
-      const finish = () => { try { res.end(); } catch { /* ignore */ } resolve(); };
-      upRes.on('error', () => { try { res.destroy(); } catch { /* ignore */ } resolve(); });
-      if (method === 'HEAD' || !upRes.pipe) { upRes.resume(); return finish(); }
-      if (!throttle) {
-        upRes.on('end', finish);
-        upRes.pipe(res);
-        return;
-      }
-      (async () => {
-        try {
-          for await (const chunk of upRes) {
-            await throttle(chunk.length);
-            if (!res.write(chunk)) await new Promise(r => res.once('drain', r));
-          }
-        } catch { /* client or upstream closed */ }
-        finish();
-      })();
-    });
-    up.on('error', () => {
-      if (!res.headersSent) sendEmpty(res, 502, { 'Cache-Control': 'private, no-store' });
+    let activeReq = null;
+    let clientClosed = false;
+    const onClose = () => {
+      clientClosed = true;
+      if (activeReq) { try { activeReq.destroy(); } catch { /* ignore */ } }
+    };
+    req.on('close', onClose);
+    const finish = () => {
+      req.removeListener('close', onClose);
+      try { res.end(); } catch { /* ignore */ }
+      resolve();
+    };
+    const fail = (status) => {
+      req.removeListener('close', onClose);
+      if (!res.headersSent) sendEmpty(res, status, { 'Cache-Control': 'private, no-store' });
       else { try { res.destroy(); } catch { /* ignore */ } }
       resolve();
-    });
-    req.on('close', () => { try { up.destroy(); } catch { /* ignore */ } });
-    up.end();
+    };
+
+    const doRequest = (targetUrl, reqHeaders, hops) => {
+      if (clientClosed) return resolve();
+      let parsed;
+      try { parsed = new URL(targetUrl); } catch { return fail(502); }
+      const mod = parsed.protocol === 'https:' ? https : http;
+      const upstreamHeaders = { ...reqHeaders };
+      if (rangeHeader) upstreamHeaders.Range = rangeHeader;
+      const up = mod.request({
+        protocol: parsed.protocol, host: parsed.hostname, port: parsed.port || undefined,
+        path: parsed.pathname + parsed.search, method: method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: upstreamHeaders,
+      }, (upRes) => {
+        const code = upRes.statusCode || 200;
+        const loc = upRes.headers.location;
+        if ((code === 301 || code === 302 || code === 303 || code === 307 || code === 308) && loc && hops < 5) {
+          upRes.resume();
+          let nextUrl;
+          try { nextUrl = new URL(loc, targetUrl).toString(); } catch { return fail(502); }
+          const nextHeaders = { ...reqHeaders };
+          try {
+            if (new URL(nextUrl).origin !== parsed.origin) {
+              delete nextHeaders.Authorization;
+              delete nextHeaders.authorization;
+            }
+          } catch { /* ignore */ }
+          return doRequest(nextUrl, nextHeaders, hops + 1);
+        }
+        for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+        const passthrough = ['content-range', 'content-length', 'etag', 'last-modified', 'content-type'];
+        for (const name of passthrough) {
+          if (upRes.headers[name] !== undefined && name !== 'content-type') res.setHeader(name, upRes.headers[name]);
+        }
+        res.statusCode = code;
+        upRes.on('error', () => fail(502));
+        if (method === 'HEAD' || !upRes.pipe) { upRes.resume(); return finish(); }
+        if (!throttle) {
+          upRes.on('end', finish);
+          upRes.pipe(res);
+          return;
+        }
+        (async () => {
+          try {
+            for await (const chunk of upRes) {
+              await throttle(chunk.length);
+              if (!res.write(chunk)) await new Promise(r => res.once('drain', r));
+            }
+          } catch { /* client or upstream closed */ }
+          finish();
+        })();
+      });
+      activeReq = up;
+      up.on('error', () => fail(502));
+      up.end();
+    };
+
+    doRequest(signed.url, signed.headers || {}, 0);
   });
 }
 
