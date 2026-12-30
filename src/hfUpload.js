@@ -63,8 +63,8 @@ function text(res, status, body) {
   return res.status(status).type('text/plain; charset=utf-8').send(String(body));
 }
 
-function limitMessage() {
-  return `That file is larger than the ${humanSize(config.large.maxObjectSize)} limit.`;
+function limitMessage(maxBytes = config.large.maxObjectSize) {
+  return `That file is larger than your ${humanSize(maxBytes)} limit.`;
 }
 
 // Empty/expired rows from a previous attempt must not block a fresh retry.
@@ -288,7 +288,6 @@ function register(app) {
         // plainly instead of accepting parts that will fail at completion.
         return text(res, 503, 'Large-file storage is temporarily unavailable. Please upload a file under 20 MB or try again shortly.');
       }
-      if (size > config.large.maxObjectSize) return text(res, 413, limitMessage());
 
       const originalName = sanitizeOriginalName(String(body.originalName || ''));
       if (!originalName) return text(res, 400, 'A file name is required.');
@@ -313,6 +312,9 @@ function register(app) {
       const owner = await ownerOf(req);
       if (owner.problem) return sendProblem(res, owner.problem);
       const ownerHash = owner.ownerHash;
+      const { resolveUserMaxUploadBytes } = require('./vault/plans');
+      const { maxBytes: userMaxUpload } = await resolveUserMaxUploadBytes(db, ownerHash, config.large.maxObjectSize);
+      if (size > userMaxUpload) return text(res, 413, limitMessage(userMaxUpload));
 
       const ext = extOf(originalName) || extForMime(mime);
       const key = randomObjectKey(ext);

@@ -277,15 +277,23 @@ if (!config.nodeMode) adminApi.register(app);
 
 // Public runtime configuration so the browser can enforce the same ceiling as
 // the server. No secrets are ever exposed here.
-app.get('/api/config', (req, res) => {
+app.get('/api/config', asyncRoute(async (req, res) => {
+  let effectiveMaxUpload = config.maxUploadSize;
+  let userPlanCode = null;
+  if (config.large.enabled && req.user && req.user.userhash) {
+    const { resolveUserMaxUploadBytes } = require('./src/vault/plans');
+    const resolved = await resolveUserMaxUploadBytes(db, req.user.userhash, config.maxUploadSize);
+    effectiveMaxUpload = resolved.maxBytes;
+    userPlanCode = resolved.plan ? resolved.plan.code : null;
+  }
   res.json({
     maxFileSize: config.maxFileSize,
     maxFileSizeHuman: util.humanSize(config.maxFileSize),
     // The large-upload path (presigned, direct-to-bucket). `maxUploadSize` is
-    // the absolute ceiling; `largeUploads` tells the browser whether the path
-    // exists at all, so it can show the right message instead of guessing.
-    maxUploadSize: config.maxUploadSize,
-    maxUploadSizeHuman: util.humanSize(config.maxUploadSize),
+    // resolved for the signed-in user's plan tier (Free 2 GB, Plus 20 GB, Unlimited 50 GB).
+    maxUploadSize: effectiveMaxUpload,
+    maxUploadSizeHuman: util.humanSize(effectiveMaxUpload),
+    vaultPlan: userPlanCode,
     // Reflects a real bucket, not just configuration: if every account is out
     // the browser should not offer the path at all.
     largeUploads: Boolean(config.large.enabled && !config.nodeMode && (hfPoolState() ? hfPoolState().isAvailable() : false)),
@@ -313,7 +321,7 @@ app.get('/api/config', (req, res) => {
     maxBatchFiles: config.batching.maxFiles,
     experimental: true,
   });
-});
+}));
 
 // Internal endpoint used by node workers after a successful Discord write.
 // Guarded by a shared secret; never exposed to browsers.

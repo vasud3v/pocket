@@ -139,11 +139,30 @@ function periodKey(membership, now = Date.now()) {
   return String(monthStart(now));
 }
 
+async function resolveUserMaxUploadBytes(db, ownerHash, fallbackBytes = 2 * GiB, now = Date.now()) {
+  const base = Math.max(0, Number(fallbackBytes) || 0);
+  if (!db || !ownerHash || typeof db.vaultMembership !== 'function') {
+    return { maxBytes: base, plan: normalizePlan(PLANS.free) };
+  }
+  try {
+    const [planRows, membership] = await Promise.all([
+      typeof db.vaultPlans === 'function' ? db.vaultPlans() : [],
+      db.vaultMembership(ownerHash),
+    ]);
+    const plan = resolvePlan(membership, planRows, now);
+    const tierMax = Math.max(0, Number(plan && plan.maxFileBytes) || 0);
+    return { maxBytes: Math.max(base, tierMax), plan };
+  } catch {
+    return { maxBytes: base, plan: normalizePlan(PLANS.free) };
+  }
+}
+
 module.exports = {
   PLANS,
   getPlan,
   normalizePlan,
   resolvePlan,
+  resolveUserMaxUploadBytes,
   periodKey,
   monthStart,
 };
