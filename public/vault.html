@@ -125,7 +125,10 @@
             </form>
           </div>
         </div>
-        <p class="trash-note" id="trashNote" hidden>Items in the trash are permanently removed after 30 days. They still count toward storage until then.</p>
+        <div class="trash-note" id="trashNote" hidden style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <span>Items in the trash are permanently removed after 30 days. They still count toward storage until then.</span>
+          <button type="button" class="btn danger small" id="emptyTrashBtn">Empty trash</button>
+        </div>
         <div id="itemsPanel" role="tabpanel" aria-labelledby="tabLibrary" tabindex="-1">
           <div class="inline-error" id="libraryError" role="alert" hidden>
             <p id="libraryErrorText"></p>
@@ -292,6 +295,6 @@
     .catch(function () { /* keep placeholder */ });
 })();
 </script>
-<script src="/js/vault.js?v=6" defer></script>
+<script src="/js/vault.js?v=7" defer></script>
 </body>
 </html>

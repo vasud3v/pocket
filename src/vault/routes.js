@@ -360,12 +360,54 @@ function register(app) {
     res.json({ item });
   }));
 
+  async function purgeVaultItemNow(db, itemId, owner) {
+    const files = await db.vaultFilesForItemAll(itemId, owner);
+    const storage = require('../storage').getStorage();
+    const pool = storage && (storage.hf || (typeof storage.hfPool === 'function' ? storage.hfPool() : null));
+    for (const file of files || []) {
+      if (file && file.storage === 'hf' && file.object_key && pool) {
+        const acct = file.account_id && typeof pool.get === 'function' ? pool.get(file.account_id) : null;
+        if (acct && typeof acct.remove === 'function') {
+          await acct.remove(file.object_key).catch(() => {});
+        }
+      }
+      if (file && file.name) {
+        const mediaCache = require('../mediaCache');
+        if (typeof mediaCache.invalidate === 'function') {
+          await Promise.resolve(mediaCache.invalidate(file.name)).catch(() => {});
+        }
+      }
+    }
+    await db.vaultPurgeItem(itemId, owner);
+  }
+
   router.delete('/items/:id', requireVaultUser, wrap(async (req, res) => {
     const db = backend();
+    const permanent = req.query.permanent === '1' || req.query.permanent === 'true';
+    if (permanent) {
+      const existing = await db.vaultGetItem(req.params.id, req.vaultOwner, { includeDeleted: true });
+      if (!existing) return vaultError(res, 404, 'not_found', 'Item not found.');
+      await purgeVaultItemNow(db, existing.id, req.vaultOwner);
+      return res.json({ ok: true, purged: true });
+    }
     const existing = await db.vaultGetItem(req.params.id, req.vaultOwner);
     if (!existing) return vaultError(res, 404, 'not_found', 'Item not found.');
     await db.vaultSoftDeleteItem(existing.id, req.vaultOwner);
     res.status(202).json({ ok: true });
+  }));
+
+  router.post('/trash/empty', requireVaultUser, jsonBody, wrap(async (req, res) => {
+    const db = backend();
+    let purged = 0;
+    for (let page = 0; page < 50; page++) {
+      const rows = await db.vaultListItems(req.vaultOwner, { trashed: true, limit: 100 });
+      if (!Array.isArray(rows) || !rows.length) break;
+      for (const item of rows) {
+        await purgeVaultItemNow(db, item.id, req.vaultOwner);
+        purged += 1;
+      }
+    }
+    res.json({ ok: true, purged });
   }));
 
   router.post('/items/:id/restore', requireVaultUser, jsonBody, wrap(async (req, res) => {

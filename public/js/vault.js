@@ -1206,6 +1206,22 @@
       var restoreBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('restore'), document.createTextNode('Restore')]);
       restoreBtn.addEventListener('click', function () { restoreItem(item, restoreBtn); });
       actions.appendChild(restoreBtn);
+
+      var delForeverBtn = el('button', { type: 'button', class: 'btn danger small', text: 'Delete forever' });
+      delForeverBtn.addEventListener('click', async function () {
+        if (!window.confirm('Permanently delete “' + item.title + '”? This cannot be undone and immediately frees storage.')) return;
+        delForeverBtn.disabled = true;
+        try {
+          await api('/api/vault/items/' + encodeURIComponent(item.id) + '?permanent=1', { method: 'DELETE' });
+          announce('Deleted permanently.', 'good');
+          refreshAll();
+        } catch (err) {
+          announce((err && err.message) || 'Could not delete item.', 'bad');
+        } finally {
+          delForeverBtn.disabled = false;
+        }
+      });
+      actions.appendChild(delForeverBtn);
     } else {
       if (item.status === 'ready' && item.files && item.files.length) {
         var pubBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'To album' });
@@ -1904,6 +1920,22 @@
       refreshAll();
       announce('Refreshing your vault…', 'neutral');
     });
+    var emptyTrashBtn = $('emptyTrashBtn');
+    if (emptyTrashBtn) {
+      emptyTrashBtn.addEventListener('click', async function () {
+        if (!window.confirm('Permanently delete ALL items in Trash? This cannot be undone.')) return;
+        emptyTrashBtn.disabled = true;
+        try {
+          var res = await api('/api/vault/trash/empty', { method: 'POST', body: JSON.stringify({}) });
+          announce('Emptied trash (' + ((res && res.purged) || 0) + ' removed).', 'good');
+          refreshAll();
+        } catch (err) {
+          announce((err && err.message) || 'Could not empty trash.', 'bad');
+        } finally {
+          emptyTrashBtn.disabled = false;
+        }
+      });
+    }
     $('usageRetry').addEventListener('click', function () {
       hideError('usageError');
       loadUsage(false);
