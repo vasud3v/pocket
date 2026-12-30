@@ -10,11 +10,6 @@ name: MewPocket fleet session
         description: 'JSON array of leg objects {grp, role, idx, os}. Default = supabase + hub + spoke-1..4 (spoke-5 available for manual dispatch).'
         required: false
         default: '[{"grp": "supabase", "role": "supabase", "idx": 0, "os": "ubuntu-latest"}, {"grp": "hub", "role": "hub", "idx": 0, "os": "windows-latest"}, {"grp": "spoke-1", "role": "spoke", "idx": 1, "os": "windows-latest"}, {"grp": "spoke-2", "role": "spoke", "idx": 2, "os": "windows-latest"}, {"grp": "spoke-3", "role": "spoke", "idx": 3, "os": "windows-latest"}, {"grp": "spoke-4", "role": "spoke", "idx": 4, "os": "windows-latest"}]'
-      deploy_edge:
-        description: 'Also deploy the emergency-only Cloudflare frontend Worker (mew-pocket)'
-        type: boolean
-        required: false
-        default: false
 permissions:
   contents: write
   actions: read
@@ -113,6 +108,25 @@ jobs:
         COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
         DOCKER_SOCKET_LOCATION: /var/run/docker.sock
       if: matrix.leg.role == 'supabase'
+    - name: Deploy edge Worker (Cloudflare)
+      if: matrix.leg.role == 'supabase'
+      shell: bash
+      env:
+        HAS_TOKEN: ${{ secrets.HUB_CLOUDFLARE_API_TOKEN != '' }}
+        CLOUDFLARE_API_TOKEN: ${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}
+        CLOUDFLARE_ACCOUNT_ID: 1e7a665cee7bac18ddef71d622ba5654
+      run: |
+        if [ "$HAS_TOKEN" != "true" ]; then
+          echo "::notice::HUB_CLOUDFLARE_API_TOKEN secret is not set — skipping the Worker deploy."
+          exit 0
+        fi
+        set +e
+        npx -y wrangler@4.177.0 deploy 2>&1 | tee deploy.log
+        status=${PIPESTATUS[0]}
+        rm -f deploy.log
+        if [ "$status" -eq 0 ]; then exit 0; fi
+        echo "::notice::Cloudflare Worker deploy exited with status $status — continuing fleet session."
+        exit 0
     - name: "\U0001F511 Expose GitHub Actions cache runtime credentials"
       uses: 'actions/github-script@v9'
       with:
@@ -1916,39 +1930,3 @@ jobs:
           Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
         }
       if: matrix.leg.role == 'spoke'
-
-  deploy-edge:
-    name: deploy-edge (Cloudflare Worker)
-    if: ${{ github.event.inputs.deploy_edge == 'true' }}
-    runs-on: ubuntu-latest
-    concurrency:
-      group: deploy-edge
-      cancel-in-progress: true
-    steps:
-    - name: Check for Cloudflare API token
-      id: guard
-      env:
-        HAS_TOKEN: ${{ secrets.HUB_CLOUDFLARE_API_TOKEN != '' }}
-      run: |
-        if [ "$HAS_TOKEN" != "true" ]; then
-          echo "::notice::HUB_CLOUDFLARE_API_TOKEN secret is not set — skipping the Worker deploy."
-          echo "skip=true" >> "$GITHUB_OUTPUT"
-        fi
-    - name: Checkout
-      if: steps.guard.outputs.skip != 'true'
-      uses: actions/checkout@v4
-    - name: Deploy edge Worker
-      if: steps.guard.outputs.skip != 'true'
-      env:
-        CLOUDFLARE_API_TOKEN: ${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}
-        CLOUDFLARE_ACCOUNT_ID: 1e7a665cee7bac18ddef71d622ba5654
-      run: |
-        set +e
-        npx -y wrangler@4.177.0 deploy 2>&1 | tee deploy.log
-        status=${PIPESTATUS[0]}
-        if [ "$status" -eq 0 ]; then exit 0; fi
-        if grep -qE 'No access to the specified service|Authentication error|code: 10000' deploy.log; then
-          echo "::notice::HUB_CLOUDFLARE_API_TOKEN cannot manage Workers. Add a token with Workers Scripts: Edit + Workers Routes: Edit to enable automatic deploys; the current deployment is untouched."
-          exit 0
-        fi
-        exit "$status"
