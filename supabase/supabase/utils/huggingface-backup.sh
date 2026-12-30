@@ -308,6 +308,40 @@ finally:
     if os.path.exists("hf_manifest.json"):
         os.remove("hf_manifest.json")
 
+# 5. Automatically prune old history snapshots and squash Git/LFS history so
+#    repo storage stays small forever instead of growing unbounded.
+keep_n = max(1, int(os.environ.get("HF_KEEP_SNAPSHOTS", "5") or "5"))
+pruned = 0
+try:
+    files = api.list_repo_files(repo_id=repo_id, repo_type="dataset")
+    hist_files = sorted(f for f in files if f.startswith("history/supabase-state-") and f.endswith(".tar.zst"))
+    stale = hist_files[:-keep_n] if len(hist_files) > keep_n else []
+    for old_path in stale:
+        try:
+            api.delete_file(
+                path_in_repo=old_path,
+                repo_id=repo_id,
+                repo_type="dataset",
+                commit_message=f"Prune old snapshot {old_path}",
+            )
+            pruned += 1
+        except Exception as de:
+            print(f"  ⚠️  could not prune {old_path}: {_err_details(de)}", file=sys.stderr)
+    if pruned > 0 or len(hist_files) > 0:
+        try:
+            api.super_squash_history(
+                repo_id=repo_id,
+                repo_type="dataset",
+                branch="main",
+                commit_message=f"Auto-squash backup history (kept {min(len(hist_files), keep_n)}, pruned {pruned})",
+            )
+        except Exception as se:
+            print(f"  ⚠️  could not squash HF history: {_err_details(se)}", file=sys.stderr)
+    if pruned > 0:
+        print(f"  🧹 Pruned {pruned} old HF snapshot(s) (keeping latest {keep_n}) and squashed history.")
+except Exception as pe:
+    print(f"  ⚠️  HF retention cleanup skipped: {_err_details(pe)}", file=sys.stderr)
+
 print(f"  ✅ Hugging Face backup successful: {hist_path} (SHA: {sha[:16]}...)")
 ' "$file" || return 1
 
