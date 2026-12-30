@@ -120,14 +120,13 @@ function buildLadderArgs(input, outputs, opts = {}) {
   const splits = outputs.map((_, i) => `[f${i}]`).join('');
   const prefix = tonemap ? 'tonemap=tonemap=mobius:desat=0,' : '';
   const filters = outputs
-    .map((out, i) => `[f${i}]${prefix}scale=-2:${out.height}:flags=lanczos,setsar=1[v${i}]`)
+    .map((out, i) => `[f${i}]${prefix}scale=-2:${out.height}:flags=bicubic,setsar=1[v${i}]`)
     .join(';');
   const args = ['-y', '-i', input, '-filter_complex', `[0:v]split=${outputs.length}${splits};${filters}`];
+  const envPreset = (process.env.DERIVATIVE_X264_PRESET || '').trim();
+  const preset = envPreset && envPreset !== 'auto' ? envPreset : 'veryfast';
   outputs.forEach((out, i) => {
     const crf = out.height <= 480 ? '22' : out.height <= 720 ? '20' : '19';
-    // medium for rungs too: superfast roughly doubles the size of the rung it
-    // produces, and a rung exists to be small.
-    const preset = 'medium';
     args.push('-map', `[v${i}]`, '-map', '0:a:0?', '-c:v', 'libx264', '-preset', preset, '-crf', crf, '-profile:v', 'high');
     // CRF alone lets a noisy source produce a 1080p rung bigger than its 4K
     // parent. A ceiling per rung keeps the ladder meaningful on slow links.
@@ -149,7 +148,7 @@ const HW_ENCODERS = ['h264_nvenc', 'h264_qsv', 'h264_amf'];
 
 function buildFfmpegArgs(kind, input, output, {
   encoder = 'libx264', hwaccel = false, copyAudio = false,
-  preset = 'medium', crf = '20', tonemap = false, fps, maxrateKbps = null, audio = null,
+  preset = 'veryfast', crf = '20', tonemap = false, fps, maxrateKbps = null, audio = null,
 } = {}) {
   if (kind === 'image') return ['-y', '-i', input, '-q:v', '3', output];
   const args = [];
@@ -165,15 +164,17 @@ function buildFfmpegArgs(kind, input, output, {
   args.push('-y', '-i', input);
   if (encoder === 'remux') {
     // Bitstream copy: no decode/encode at all, just a container change.
-    args.push('-c:v', 'copy');
+    // Explicitly map video + optional audio to drop data/teletext tracks
+    // commonly embedded in .ts captures that MP4 cannot carry.
+    args.push('-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'copy');
   } else if (encoder === 'libx264') {
-    // Software path: lanczos downscale, optional HDR->SDR tonemap, High
-    // Profile + CABAC (both lost under ultrafast) for quality/compat.
+    // Software path: bicubic downscale (fast & clean for web), optional
+    // HDR->SDR tonemap, High Profile + CABAC for quality/compatibility.
     const chain = [];
     if (tonemap) chain.push('tonemap=tonemap=mobius:desat=0');
     // Both dimensions must end up even: yuv420p 4:2:0 cannot store an odd
     // width or height, and ffmpeg fails hard when it happens.
-    chain.push("scale='trunc(min(3840,iw)/2)*2':'trunc(min(2160,ih)/2)*2':flags=lanczos", 'setsar=1', 'format=yuv420p');
+    chain.push("scale='trunc(min(3840,iw)/2)*2':'trunc(min(2160,ih)/2)*2':flags=bicubic", 'setsar=1', 'format=yuv420p');
     args.push('-vf', chain.join(','), '-c:v', 'libx264', '-preset', preset, '-crf', crf, '-profile:v', 'high');
     if (maxrateKbps) args.push('-maxrate', `${maxrateKbps}k`, '-bufsize', `${maxrateKbps * 2}k`);
     appendGop(args, fps);
@@ -1317,8 +1318,13 @@ function estimatedEncodeMs({ durationSeconds, height, fps, preset, threads } = {
 // to spare. Half the remaining session is the ceiling, so an encode can be
 // interrupted, resumed in segments, and still leave time to upload.
 function presetForRemainingBudget(plan, meta) {
+  const envPreset = (process.env.DERIVATIVE_X264_PRESET || '').trim();
+  if (envPreset && envPreset !== 'auto') return envPreset;
+  // On ephemeral CPU runners, default to veryfast for 3-5x faster turnaround.
+  // Opt into the legacy budget-based slow/medium/fast ladder with DERIVATIVE_X264_PRESET=auto.
+  if (envPreset !== 'auto') return (plan && plan.preset) || 'veryfast';
   const budget = sessionRemainingMs();
-  if (!Number.isFinite(budget) || budget <= 0) return (plan && plan.preset) || 'medium';
+  if (!Number.isFinite(budget) || budget <= 0) return (plan && plan.preset) || 'veryfast';
   const threads = threadsPerJob();
   const height = Number(meta && meta.height) || 720;
   const durationSeconds = Number(meta && (meta.duration ?? meta.durationSeconds)) || 0;

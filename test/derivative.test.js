@@ -122,9 +122,9 @@ test('video ffmpeg args produce a universal, faststart H.264 MP4', () => {
   const args = buildFfmpegArgs('video', 'in.mov', 'out.mp4');
   const line = args.join(' ');
   assert.ok(args.includes('libx264'));
-  // medium, not veryfast: measured at matched VMAF, veryfast cost 6-55% more
-  // bytes, and superfast roughly doubled the file.
-  assert.ok(args.includes('medium'));
+  // veryfast default keeps ephemeral CPU runners responsive while retaining
+  // High profile + CRF + maxrate caps.
+  assert.ok(args.includes('veryfast'));
   assert.ok(args.includes('20'));
   assert.ok(args.includes('high'));
   // The four things that make an MP4 play "everywhere" rather than merely decode.

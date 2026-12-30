@@ -76,6 +76,9 @@ const AV1_MAX_SECONDS = Number(process.env.DERIVATIVE_AV1_MAX_SECONDS) > 0
   : 20 * 60;
 
 function av1PlanFor({ height, durationSeconds, size } = {}) {
+  // AV1 (libsvtav1) is a second full encode; keep it opt-in so ephemeral
+  // CPU-only runners don't double/triple turnaround time per video.
+  if (process.env.DERIVATIVE_AV1 !== '1') return null;
   const h = Number(height) || 0;
   const seconds = Number(durationSeconds) || 0;
   const bytes = Number(size) || 0;
@@ -233,9 +236,13 @@ function basePlan({ mode, reason, height, probe, bytes, duration, audioSafe, den
     }
   }
 
-  // Preset: medium is the last cheap preset (veryfast costs 6-55% more bytes at
-  // matched quality). Small sources can afford slow, which saves a few percent.
-  const preset = mode === 'encode' && bytes > 0 && bytes <= 64 * 1024 * 1024 ? 'slow' : 'medium';
+  // Preset: veryfast cuts CPU encode time by ~50-60% vs medium (~75% vs slow)
+  // on small cloud runners while keeping High profile + CRF + maxrate caps.
+  // Override with DERIVATIVE_X264_PRESET=medium|slow on dedicated hardware.
+  const envPreset = (process.env.DERIVATIVE_X264_PRESET || '').trim();
+  const preset = envPreset && envPreset !== 'auto'
+    ? envPreset
+    : (mode === 'encode' && bytes > 0 && bytes <= 64 * 1024 * 1024 ? 'faster' : 'veryfast');
 
   // Audio: never spend more bits than the source used. Mono stays mono.
   const sourceAudioKbps = Number(probe && probe.audioBitrate) ? Math.round(Number(probe.audioBitrate) / 1000) : null;
