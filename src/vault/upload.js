@@ -8,6 +8,14 @@ const { VaultError } = require('./errors');
 
 const MIN_PART_BYTES = 5 * 1024 * 1024;
 const MAX_PARTS = 10000;
+const PRIVATE_FALLBACK_COOLDOWN_MS = 5 * 60 * 1000;
+let privateCooldownUntil = 0;
+
+function isBucketUnavailableError(err) {
+  const status = Number(err && err.status);
+  const msg = String((err && err.message) || '');
+  return status === 507 || status === 503 || status === 403 || /AccessDenied|NoSuchBucket/i.test(msg);
+}
 
 function envInt(name, fallback) {
   const n = Number(process.env[name]);
@@ -66,14 +74,14 @@ function createVaultUploader(options = {}) {
     if (uploadInfo) return uploadInfo;
     if (!uploadPromise) {
       const allowPublicFallback = process.env.VAULT_ALLOW_PUBLIC_FALLBACK !== '0';
-      uploadPromise = Promise.resolve(storage.createMultipart(key, { size: undefined, mime, visibility: 'private' }))
+      const skipPrivate = allowPublicFallback && Date.now() < privateCooldownUntil;
+      const initialVisibility = skipPrivate ? null : 'private';
+      uploadPromise = Promise.resolve(storage.createMultipart(key, { size: undefined, mime, visibility: initialVisibility }))
         .catch(async (err) => {
-          if (!allowPublicFallback) throw err;
-          const status = Number(err && err.status);
-          const msg = String((err && err.message) || '');
-          const canFallback = status === 507 || status === 503 || status === 403 || /AccessDenied|NoSuchBucket/i.test(msg);
-          if (!canFallback) throw err;
-          console.warn(`[vault] private bucket unavailable (${msg || status}); falling back to any available bucket (including public)`);
+          if (!allowPublicFallback || initialVisibility === null) throw err;
+          if (!isBucketUnavailableError(err)) throw err;
+          privateCooldownUntil = Date.now() + PRIVATE_FALLBACK_COOLDOWN_MS;
+          console.warn(`[vault] private bucket unavailable (${(err && err.message) || err.status}); cooling down for 5m and falling back to any available bucket`);
           return storage.createMultipart(key, { size: undefined, mime, visibility: null });
         })
         .then(info => {
@@ -123,6 +131,11 @@ function createVaultUploader(options = {}) {
         });
         if (!res.ok) {
           const retryable = res.status === 429 || (res.status >= 500 && res.status <= 599);
+          if (process.env.VAULT_ALLOW_PUBLIC_FALLBACK !== '0'
+            && (res.status === 403 || res.status === 507)
+            && uploadInfo && uploadInfo.account && uploadInfo.account.visibility === 'private') {
+            privateCooldownUntil = Date.now() + PRIVATE_FALLBACK_COOLDOWN_MS;
+          }
           const err = new VaultError(retryable ? 'storage_unavailable' : 'storage_rejected',
             `Storage part upload returned ${res.status}.`, { retryable, status: res.status });
           if (retryable && res.headers && typeof res.headers.get === 'function') {
