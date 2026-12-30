@@ -660,12 +660,36 @@
 
 .plyr:fullscreen,
 .plyr--fullscreen-fallback {
-  width: 100% !important;
-  height: 100% !important;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
   max-width: none !important;
   max-height: none !important;
   border-radius: 0 !important;
   background: #000 !important;
+  container-type: normal !important;
+  z-index: 2147483647 !important;
+}
+
+dialog:has(.plyr--fullscreen-fallback),
+dialog:has(.plyr:fullscreen) {
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #000 !important;
+}
+
+dialog:has(.plyr--fullscreen-fallback) .player-head,
+dialog:has(.plyr--fullscreen-fallback) .player-foot,
+dialog:has(.plyr:fullscreen) .player-head,
+dialog:has(.plyr:fullscreen) .player-foot {
+  display: none !important;
 }
 
 .plyr:fullscreen video,
