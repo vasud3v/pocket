@@ -645,17 +645,24 @@ function register(app) {
     const knownKeys = new Set();
     if (url && key) {
       const hdrs = { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' };
-      const [filesRes, pendingRes] = await Promise.all([
+      const [filesRes, activeRes, pendingRes] = await Promise.all([
         fetch(`${url}/rest/v1/files?select=object_key&object_key=like.vault/*&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
-        fetch(`${url}/rest/v1/vault_transfer_files?select=object_key&state=eq.pending&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+        fetch(`${url}/rest/v1/vault_transfers?select=id&state=in.(queued,fetching,uploading,finalizing)&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+        fetch(`${url}/rest/v1/vault_transfer_files?select=transfer_id,object_key&state=eq.pending&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
       ]);
       if (!filesRes.ok) throw new Error(`Supabase files query failed: HTTP ${filesRes.status}`);
       for (const r of await filesRes.json()) {
         if (r && r.object_key) knownKeys.add(r.object_key);
       }
+      const activeIds = new Set();
+      if (activeRes.ok) {
+        for (const t of await activeRes.json()) {
+          if (t && t.id) activeIds.add(t.id);
+        }
+      }
       if (pendingRes.ok) {
         for (const r of await pendingRes.json()) {
-          if (r && r.object_key) knownKeys.add(r.object_key);
+          if (r && r.object_key && activeIds.has(r.transfer_id)) knownKeys.add(r.object_key);
         }
       }
     }

@@ -531,19 +531,30 @@ async function readTorrentBuffer(src) {
         const fileSize = entryResult.size || entry.size || 0;
         cumulativeBytes += fileSize;
         if (!isLast) {
-          await db.recordFile({
-            name: fileName,
-            ownerHash: transfer.owner_hash,
-            originalName,
-            mime,
-            size: fileSize,
-            storage: 'hf',
-            accountId: entryResult.accountId || null,
-            objectKey: entryResult.key || objectKey,
-            status: 'ready',
-            visibility: 'private',
-            vaultItemId: transfer.item_id,
-          });
+          try {
+            await db.recordFile({
+              name: fileName,
+              ownerHash: transfer.owner_hash,
+              originalName,
+              mime,
+              size: fileSize,
+              storage: 'hf',
+              accountId: entryResult.accountId || null,
+              objectKey: entryResult.key || objectKey,
+              status: 'ready',
+              visibility: 'private',
+              vaultItemId: transfer.item_id,
+            });
+          } catch (recErr) {
+            // Never leak a completed HF/S3 object if recording its DB row fails.
+            await removeStoredObject(storage, {
+              storage: 'hf',
+              account_id: entryResult.accountId || null,
+              object_key: entryResult.key || objectKey,
+              size: fileSize,
+            }).catch(() => {});
+            throw recErr;
+          }
           onBytes(cumulativeBytes);
         } else {
           try { source.close(); } catch { /* ignore */ }
@@ -616,7 +627,7 @@ async function readTorrentBuffer(src) {
 
     try { source.close(); } catch { /* ignore */ }
     const size = result.size || bytesFetched;
-    try { await beat({ bytesFetched: size, state: 'finalizing' }); } catch { /* finalize still checks cancel */ }
+    try { await beat({ bytesFetched: size, state: 'finalizing', statusNote: null }); } catch { /* finalize still checks cancel */ }
     const finalized = await queue.finalizeTransfer({
       transferId, worker: workerId, fileName, ownerHash: transfer.owner_hash,
       originalName, mime, size, objectKey: result.key || objectKey,

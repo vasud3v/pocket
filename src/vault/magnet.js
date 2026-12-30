@@ -563,12 +563,13 @@ async function openMagnetSource(options = {}) {
     idleTimer = null;
     totalTimer = null;
   };
+  const singleIdleMs = options.idleMs !== undefined ? options.idleMs : torrentIdleMs;
   const touch = () => {
-    if (!idleMs) return;
+    if (!singleIdleMs) return;
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(
       () => stopStream(new VaultError('source_unavailable', 'Torrent download stalled.', { retryable: true })),
-      idleMs,
+      singleIdleMs,
     );
     if (idleTimer.unref) idleTimer.unref();
   };
