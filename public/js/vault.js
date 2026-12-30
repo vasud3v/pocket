@@ -79,20 +79,16 @@
   }
 
   function retryTransfer(t) {
-    var urlInput = $('urlInput');
-    var nameInput = $('nameInput');
-    if (urlInput && t && t.sourceUrl && !/…$/.test(t.sourceUrl)) urlInput.value = t.sourceUrl;
-    if (nameInput && t && t.requestedName) nameInput.value = t.requestedName;
-    if (urlInput) {
-      urlInput.focus();
-      urlInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-    showToast(
-      t && t.sourceUrl && /…$/.test(t.sourceUrl)
-        ? 'Paste the full link to retry this transfer.'
-        : 'Link loaded — click Add to vault to retry.',
-      'good'
-    );
+    if (!t || !t.id) return;
+    api('/api/vault/transfers/' + encodeURIComponent(t.id) + '/retry', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }).then(function () {
+      announce('Retrying transfer — resuming from where it left off…', 'good');
+      refreshAll();
+    }).catch(function (err) {
+      announce(describeError(err, 'transfer') || 'Could not retry this transfer.', 'bad');
+    });
   }
   var confirmAction = null;
   var searchTimer = null;

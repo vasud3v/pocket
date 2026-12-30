@@ -289,6 +289,20 @@ function register(app) {
     res.json({ transfer: out, item, files });
   }));
 
+  router.post('/transfers/:id/retry', requireVaultUser, jsonBody, wrap(async (req, res) => {
+    const db = backend();
+    const existing = await db.vaultGetTransfer(req.params.id, req.vaultOwner);
+    if (!existing) return vaultError(res, 404, 'not_found', 'Transfer not found.');
+    if (!['failed', 'cancelled'].includes(existing.state)) {
+      return vaultError(res, 409, 'duplicate', 'That transfer is already running or finished.');
+    }
+    if (!existing.source_url) {
+      return vaultError(res, 400, 'invalid_url', 'No saved source link is available for this transfer.');
+    }
+    const row = await db.vaultRetryTransfer(existing.id, req.vaultOwner);
+    res.status(202).json({ ok: true, state: row ? row.state : 'queued', transfer: publicTransfer(row) });
+  }));
+
   router.delete('/transfers/:id', requireVaultUser, wrap(async (req, res) => {
     const db = backend();
     const existing = await db.vaultGetTransfer(req.params.id, req.vaultOwner);

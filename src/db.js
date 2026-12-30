@@ -1328,6 +1328,34 @@ function vaultClaimTransfer(worker, leaseMs, now = Date.now()) {
   }
 }
 
+function vaultRetryTransfer(id, ownerHash) {
+  const d = getDb();
+  const row = d.prepare('SELECT * FROM vault_transfers WHERE id = ? AND owner_hash = ?').get(id, ownerHash);
+  if (!row) return null;
+  if (!['failed', 'cancelled'].includes(row.state)) return row;
+  const now = Date.now();
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    d.prepare(`
+      UPDATE vault_transfers
+         SET state = 'queued', attempts = 0, next_attempt_at = 0,
+             lease_owner = NULL, lease_until = 0, cancel_requested = 0,
+             error_code = NULL, error_message = NULL, finished_at = NULL,
+             updated_at = ?
+       WHERE id = ? AND owner_hash = ?
+    `).run(now, id, ownerHash);
+    d.prepare(`
+      UPDATE vault_items SET status = 'queued', updated_at = ?
+       WHERE id = ? AND owner_hash = ? AND status NOT IN ('ready','takedown')
+    `).run(now, row.item_id, ownerHash);
+    d.exec('COMMIT');
+    return d.prepare('SELECT * FROM vault_transfers WHERE id = ? AND owner_hash = ?').get(id, ownerHash);
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
 function vaultHeartbeatTransfer(id, worker, leaseUntil, patch = {}) {
   const sets = ['lease_until = ?', 'updated_at = ?'];
   const values = [leaseUntil, Date.now()];
@@ -1709,7 +1737,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   adminQuery, adminCount, adminDelete, adminUpdate,
   vaultPlans, vaultMembership, vaultSetMembership, vaultCreateItem, vaultGetItem,
   vaultGetItemLiveBySource, vaultListItems, vaultUpdateItem, vaultCreateTransfer, vaultGetTransfer,
-  vaultGetTransferById, vaultListTransfers, vaultClaimTransfer, vaultHeartbeatTransfer,
+  vaultGetTransferById, vaultListTransfers, vaultClaimTransfer, vaultHeartbeatTransfer, vaultRetryTransfer,
   vaultCancelTransfer, vaultCreateTransferFile, vaultGetTransferFile, vaultListTransferFiles,
   vaultUsage, vaultReserveUsage, vaultEvent, vaultEvents, vaultItemFiles,
   vaultFinalizeTransfer, vaultFailTransfer, vaultSoftDeleteItem, vaultRestoreItem, vaultTakedownItem,

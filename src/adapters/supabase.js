@@ -1092,6 +1092,30 @@ async function vaultClaimTransfer(worker, leaseMs) {
   return Array.isArray(rows) ? (rows[0] || null) : (rows || null);
 }
 
+async function vaultRetryTransfer(id, ownerHash) {
+  const row = await vaultGetTransfer(id, ownerHash);
+  if (!row) return null;
+  if (!['failed', 'cancelled'].includes(row.state)) return row;
+  const now = Date.now();
+  await patch('vault_transfers', { id: `eq.${id}`, owner_hash: `eq.${ownerHash}` }, {
+    state: 'queued',
+    attempts: 0,
+    next_attempt_at: 0,
+    lease_owner: null,
+    lease_until: 0,
+    cancel_requested: 0,
+    error_code: null,
+    error_message: null,
+    finished_at: null,
+    updated_at: now,
+  });
+  await patch('vault_items', { id: `eq.${row.item_id}`, owner_hash: `eq.${ownerHash}`, status: 'not.in.(ready,takedown)' }, {
+    status: 'queued',
+    updated_at: now,
+  }).catch(() => {});
+  return vaultGetTransfer(id, ownerHash);
+}
+
 async function vaultHeartbeatTransfer(id, worker, leaseUntil, patchData = {}) {
   const result = await rpc('heartbeat_vault_transfer', {
     p_transfer_id: id,
@@ -1426,7 +1450,7 @@ module.exports = {
   vaultPlans, vaultMembership, vaultSetMembership, vaultCreateItem, vaultGetItem,
   vaultGetItemLiveBySource, vaultListItems, vaultUpdateItem,
   vaultCreateTransfer, vaultGetTransfer, vaultGetTransferById, vaultListTransfers,
-  vaultClaimTransfer, vaultHeartbeatTransfer, vaultCancelTransfer,
+  vaultClaimTransfer, vaultHeartbeatTransfer, vaultRetryTransfer, vaultCancelTransfer,
   vaultCreateTransferFile, vaultGetTransferFile, vaultListTransferFiles,
   vaultUsage, vaultReserveUsage, vaultEvent, vaultEvents, vaultItemFiles,
   vaultFinalizeTransfer, vaultFailTransfer, vaultSoftDeleteItem, vaultRestoreItem, vaultTakedownItem,
