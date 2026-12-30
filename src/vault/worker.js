@@ -273,6 +273,7 @@ async function processTransfer(transfer, deps = {}) {
   let source = null;
   let uploader = null;
   let bytesFetched = 0;
+  let currentStatusNote = null;
   let lastLeaseBeat = Date.now();
   const beat = async (patch = {}) => {
     const ok = await db.vaultHeartbeatTransfer(transferId, workerId, Date.now() + leaseMs, patch);
@@ -284,7 +285,11 @@ async function processTransfer(transfer, deps = {}) {
   };
   const onBytes = (n) => {
     bytesFetched = Math.max(bytesFetched, Number(n) || 0);
-    if (Date.now() - lastLeaseBeat >= 1000) beat({ bytesFetched }).catch(() => {});
+    if (Date.now() - lastLeaseBeat >= 1000) {
+      const patch = { bytesFetched };
+      if (currentStatusNote) patch.statusNote = typeof currentStatusNote === 'function' ? currentStatusNote() : currentStatusNote;
+      beat(patch).catch(() => {});
+    }
   };
   // Poll cancel/lease even while waiting inside WebTorrent metadata lookup.
   const cancelPollMs = Math.max(2000, envInt('VAULT_CANCEL_POLL_MS', 5000));
@@ -293,7 +298,9 @@ async function processTransfer(transfer, deps = {}) {
     if (cancelTimer) return;
     cancelTimer = setInterval(() => {
       if (Date.now() - lastLeaseBeat < cancelPollMs - 500) return;
-      beat({ bytesFetched }).catch(() => { cancelController.abort(); });
+      const patch = { bytesFetched };
+      if (currentStatusNote) patch.statusNote = typeof currentStatusNote === 'function' ? currentStatusNote() : currentStatusNote;
+      beat(patch).catch(() => { cancelController.abort(); });
     }, cancelPollMs);
     if (cancelTimer.unref) cancelTimer.unref();
   };
@@ -489,6 +496,7 @@ async function readTorrentBuffer(src) {
       }
 
       const skippedFiles = [];
+      let expectedTotalBytes = Number(source.totalSize) || 0;
       let lastFileErr = null;
       for (let p = 0; p < pendingIndices.length; p++) {
         const i = pendingIndices[p];
@@ -508,10 +516,15 @@ async function readTorrentBuffer(src) {
           if (skippedFiles.length) parts.push(`${skippedFiles.length} skipped`);
           return parts.join(' · ');
         };
+        currentStatusNote = peerInfo;
         await beat({ state: 'uploading', bytesFetched: cumulativeBytes, statusNote: peerInfo() });
         const remainingBudget = sourceOpts.maxBytes - cumulativeBytes;
         if (Number(entry.size) > 0 && Number(entry.size) > remainingBudget) {
           skippedFiles.push(originalName);
+          expectedTotalBytes = Math.max(cumulativeBytes, expectedTotalBytes - (Number(entry.size) || 0));
+          if (typeof db.vaultUpdateItem === 'function') {
+            await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: expectedTotalBytes })).catch(() => {});
+          }
           lastFileErr = new VaultError('too_large', 'Remaining files exceed the allowed size for this plan.', { retryable: false });
           continue;
         }
@@ -542,14 +555,22 @@ async function readTorrentBuffer(src) {
           await entryUploader.abort().catch(() => {});
           // Fatal cancel / lease loss always aborts the whole transfer.
           if (effectiveSignal.aborted || (err && (err.code === 'cancelled' || err.code === 'lease_lost'))) {
+            currentStatusNote = null;
             throw err;
           }
           // Per-file stall/corrupt/empty error: skip this file and automatically
           // continue to the remaining files in the pack.
           const isSkippable = !err || ['source_unavailable', 'empty_file', 'integrity_error', 'storage_unavailable'].includes(err.code);
-          if (!isSkippable) throw err;
+          if (!isSkippable) {
+            currentStatusNote = null;
+            throw err;
+          }
           console.warn(`[vault] skipping file ${i + 1}/${source.files.length} (${originalName}): ${err && err.message}`);
           skippedFiles.push(originalName);
+          expectedTotalBytes = Math.max(cumulativeBytes, expectedTotalBytes - (Number(entry.size) || 0));
+          if (typeof db.vaultUpdateItem === 'function') {
+            await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: expectedTotalBytes })).catch(() => {});
+          }
           lastFileErr = err;
           continue;
         } finally {
@@ -581,6 +602,7 @@ async function readTorrentBuffer(src) {
         onBytes(cumulativeBytes);
       }
 
+      currentStatusNote = null;
       try { source.close(); } catch { /* ignore */ }
       if (!lastCompletedFile) {
         throw lastFileErr || new VaultError('source_unavailable', 'No files in this torrent could be downloaded.', { retryable: true });

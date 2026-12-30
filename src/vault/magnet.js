@@ -278,6 +278,8 @@ async function openMagnetSource(options = {}) {
     maxBytes = Number.MAX_SAFE_INTEGER, signal,
     idleMs = envInt('VAULT_FETCH_IDLE_MS', 30000),
     torrentIdleMs = envInt('VAULT_TORRENT_IDLE_MS', 120000),
+    maxNoChunkMs = envInt('VAULT_TORRENT_MAX_NO_CHUNK_MS', 5 * 60 * 1000),
+    minSpeedBps = envInt('VAULT_TORRENT_MIN_BPS', 10 * 1024),
     totalMs = envInt('VAULT_FETCH_TOTAL_MS', 60 * 60 * 1000),
     metadataMs = envInt('VAULT_MAGNET_METADATA_MS', 60000),
     preferredName = null,
@@ -455,16 +457,22 @@ async function openMagnetSource(options = {}) {
           };
           const effectiveIdleMs = torrentIdleMs || idleMs || 120000;
           let lastTorrentBytes = Number(torrent.downloaded) || 0;
+          let lastChunkAt = Date.now();
+          let lastCheckAt = Date.now();
           const touch = () => {
             if (!effectiveIdleMs) return;
             if (idleTimer) clearTimeout(idleTimer);
             idleTimer = setTimeout(() => {
-              // On large torrents (8-32 MiB pieces), WebTorrent can be actively
-              // downloading pieces before piece 0 verifies and yields a chunk.
-              // Keep waiting as long as torrent bytes are still arriving.
+              const now = Date.now();
               const nowBytes = Number(torrent.downloaded) || 0;
-              if (nowBytes > lastTorrentBytes) {
+              const elapsedSec = Math.max(1, (now - lastCheckAt) / 1000);
+              const avgBps = Math.max(0, (nowBytes - lastTorrentBytes) / elapsedSec);
+              const noChunkLong = (now - lastChunkAt) >= maxNoChunkMs;
+              // Keep waiting only if pieces are actively flowing at a healthy
+              // rate and we have not exceeded the hard no-chunk deadline.
+              if (!noChunkLong && nowBytes > lastTorrentBytes && avgBps >= minSpeedBps) {
                 lastTorrentBytes = nowBytes;
+                lastCheckAt = now;
                 touch();
                 return;
               }
@@ -493,6 +501,9 @@ async function openMagnetSource(options = {}) {
                 const next = await Promise.race([iter.next(), abortPromise]);
                 if (next.done) break;
                 const chunk = next.value;
+                lastChunkAt = Date.now();
+                lastCheckAt = lastChunkAt;
+                lastTorrentBytes = Number(torrent.downloaded) || lastTorrentBytes;
                 touch();
                 consumed += chunk.length;
                 if (consumed > maxBytes) {
@@ -574,13 +585,20 @@ async function openMagnetSource(options = {}) {
   };
   const effectiveSingleIdleMs = torrentIdleMs || idleMs || 120000;
   let lastSingleTorrentBytes = Number(torrent.downloaded) || 0;
+  let lastSingleChunkAt = Date.now();
+  let lastSingleCheckAt = Date.now();
   const touch = () => {
     if (!effectiveSingleIdleMs) return;
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
+      const now = Date.now();
       const nowBytes = Number(torrent.downloaded) || 0;
-      if (nowBytes > lastSingleTorrentBytes) {
+      const elapsedSec = Math.max(1, (now - lastSingleCheckAt) / 1000);
+      const avgBps = Math.max(0, (nowBytes - lastSingleTorrentBytes) / elapsedSec);
+      const noChunkLong = (now - lastSingleChunkAt) >= maxNoChunkMs;
+      if (!noChunkLong && nowBytes > lastSingleTorrentBytes && avgBps >= minSpeedBps) {
         lastSingleTorrentBytes = nowBytes;
+        lastSingleCheckAt = now;
         touch();
         return;
       }
@@ -610,6 +628,9 @@ async function openMagnetSource(options = {}) {
         const next = await Promise.race([iter.next(), abortPromise]);
         if (next.done) break;
         const chunk = next.value;
+        lastSingleChunkAt = Date.now();
+        lastSingleCheckAt = lastSingleChunkAt;
+        lastSingleTorrentBytes = Number(torrent.downloaded) || lastSingleTorrentBytes;
         touch();
         consumed += chunk.length;
         if (consumed > maxBytes) {

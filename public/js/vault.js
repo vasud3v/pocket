@@ -780,6 +780,7 @@
       return;
     }
     refs.metaLeft.textContent = '';
+    refs.metaLeft.classList.remove('bad');
     refs.metaRight.textContent = '';
     if (t.state === 'failed') {
       refs.metaLeft.textContent = describeError(new ApiError(0, t.errorCode, t.errorMessage, true), 'transfer');
