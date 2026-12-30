@@ -1812,10 +1812,10 @@
 
       $('playerStage').replaceChildren(media);
       media.src = ticket.url;
-      try { media.load(); } catch (e) { /* noop */ }
       if (player.mediaKind === 'video' && window.MewPlayer && typeof window.MewPlayer.scan === 'function') {
         try { window.MewPlayer.scan($('playerStage')); } catch (e) { /* keep native controls */ }
       }
+      try { media.load(); } catch (e) { /* noop */ }
 
       // If a browser allows autoplay we can start even before metadata arrives.
       if (!ticket.expiresAt) scheduleTicketRefresh(token);

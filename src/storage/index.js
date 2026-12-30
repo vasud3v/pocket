@@ -185,25 +185,36 @@ function getStorage() {
       return { url: await this.resolve(row, { original, quality, codec, hls }), headers: null };
     },
 
-    // Vault delivery: private-only signed URL with response overrides, for the
-    // 307 fast path. Returns null when the row has no private HF account.
+    // Vault delivery: signed URL with response overrides, for the 307 fast
+    // path. Supports both private buckets and public-fallback Vault files.
     vaultSignedUrl(row, { expires = 900, responseContentDisposition, responseContentType } = {}) {
       if (!row || row.storage !== 'hf' || !row.object_key) return null;
       const account = hf && hf.get(row.account_id);
-      if (!account || account.visibility !== 'private' || typeof account.signedGetUrl !== 'function') return null;
+      if (!account) return null;
+      if (account.visibility === 'public' && typeof account.publicUrl === 'function') {
+        return account.publicUrl(row.object_key);
+      }
+      if (typeof account.signedGetUrl !== 'function') return null;
       return account.signedGetUrl(row.object_key, {
         expires, method: 'GET', responseContentDisposition, responseContentType,
       });
     },
 
-    // Vault delivery: header-signed private GET for the proxy path.
+    // Vault delivery: header-signed GET for the proxy path. Supports both
+    // private buckets and public-fallback Vault files.
     vaultSignedRequest(row, { range, method = 'GET', responseContentDisposition, responseContentType } = {}) {
       if (!row || row.storage !== 'hf' || !row.object_key) return null;
       const account = hf && hf.get(row.account_id);
-      if (!account || account.visibility !== 'private' || typeof account.signedGetRequest !== 'function') return null;
-      return account.signedGetRequest(row.object_key, {
-        range, method, responseContentDisposition, responseContentType,
-      });
+      if (!account) return null;
+      if (typeof account.signedGetRequest === 'function') {
+        return account.signedGetRequest(row.object_key, {
+          range, method, responseContentDisposition, responseContentType,
+        });
+      }
+      if (account.visibility === 'public' && typeof account.publicUrl === 'function') {
+        return { url: account.publicUrl(row.object_key), headers: range ? { Range: range } : {} };
+      }
+      return null;
     },
 
     // A large-path row carries its bucket account and object key. Public
