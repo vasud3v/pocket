@@ -138,11 +138,13 @@ function startBackupScheduler(options = {}) {
     });
     if (!Array.isArray(files) || !files.length) return;
     const existing = await sbRequest(cfg, 'GET', 'hf_backups?select=file_name,object_key&limit=2000').catch(() => []);
+    const hlsRows = await sbRequest(cfg, 'GET', 'discord_hls_segments?select=file_name&limit=5000').catch(() => []);
     const seenNames = new Set((existing || []).map(r => r.file_name));
     const seenKeys = new Set((existing || []).map(r => r.object_key));
+    const inDiscordHls = new Set((hlsRows || []).map(r => r.file_name));
     for (const f of files) {
       if (!f || !f.name || !f.object_key || !f.account_id) continue;
-      if (seenNames.has(f.name) || seenKeys.has(f.object_key)) continue;
+      if (seenNames.has(f.name) || seenKeys.has(f.object_key) || inDiscordHls.has(f.name)) continue;
       seenNames.add(f.name);
       seenKeys.add(f.object_key);
       await sbRequest(cfg, 'POST', 'hf_backups', {
