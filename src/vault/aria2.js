@@ -124,7 +124,7 @@ async function openAria2Source(options = {}) {
     cleaned = true;
     if (stream) { try { stream.destroy(); } catch { /* ignore */ } }
     if (proc && proc.exitCode === null) { try { proc.kill('SIGKILL'); } catch { /* ignore */ } }
-    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }); } catch { /* ignore */ }
   };
 
   try {

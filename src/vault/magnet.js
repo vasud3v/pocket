@@ -317,7 +317,7 @@ async function openMagnetSource(options = {}) {
     try { if (torrent) torrent.destroy({ destroyStore: true }); } catch { /* ignore */ }
     try { client.destroy(); } catch { /* ignore */ }
     if (workDir) {
-      try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }); } catch { /* ignore */ }
     }
   };
 
