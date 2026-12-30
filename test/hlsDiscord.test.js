@@ -10,6 +10,8 @@ const {
   verifySegmentsReady,
   resolveSegmentUrl,
   deleteDiscordHlsMessages,
+  needsVideoRepair,
+  buildRepairHlsArgs,
 } = require('../src/hlsDiscord');
 
 test('parseMediaPlaylist extracts ordered segments and durations', () => {
@@ -156,4 +158,28 @@ test('deleteDiscordHlsMessages deduplicates shared message IDs and counts failur
   });
   assert.deepEqual(removed, ['m1', 'm2']);
   assert.deepEqual(res, { deleted: 1, failed: 1, total: 2 });
+});
+
+test('needsVideoRepair detects non-web codecs, 10-bit pixFmt, and corrupt streams', () => {
+  assert.equal(needsVideoRepair({ videoCodec: 'h264', audioCodec: 'aac', pixFmt: 'yuv420p' }).repair, false);
+  const hevc = needsVideoRepair({ videoCodec: 'hevc', audioCodec: 'ac3', pixFmt: 'yuv420p10le' });
+  assert.equal(hevc.repair, true);
+  assert.ok(hevc.reasons.some(r => r.includes('hevc')));
+  assert.ok(hevc.reasons.some(r => r.includes('ac3')));
+  assert.ok(hevc.reasons.some(r => r.includes('yuv420p10le')));
+});
+
+test('buildRepairHlsArgs sets fault-tolerant flags, H.264 yuv420p, stereo AAC, and aligned keyframes', () => {
+  const args = buildRepairHlsArgs({
+    inputPath: 'in.mkv',
+    playlistPath: 'out.m3u8',
+    segmentPattern: 'seg_%05d.ts',
+    segmentSeconds: 10,
+    height: 720,
+  });
+  assert.ok(args.includes('+genpts+discardcorrupt'));
+  assert.ok(args.includes('ignore_err'));
+  assert.ok(args.includes('libx264'));
+  assert.ok(args.includes('aac'));
+  assert.ok(args.includes('expr:gte(t,n_forced*10)'));
 });

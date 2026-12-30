@@ -329,6 +329,84 @@ async function deleteDiscordHlsMessages(segments, { removeMessage, paceMs = 150,
   return { deleted, failed, total: targets.length };
 }
 
+const WEB_VIDEO_CODECS = new Set(['h264', 'avc1']);
+const WEB_AUDIO_CODECS = new Set(['aac', 'mp3']);
+
+/**
+ * Decides whether a probed video needs full repair/transcoding to play
+ * reliably across all browsers in MewPocket's HLS player.
+ */
+function needsVideoRepair(probe = {}) {
+  const vCodec = String(probe.videoCodec || probe.codec || '').toLowerCase();
+  const aCodec = String(probe.audioCodec || '').toLowerCase();
+  const pixFmt = String(probe.pixFmt || '').toLowerCase();
+  const reasons = [];
+  if (!vCodec || !WEB_VIDEO_CODECS.has(vCodec)) reasons.push(`video_codec:${vCodec || 'unknown'}`);
+  if (aCodec && !WEB_AUDIO_CODECS.has(aCodec)) reasons.push(`audio_codec:${aCodec}`);
+  if (pixFmt && pixFmt !== 'yuv420p' && pixFmt !== 'yuvj420p') reasons.push(`pix_fmt:${pixFmt}`);
+  if (probe.corrupt || probe.badTimestamps) reasons.push('corrupt_or_bad_pts');
+  return { repair: reasons.length > 0, reasons };
+}
+
+/**
+ * Builds ffmpeg arguments that tolerate corrupted packets / broken timestamps
+ * and output web-universal H.264 (yuv420p) + stereo AAC HLS MPEG-TS segments.
+ */
+function buildRepairHlsArgs({
+  inputPath,
+  playlistPath,
+  segmentPattern,
+  segmentSeconds = 10,
+  height = null,
+  copyVideo = false,
+  copyAudio = false,
+}) {
+  const segDur = Math.max(2, Math.min(15, Number(segmentSeconds) || 10));
+  const args = [
+    '-hide_banner',
+    '-y',
+    '-fflags', '+genpts+discardcorrupt',
+    '-err_detect', 'ignore_err',
+    '-i', String(inputPath),
+    '-map', '0:v:0',
+    '-map', '0:a:0?',
+  ];
+  if (copyVideo && !height) {
+    args.push('-c:v', 'copy');
+  } else {
+    if (height && Number(height) > 0) {
+      args.push('-vf', `scale=-2:${Number(height)}:force_original_aspect_ratio=decrease,format=yuv420p`);
+    } else {
+      args.push('-pix_fmt', 'yuv420p');
+    }
+    args.push(
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-crf', '22',
+      '-profile:v', 'high',
+      '-level', '4.1',
+      '-sc_threshold', '0',
+      '-force_key_frames', `expr:gte(t,n_forced*${segDur})`,
+    );
+  }
+  if (copyAudio) {
+    args.push('-c:a', 'copy');
+  } else {
+    args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000');
+  }
+  args.push(
+    '-max_muxing_queue_size', '1024',
+    '-f', 'hls',
+    '-hls_time', String(segDur),
+    '-hls_list_size', '0',
+    '-hls_segment_type', 'mpegts',
+    '-hls_flags', 'independent_segments',
+    '-hls_segment_filename', String(segmentPattern),
+    String(playlistPath),
+  );
+  return args;
+}
+
 module.exports = {
   MAX_SEGMENT_BYTES,
   URL_CACHE_TTL_MS,
@@ -339,4 +417,6 @@ module.exports = {
   verifySegmentsReady,
   resolveSegmentUrl,
   deleteDiscordHlsMessages,
+  needsVideoRepair,
+  buildRepairHlsArgs,
 };
