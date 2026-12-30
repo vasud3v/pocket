@@ -58,6 +58,7 @@
   var pendingTransfers = {};
   var pendingSeq = 0;
   var transferRows = {};
+  var transferSamples = {}; // id -> { bytes, at, bps }
   var confirmAction = null;
   var searchTimer = null;
 
@@ -655,6 +656,39 @@
     return refs;
   }
 
+  function formatEta(seconds) {
+    if (!isFinite(seconds) || seconds <= 0) return '';
+    var s = Math.round(seconds);
+    if (s < 60) return '~' + s + 's left';
+    var m = Math.floor(s / 60);
+    if (m < 60) return '~' + m + 'm ' + (s % 60) + 's left';
+    var h = Math.floor(m / 60);
+    return '~' + h + 'h ' + (m % 60) + 'm left';
+  }
+
+  function updateSpeedSample(t) {
+    if (!t || !t.id || !isActiveTransfer(t)) {
+      if (t && t.id) delete transferSamples[t.id];
+      return 0;
+    }
+    var now = Date.now();
+    var bytes = Number(t.bytesFetched) || 0;
+    var prev = transferSamples[t.id];
+    if (!prev) {
+      transferSamples[t.id] = { bytes: bytes, at: now, bps: 0 };
+      return 0;
+    }
+    var dt = (now - prev.at) / 1000;
+    if (dt >= 1 && bytes >= prev.bytes) {
+      var inst = (bytes - prev.bytes) / dt;
+      // Smooth the reading so speed/ETA does not jump wildly between polls.
+      prev.bps = prev.bps > 0 ? (prev.bps * 0.6 + inst * 0.4) : inst;
+      prev.bytes = bytes;
+      prev.at = now;
+    }
+    return prev.bps || 0;
+  }
+
   function paintTransferRow(refs, t, pending) {
     var pct = pending ? null : transferProgress(t);
     if (pct == null) {
@@ -685,17 +719,22 @@
       refs.metaRight.textContent = '';
     } else {
       var total = t.totalBytes != null && t.totalBytes > 0 ? t.totalBytes : null;
+      var bps = updateSpeedSample(t);
+      var speedPart = bps > 0 ? formatBytes(bps) + '/s' : '';
+      var etaPart = (total != null && bps > 0 && total > t.bytesFetched)
+        ? formatEta((total - t.bytesFetched) / bps)
+        : '';
       if (total != null) {
         refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' of ' + formatBytes(total);
-        refs.metaRight.textContent = Math.round(pct * 100) + '%';
+        refs.metaRight.textContent = [Math.round(pct * 100) + '%', speedPart, etaPart].filter(Boolean).join(' · ');
       } else if (t.bytesFetched > 0) {
         refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' downloaded';
-        refs.metaRight.textContent = '';
+        refs.metaRight.textContent = speedPart;
       } else if (t.state === 'queued') {
         refs.metaLeft.textContent = 'Waiting in queue…';
         refs.metaRight.textContent = '';
       } else {
-        refs.metaLeft.textContent = 'Starting download…';
+        refs.metaLeft.textContent = 'Finding peers & starting…';
         refs.metaRight.textContent = '';
       }
     }

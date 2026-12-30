@@ -222,6 +222,15 @@ async function processTransfer(transfer, deps = {}) {
   const idleMs = deps.idleMs || envInt('VAULT_FETCH_IDLE_MS', 30000);
   const signal = deps.signal;
   const transferId = transfer.id;
+  // Local AbortController linked to caller signal + heartbeat lease/cancel loss
+  // so cancelling a transfer kills WebTorrent / HTTP sockets immediately.
+  const cancelController = new AbortController();
+  const linkAbort = () => cancelController.abort();
+  if (signal) {
+    if (signal.aborted) cancelController.abort();
+    else signal.addEventListener('abort', linkAbort, { once: true });
+  }
+  const effectiveSignal = cancelController.signal;
 
   let source = null;
   let uploader = null;
@@ -229,12 +238,31 @@ async function processTransfer(transfer, deps = {}) {
   let lastLeaseBeat = Date.now();
   const beat = async (patch = {}) => {
     const ok = await db.vaultHeartbeatTransfer(transferId, workerId, Date.now() + leaseMs, patch);
-    if (!ok) throw new VaultError('lease_lost', 'Lost the transfer lease.', { retryable: false });
+    if (!ok) {
+      cancelController.abort();
+      throw new VaultError('lease_lost', 'Lost the transfer lease.', { retryable: false });
+    }
     lastLeaseBeat = Date.now();
   };
   const onBytes = (n) => {
     bytesFetched = Math.max(bytesFetched, Number(n) || 0);
     if (Date.now() - lastLeaseBeat >= 1000) beat({ bytesFetched }).catch(() => {});
+  };
+  // Poll cancel/lease even while waiting inside WebTorrent metadata lookup.
+  const cancelPollMs = Math.max(2000, envInt('VAULT_CANCEL_POLL_MS', 5000));
+  let cancelTimer = null;
+  const startCancelPoll = () => {
+    if (cancelTimer) return;
+    cancelTimer = setInterval(() => {
+      if (Date.now() - lastLeaseBeat < cancelPollMs - 500) return;
+      beat({ bytesFetched }).catch(() => { cancelController.abort(); });
+    }, cancelPollMs);
+    if (cancelTimer.unref) cancelTimer.unref();
+  };
+  const stopCancelPoll = () => {
+    if (cancelTimer) clearInterval(cancelTimer);
+    cancelTimer = null;
+    if (signal) signal.removeEventListener('abort', linkAbort);
   };
 
   try {
@@ -260,7 +288,7 @@ async function processTransfer(transfer, deps = {}) {
       concurrency: rangeConcurrency,
       idleMs,
       totalMs,
-      signal,
+      signal: effectiveSignal,
       resolve: deps.resolve,
       allowPrivate: deps.allowPrivate,
       allowedPorts: deps.allowedPorts,
@@ -269,6 +297,7 @@ async function processTransfer(transfer, deps = {}) {
     // Surface active state immediately (especially for slow servers / magnet
     // metadata lookups) instead of looking stuck on "Waiting".
     await beat({ state: 'fetching', bytesFetched: 0 });
+    startCancelPoll();
     const openSource = isMagnetUrl(transfer.source_url)
       ? (deps.openMagnet || openMagnetSource)
       : openVaultSource;
@@ -295,7 +324,7 @@ async function processTransfer(transfer, deps = {}) {
       uploader = createVaultUploader({
         ownerHash: transfer.owner_hash, itemId: transfer.item_id, fileId,
         mime, ext, objectKey, storage, partSize,
-        concurrency: partConcurrency, signal, putImpl: deps.putImpl,
+        concurrency: partConcurrency, signal: effectiveSignal, putImpl: deps.putImpl,
       });
       uploader.setLimit(sourceOpts.maxBytes);
       result = source.mode === 'ranged'
@@ -310,7 +339,7 @@ async function processTransfer(transfer, deps = {}) {
         uploader = createVaultUploader({
           ownerHash: transfer.owner_hash, itemId: transfer.item_id, fileId,
           mime: source.mime || mime, ext, objectKey, storage, partSize,
-          concurrency: partConcurrency, signal, putImpl: deps.putImpl,
+          concurrency: partConcurrency, signal: effectiveSignal, putImpl: deps.putImpl,
         });
         uploader.setLimit(sourceOpts.maxBytes);
         result = await pumpStream(source, uploader, onBytes);
@@ -338,8 +367,10 @@ async function processTransfer(transfer, deps = {}) {
         itemId: transfer.item_id, transferId, type: 'ready', data: { bytes: size, mode: source.mode, ranged: source.mode === 'ranged' },
       });
     } catch { /* events are best effort */ }
+    stopCancelPoll();
     return { status: 'done', file: finalized.file, transfer: finalized.transfer };
   } catch (err) {
+    stopCancelPoll();
     try { if (source) source.close(); } catch { /* ignore */ }
     try { if (uploader) await uploader.abort(); } catch { /* ignore */ }
     const cls = classifyError(err);

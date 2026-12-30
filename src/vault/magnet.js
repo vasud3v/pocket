@@ -9,11 +9,21 @@ const { VaultError } = require('./errors');
 const { sanitizeFilename } = require('./fetch');
 
 const DEFAULT_TRACKERS = [
+  // UDP trackers
   'udp://tracker.opentrackr.org:1337/announce',
   'udp://open.demonii.com:1337/announce',
   'udp://tracker.openbittorrent.com:6969/announce',
   'udp://exodus.desync.com:6969/announce',
   'udp://tracker.torrent.eu.org:451/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.tiny-vps.com:6969/announce',
+  // HTTP/HTTPS trackers (critical on cloud/CI runners that throttle UDP)
+  'http://tracker.opentrackr.org:1337/announce',
+  'https://tracker.tamersunion.org:443/announce',
+  'https://tracker.loligirl.cn:443/announce',
+  // WebTorrent WSS trackers
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.btorrent.xyz',
 ];
 
 const MIME_BY_EXT = {
@@ -303,7 +313,16 @@ async function openMagnetSource(options = {}) {
   };
 
   return {
-    mode: 'stream', stream, totalSize, etag: null, mime, filename, close,
+    mode: 'stream',
+    stream,
+    totalSize,
+    etag: null,
+    mime,
+    filename,
+    fileCount: files.length,
+    get numPeers() { return Number(torrent.numPeers) || 0; },
+    get downloadSpeed() { return Number(torrent.downloadSpeed) || 0; },
+    close,
   };
 }
 
