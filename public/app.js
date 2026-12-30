@@ -1865,7 +1865,7 @@
 
   function fileRow(file) {
     const originalName = file.originalName || file.name;
-    return `<article class="file-row" data-file-name="${esc(originalName.toLowerCase())}"><label class="row-select" title="Select file (Shift-click for a range)"><input type="checkbox" data-select-file value="${esc(file.name)}" aria-label="Select ${esc(originalName)}"></label><div class="file-main">${mediaPreview(file) ? `<span class="file-thumb"${mediaKind(file) === 'video' ? ` data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}"` : ''}>${mediaPreview(file)}</span>` : `<span class="file-type">${icon(fileKind(file))}</span>`}<div class="file-labels"><div class="file-name" title="${esc(originalName)}">${esc(originalName)}</div><div class="file-sub">${esc(file.name)}</div>${processingChip(file)}</div></div><span class="file-size">${fileSize(file.size)}</span><span class="file-date">${dateShort(file.uploadedAt)}</span><div class="row-actions">${mediaKind(file) === 'video' ? `<button class="icon-button" type="button" data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}">${icon('play', true)}</button>` : ''}<button class="icon-button" type="button" data-copy="${esc(file.url)}" aria-label="Copy link for ${esc(originalName)}">${icon('copy', true)}</button><a class="icon-button" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(originalName)}">${icon('external', true)}</a><button class="icon-button" type="button" data-delete="${esc(file.name)}" aria-label="Delete ${esc(originalName)}">${icon('trash', true)}</button></div></article>`;
+    return `<article class="file-row" data-file-name="${esc(originalName.toLowerCase())}"><label class="row-select" title="Select file (Shift-click for a range)"><input type="checkbox" data-select-file value="${esc(file.name)}" aria-label="Select ${esc(originalName)}"></label><div class="file-main">${mediaPreview(file) ? `<span class="file-thumb"${mediaKind(file) === 'video' ? ` data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}"` : ''}>${mediaPreview(file)}</span>` : `<span class="file-type">${icon(fileKind(file))}</span>`}<div class="file-labels"><div class="file-name" title="${esc(originalName)}">${esc(originalName)}</div><div class="file-sub">${esc(file.name)}</div>${processingChip(file)}</div></div><span class="file-size">${fileSize(file.size)}</span><span class="file-date">${dateShort(file.uploadedAt)}</span><div class="row-actions">${mediaKind(file) === 'video' ? `<button class="icon-button" type="button" data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}">${icon('play', true)}</button>` : ''}<button class="icon-button" type="button" data-copy="${esc(file.url)}" aria-label="Copy link for ${esc(originalName)}">${icon('copy', true)}</button><button class="icon-button" type="button" data-move-album="${esc(file.name)}" title="Move to album" aria-label="Move ${esc(originalName)} to album">${icon('folder', true)}</button><a class="icon-button" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(originalName)}">${icon('external', true)}</a><button class="icon-button" type="button" data-delete="${esc(file.name)}" aria-label="Delete ${esc(originalName)}">${icon('trash', true)}</button></div></article>`;
   }
   function renderFileList(files) {
     const target = $('#file-list');
@@ -2072,7 +2072,34 @@
         }
         const copy = event.target.closest('[data-copy]');
         const remove = event.target.closest('[data-delete]');
+        const moveAlbum = event.target.closest('[data-move-album]');
         if (copy) await copyText(copy.dataset.copy);
+        if (moveAlbum) {
+          const albums = Array.isArray(data.albums) ? data.albums : [];
+          if (!albums.length) { toast('Create an album first from the Albums page.', 'bad'); return; }
+          const menu = albums.map((a, i) => `${i + 1}. ${a.title} (${a.short})`).join('\n');
+          const choice = window.prompt(`Move to which album?\n${menu}\n\nEnter number or short code:`);
+          if (choice === null) return;
+          const raw = String(choice).trim();
+          const idx = /^\d+$/.test(raw) ? Number(raw) - 1 : -1;
+          const target = (idx >= 0 && albums[idx]) || albums.find(a => String(a.short).toLowerCase() === raw.toLowerCase());
+          if (!target) { toast('Album not found.', 'bad'); return; }
+          moveAlbum.disabled = true;
+          try {
+            const body = new FormData();
+            body.append('reqtype', 'addtoalbum');
+            body.append('userhash', getCookie('userhash'));
+            body.append('short', target.short);
+            body.append('files', moveAlbum.dataset.moveAlbum);
+            const res = await fetch('/user/api.php', { method: 'POST', credentials: 'same-origin', body });
+            if (!res.ok) throw new Error((await res.text().catch(() => '')) || 'Could not move file to album.');
+            toast(`Added to “${target.title}”.`, 'good');
+          } catch (err) {
+            toast(err.message || 'Could not move file to album.', 'bad');
+          } finally {
+            moveAlbum.disabled = false;
+          }
+        }
         if (remove) {
           const file = data.files.find(item => item.name === remove.dataset.delete);
           const name = file?.originalName || file?.name || 'this file';
