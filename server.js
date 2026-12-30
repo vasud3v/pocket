@@ -850,7 +850,18 @@ app.get('/api/logs', asyncRoute(async (req, res) => {
   res.json({ ok: true, node: config.nodeMode ? config.nodeId : 'hub', ...page, stats: logFeed.stats() });
 }));
 
+const METRICS_CACHE_TTL_MS = 15 * 1000;
+let metricsCache = { json: null, at: 0 };
+let statusCache = { json: null, status: 200, at: 0 };
+
 app.get('/api/metrics', asyncRoute(async (req, res) => {
+  const now = Date.now();
+  res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+  if (metricsCache.json && now - metricsCache.at < METRICS_CACHE_TTL_MS) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('X-MewPocket-Cache', 'hit');
+    return res.send(metricsCache.json);
+  }
   let jobs = null;
   if (db.getDb && db.getDb()) {
     try {
@@ -891,7 +902,7 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
   } catch (err) {
     console.warn('[hub] metrics storage stats failed:', err.message);
   }
-  res.json({
+  const payload = {
     ok: true,
     backend: db.backend || 'sqlite',
     storage: config.discord.transport,
@@ -935,7 +946,11 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
       stagedFiles: n.staged_files || 0, lastHeartbeat: n.last_heartbeat,
     })),
     uptimeSeconds: Math.floor(process.uptime()),
-  });
+  };
+  metricsCache = { json: JSON.stringify(payload), at: now };
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-MewPocket-Cache', 'miss');
+  res.send(metricsCache.json);
 }));
 
 // Lightweight public health/status summary for the /status view and restart banner.
@@ -943,8 +958,13 @@ let serverDraining = false;
 process.once('SIGTERM', () => { serverDraining = true; });
 
 app.get('/api/status', asyncRoute(async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
   const now = Date.now();
+  res.setHeader('Cache-Control', serverDraining ? 'no-store' : 'public, max-age=15, stale-while-revalidate=60');
+  if (!serverDraining && statusCache.json && now - statusCache.at < METRICS_CACHE_TTL_MS) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('X-MewPocket-Cache', 'hit');
+    return res.status(statusCache.status).send(statusCache.json);
+  }
   let registry = 'ok';
   let nodes = [];
   try {
@@ -955,7 +975,8 @@ app.get('/api/status', asyncRoute(async (req, res) => {
   const healthy = nodes.filter(n =>
     n.status === 'up' && !n.draining && (now - (Number(n.last_heartbeat) || 0)) <= 90_000
   ).length;
-  res.status(serverDraining ? 503 : 200).json({
+  const httpStatus = serverDraining ? 503 : 200;
+  const payload = {
     ok: !serverDraining && registry === 'ok',
     draining: serverDraining,
     uptimeSec: Math.round(process.uptime()),
@@ -965,7 +986,12 @@ app.get('/api/status', asyncRoute(async (req, res) => {
       healthy,
     },
     at: new Date(now).toISOString(),
-  });
+  };
+  const body = JSON.stringify(payload);
+  if (!serverDraining) statusCache = { json: body, status: httpStatus, at: now };
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-MewPocket-Cache', 'miss');
+  res.status(httpStatus).send(body);
 }));
 
 // Node registry consumed by the Cloudflare Worker for least-loaded routing.
