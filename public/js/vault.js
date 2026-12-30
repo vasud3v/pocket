@@ -2133,9 +2133,18 @@
         scheduleTicketRefresh(token);
       }
       media.addEventListener('loadedmetadata', onLoaded);
-      media.src = ticket.url;
-      if (!media._mwpMpegTs && !media._mwpHls) {
-        try { media.load(); } catch (e) { /* noop */ }
+      if (media._mwpMpegTs && window.MewPlayer && typeof window.MewPlayer.destroyMpegTsPlayer === 'function') {
+        window.MewPlayer.destroyMpegTsPlayer(media);
+        media._mwpMpegTsFailed = false;
+        media.src = ticket.url;
+        if (typeof window.MewPlayer.attachMpegTsPlayer === 'function') {
+          window.MewPlayer.attachMpegTsPlayer(media);
+        }
+      } else {
+        media.src = ticket.url;
+        if (!media._mwpHls) {
+          try { media.load(); } catch (e) { /* noop */ }
+        }
       }
     }).catch(function (err) {
       if (token !== player.seq) return;

@@ -519,21 +519,29 @@
   }
 
   function isMpegTsSource(video) {
-    if (!video || video.hasAttribute('data-hls')) return false;
-    const file = String(video.dataset.mwpFile || '').toLowerCase();
-    const orig = String(video.dataset.originalName || '').toLowerCase();
-    const mime = String(video.dataset.mime || '').toLowerCase();
-    if (mime === 'video/mp2t' || mime === 'video/mpeg2-ts' || mime === 'video/ts') return true;
-    if (/\.(ts|mts|m2ts)$/i.test(file) || /\.(ts|mts|m2ts)$/i.test(orig)) return true;
-    const src = String(video.getAttribute('src') || video.src || '').split(/[?#]/)[0];
-    if (/\.(ts|mts|m2ts)$/i.test(src)) return true;
-    const srcEl = video.querySelector('source');
+    if (!video || video._mwpMpegTsFailed || video.hasAttribute('data-hls')) return false;
+    // Check the actual stream URL / <source> FIRST: if a converted .mp4/.webm
+    // derivative is already being served for a file originally named *.ts,
+    // NEVER hijack it with mpegts.js!
+    const srcEl = video.querySelector('source[src]');
+    const url = String((srcEl && srcEl.getAttribute('src')) || video.getAttribute('src') || video.src || '').split(/[?#]/)[0];
+    if (url && !url.startsWith('blob:')) {
+      if (/\.(mp4|m4v|webm|mov|ogv)$/i.test(url)) return false;
+      if (/\.(ts|mts|m2ts)$/i.test(url)) return true;
+    }
     if (srcEl) {
       const sType = String(srcEl.getAttribute('type') || '').toLowerCase();
-      const sUrl = String(srcEl.getAttribute('src') || '').split(/[?#]/)[0];
-      if (sType === 'video/mp2t' || /\.(ts|mts|m2ts)$/i.test(sUrl)) return true;
+      if (/^video\/(mp4|webm|ogg|quicktime)/.test(sType)) return false;
+      if (sType === 'video/mp2t' || sType === 'video/mpeg2-ts' || sType === 'video/ts') return true;
     }
-    return false;
+    // Only fall back to dataset hints when the stream URL has no extension
+    // (e.g. Vault signed /vault/stream/<token> URLs).
+    const mime = String(video.dataset.mime || '').toLowerCase();
+    if (/^video\/(mp4|webm|ogg|quicktime)/.test(mime)) return false;
+    if (mime === 'video/mp2t' || mime === 'video/mpeg2-ts' || mime === 'video/ts') return true;
+    const file = String(video.dataset.mwpFile || '').toLowerCase();
+    const orig = String(video.dataset.originalName || '').toLowerCase();
+    return /\.(ts|mts|m2ts)$/i.test(file) || /\.(ts|mts|m2ts)$/i.test(orig);
   }
 
   function resolveMpegTsUrl(video) {
@@ -543,6 +551,17 @@
     if (srcEl) return srcEl.getAttribute('src');
     const propSrc = video.src || '';
     return propSrc && !propSrc.startsWith('blob:') ? propSrc : '';
+  }
+
+  function destroyMpegTsPlayer(video) {
+    if (!video || !video._mwpMpegTs) return;
+    try {
+      video._mwpMpegTs.pause();
+      video._mwpMpegTs.unload();
+      video._mwpMpegTs.detachMediaElement();
+      video._mwpMpegTs.destroy();
+    } catch { /* already gone */ }
+    video._mwpMpegTs = null;
   }
 
   function attachMpegTsPlayer(video) {
@@ -561,7 +580,8 @@
         hasAudio: true,
         hasVideo: true,
       }, {
-        enableWorker: true,
+        // Same-thread remux avoids blob-worker CSP/mobile edge cases and keeps seeking snappy.
+        enableWorker: false,
         enableStashBuffer: true,
         stashInitialSize: 512 * 1024,
         lazyLoad: true,
@@ -571,11 +591,24 @@
       player.load();
       player.on(window.mpegts.Events.ERROR, (errType, errDetail) => {
         console.warn('[player] mpegts.js error:', errType, errDetail);
+        if (video._mwpMpegTs !== player) return;
+        const fatal = errType === window.mpegts.ErrorTypes.MEDIA_ERROR
+          || errType === window.mpegts.ErrorTypes.NETWORK_ERROR;
+        if (!fatal) return;
+        video._mwpMpegTsFailed = true;
+        destroyMpegTsPlayer(video);
+        // Restore raw URL once so native playback (e.g. Safari) or the UI
+        // error handler can take over cleanly instead of freezing black.
+        try {
+          video.src = url;
+          video.load();
+        } catch { /* noop */ }
       });
       video._mwpMpegTs = player;
       return true;
     } catch (err) {
       console.warn('[player] mpegts.js init failed:', err && err.message || err);
+      video._mwpMpegTsFailed = true;
       return false;
     }
   }
@@ -616,15 +649,7 @@
     if (!video) return;
     try { if (video._mwpHls) video._mwpHls.destroy(); } catch { /* already gone */ }
     video._mwpHls = null;
-    try {
-      if (video._mwpMpegTs) {
-        video._mwpMpegTs.pause();
-        video._mwpMpegTs.unload();
-        video._mwpMpegTs.detachMediaElement();
-        video._mwpMpegTs.destroy();
-      }
-    } catch { /* already gone */ }
-    video._mwpMpegTs = null;
+    destroyMpegTsPlayer(video);
     try { if (video._mwpPlyr) video._mwpPlyr.destroy(); } catch { /* already gone */ }
     video._mwpPlyr = null;
     try { if (window.MewTimeline && window.MewTimeline.detach) window.MewTimeline.detach(video); } catch { /* optional */ }
@@ -851,6 +876,8 @@
     formatClock,
     mountQualityControl,
     attachHlsPlayer,
+    attachMpegTsPlayer,
+    destroyMpegTsPlayer,
     attachProgressiveQuality,
   };
 })();
