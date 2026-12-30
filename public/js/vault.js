@@ -15,8 +15,9 @@
   var ACTIVE_TRANSFER_STATES = { queued: 1, fetching: 1, uploading: 1, finalizing: 1 };
   var EXISTS_ITEM_STATES = { queued: 1, fetching: 1 };
   var MEDIA_EXT = {
-    mp4: 'video', m4v: 'video', webm: 'video', mov: 'video', ogv: 'video', mkv: 'video',
-    mp3: 'audio', m4a: 'audio', wav: 'audio', ogg: 'audio', oga: 'audio', flac: 'audio', aac: 'audio', opus: 'audio'
+    mp4: 'video', m4v: 'video', webm: 'video', mov: 'video', ogv: 'video', mkv: 'video', avi: 'video', ts: 'video',
+    mp3: 'audio', m4a: 'audio', wav: 'audio', ogg: 'audio', oga: 'audio', flac: 'audio', aac: 'audio', opus: 'audio',
+    jpg: 'image', jpeg: 'image', png: 'image', gif: 'image', webp: 'image', avif: 'image', bmp: 'image'
   };
   var POLL_FAST = 2000;
   var POLL_SLOW = 10000;
@@ -1145,9 +1146,215 @@
     var mime = String((file && file.mime) || '').toLowerCase();
     if (mime.indexOf('video/') === 0) return 'video';
     if (mime.indexOf('audio/') === 0) return 'audio';
-    var name = String((file && file.name) || item.title || '');
+    if (mime.indexOf('image/') === 0) return 'image';
+    var name = String((file && (file.originalName || file.name)) || item.title || '');
     var ext = name.indexOf('.') !== -1 ? name.split('.').pop().toLowerCase() : '';
     return MEDIA_EXT[ext] || null;
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Album-style Pack Library View (search, filter, lazy image thumbs)
+   * ------------------------------------------------------------------ */
+
+  var packView = {
+    item: null,
+    filter: 'all',
+    query: '',
+    sort: 'name',
+    limit: 60,
+    filtered: [],
+    observer: null,
+    thumbQueue: [],
+    thumbInflight: 0,
+    thumbCache: {},
+  };
+
+  function pumpPackThumbs() {
+    while (packView.thumbInflight < 4 && packView.thumbQueue.length) {
+      var task = packView.thumbQueue.shift();
+      if (!task.img.isConnected) continue;
+      packView.thumbInflight += 1;
+      (function (t) {
+        var cached = packView.thumbCache[t.fileName];
+        var promise = (cached && cached.expiresAt > Date.now() + 15000)
+          ? Promise.resolve(cached)
+          : mintTicket(t.fileName, 'stream').then(function (tk) {
+            packView.thumbCache[t.fileName] = tk;
+            return tk;
+          });
+        promise.then(function (tk) {
+          if (t.img.isConnected && tk && tk.url) t.img.src = tk.url;
+        }).catch(function () { /* keep placeholder */ }).finally(function () {
+          packView.thumbInflight = Math.max(0, packView.thumbInflight - 1);
+          pumpPackThumbs();
+        });
+      })(task);
+    }
+  }
+
+  function fileDisplayName(file) {
+    return (file && ((file.raw && file.raw.original_name) || file.originalName || file.name)) || 'file';
+  }
+
+  function renderPackGrid() {
+    var item = packView.item;
+    var grid = $('packGrid');
+    var empty = $('packEmpty');
+    var moreWrap = $('packMoreWrap');
+    var moreBtn = $('packMoreBtn');
+    if (!item || !grid) return;
+
+    var q = String(packView.query || '').trim().toLowerCase();
+    var list = (item.files || []).filter(function (f) {
+      var kind = mediaKindOf(item, f) || 'other';
+      if (packView.filter !== 'all' && kind !== packView.filter) return false;
+      if (q && fileDisplayName(f).toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+    list.sort(function (a, b) {
+      if (packView.sort === 'size_desc') return (Number(b.size) || 0) - (Number(a.size) || 0);
+      if (packView.sort === 'size_asc') return (Number(a.size) || 0) - (Number(b.size) || 0);
+      return fileDisplayName(a).localeCompare(fileDisplayName(b));
+    });
+    packView.filtered = list;
+
+    if (packView.observer) { try { packView.observer.disconnect(); } catch (e) {} }
+    packView.thumbQueue = [];
+    grid.replaceChildren();
+
+    var shown = list.slice(0, packView.limit);
+    if ('IntersectionObserver' in window) {
+      packView.observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          var img = entry.target;
+          packView.observer.unobserve(img);
+          var fname = img.dataset.thumbFile;
+          if (fname) {
+            packView.thumbQueue.push({ img: img, fileName: fname });
+            pumpPackThumbs();
+          }
+        });
+      }, { rootMargin: '200px' });
+    }
+
+    shown.forEach(function (f) {
+      var kind = mediaKindOf(item, f) || 'other';
+      var title = fileDisplayName(f);
+      var ext = fileExtension(title) || fileExtension(f.name) || kind.toUpperCase();
+      var thumb = el('button', { type: 'button', class: 'pack-thumb', attrs: { 'aria-label': (kind === 'image' ? 'View ' : 'Play ') + title } });
+      thumb.appendChild(el('span', { class: 'pack-thumb-badge', text: ext }));
+
+      if (kind === 'image') {
+        var img = document.createElement('img');
+        img.alt = title;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.dataset.thumbFile = f.name;
+        var cached = packView.thumbCache[f.name];
+        if (cached && cached.expiresAt > Date.now() + 15000 && cached.url) {
+          img.src = cached.url;
+        } else if (packView.observer) {
+          packView.observer.observe(img);
+        } else {
+          packView.thumbQueue.push({ img: img, fileName: f.name });
+          pumpPackThumbs();
+        }
+        thumb.appendChild(img);
+      } else {
+        thumb.appendChild(el('span', { class: 'pack-play-icon' }, [svgIcon(kind === 'video' ? 'play' : 'download')]));
+      }
+      thumb.addEventListener('click', function () {
+        if (kind === 'video' || kind === 'audio' || kind === 'image') openPlayer(item, f);
+        else downloadItem(item, f, thumb);
+      });
+
+      var acts = el('div', { class: 'pack-card-actions' });
+      if (kind === 'video' || kind === 'audio' || kind === 'image') {
+        var openBtn = el('button', { type: 'button', class: 'btn ghost small', text: kind === 'image' ? 'View' : 'Play' });
+        openBtn.addEventListener('click', function () { openPlayer(item, f); });
+        acts.appendChild(openBtn);
+      }
+      var dlBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'Save' });
+      dlBtn.addEventListener('click', function () { downloadItem(item, f, dlBtn); });
+      acts.appendChild(dlBtn);
+
+      grid.appendChild(el('article', { class: 'pack-card' }, [
+        thumb,
+        el('div', { class: 'pack-card-body' }, [
+          el('div', { class: 'pack-card-name', text: title, attrs: { title: title } }),
+          el('div', { class: 'pack-card-meta', text: formatBytes(f.size) || '—' }),
+          acts,
+        ]),
+      ]));
+    });
+
+    if (empty) empty.hidden = list.length > 0;
+    if (moreWrap && moreBtn) {
+      var remaining = list.length - shown.length;
+      moreWrap.hidden = remaining <= 0;
+      moreBtn.textContent = 'Show more (' + remaining + ' remaining)';
+    }
+  }
+
+  function openPackView(item) {
+    var sec = $('packViewSection');
+    if (!sec) return;
+    packView.item = item;
+    packView.filter = 'all';
+    packView.query = '';
+    packView.sort = 'name';
+    packView.limit = 60;
+    var sIn = $('packSearchInput');
+    if (sIn) sIn.value = '';
+    var sSel = $('packSortSelect');
+    if (sSel) sSel.value = 'name';
+    document.querySelectorAll('[data-pack-filter]').forEach(function (b) {
+      b.setAttribute('aria-selected', String(b.dataset.packFilter === 'all'));
+    });
+    $('packViewTitle').textContent = item.title;
+    var vCount = 0, iCount = 0;
+    (item.files || []).forEach(function (f) {
+      var k = mediaKindOf(item, f);
+      if (k === 'video') vCount += 1;
+      else if (k === 'image') iCount += 1;
+    });
+    var meta = [(item.files || []).length + ' files'];
+    if (vCount) meta.push(vCount + ' videos');
+    if (iCount) meta.push(iCount + ' images');
+    if (item.totalBytes != null) meta.push(formatBytes(item.totalBytes));
+    $('packViewMeta').textContent = meta.join(' · ');
+
+    document.querySelectorAll('.vault-panel > section.library-card').forEach(function (s) {
+      if (s === sec) s.hidden = false;
+      else s.hidden = true;
+    });
+    renderPackGrid();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function closePackView() {
+    packView.item = null;
+    if (packView.observer) { try { packView.observer.disconnect(); } catch (e) {} }
+    var sec = $('packViewSection');
+    if (sec) sec.hidden = true;
+    document.querySelectorAll('.vault-panel > section.library-card').forEach(function (s) {
+      if (s !== sec && s.id !== 'transfersSection') s.hidden = false;
+    });
+    renderTransfers();
+  }
+
+  function stepPlayerFile(delta) {
+    if (!player.open || !player.item || !player.file) return;
+    var sourceList = (packView.item && packView.item.id === player.item.id && packView.filtered.length)
+      ? packView.filtered
+      : (player.item.files || []);
+    var playable = sourceList.filter(function (f) { return Boolean(mediaKindOf(player.item, f)); });
+    if (playable.length < 2) return;
+    var idx = playable.findIndex(function (f) { return f.name === player.file.name; });
+    if (idx < 0) return;
+    var next = playable[(idx + delta + playable.length) % playable.length];
+    if (next) openPlayer(player.item, next);
   }
 
   var STATUS_LABEL = {
@@ -1295,38 +1502,9 @@
     var canUseFile = hasSavedFiles && !isTrash && item.status !== 'takedown';
     var subList = null;
     if (canUseFile && hasMulti) {
-      subList = el('ul', { class: 'item-subfiles', attrs: { hidden: '' } });
-      item.files.forEach(function (sf) {
-        var sfKind = mediaKindOf(item, sf);
-        var sfTitle = (sf.raw && sf.raw.original_name) || sf.originalName || sf.name || 'file';
-        var sfMeta = [];
-        if (sf.size != null) sfMeta.push(formatBytes(sf.size));
-        if (sf.mime) sfMeta.push(sf.mime);
-        var sfActions = el('div', { class: 'item-subfile-actions' });
-        if (sfKind) {
-          var sfPlay = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('play'), document.createTextNode('Play')]);
-          sfPlay.addEventListener('click', function () { openPlayer(item, sf); });
-          sfActions.appendChild(sfPlay);
-        }
-        var sfDl = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('download'), document.createTextNode('Download')]);
-        sfDl.addEventListener('click', function () { downloadItem(item, sf, sfDl); });
-        sfActions.appendChild(sfDl);
-        subList.appendChild(el('li', { class: 'item-subfile' }, [
-          el('div', { class: 'item-subfile-info' }, [
-            el('span', { class: 'item-subfile-name', text: sfTitle, attrs: { title: sfTitle } }),
-            el('span', { class: 'item-subfile-meta', text: sfMeta.join(' · ') }),
-          ]),
-          sfActions,
-        ]));
-      });
-      var filesBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'Files (' + item.files.length + ')' });
-      filesBtn.setAttribute('aria-expanded', 'false');
-      filesBtn.addEventListener('click', function () {
-        var open = subList.hidden;
-        subList.hidden = !open;
-        filesBtn.setAttribute('aria-expanded', String(open));
-      });
-      actions.appendChild(filesBtn);
+      var openLibBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'Open library (' + item.files.length + ')' });
+      openLibBtn.addEventListener('click', function () { openPackView(item); });
+      actions.appendChild(openLibBtn);
     } else {
       if (canUseFile && kind) {
         var playBtn = el('button', { type: 'button', class: 'btn ghost small' }, [svgIcon('play'), document.createTextNode('Play')]);
@@ -1695,6 +1873,11 @@
     if (!stage) return;
     if (player.media) {
       try {
+        if (window.MewTimeline && typeof window.MewTimeline.detach === 'function') {
+          window.MewTimeline.detach(player.media);
+        }
+      } catch (e) { /* noop */ }
+      try {
         if (player.media.plyr && typeof player.media.plyr.destroy === 'function') {
           player.media.plyr.destroy();
         }
@@ -1709,11 +1892,17 @@
     stage.replaceChildren(node);
   }
 
-  function buildMediaElement(kind) {
+  function buildMediaElement(kind, file) {
     var media;
+    if (kind === 'image') {
+      media = document.createElement('img');
+      media.alt = fileDisplayName(file);
+      return media;
+    }
     if (kind === 'video') {
       media = document.createElement('video');
       media.className = 'plyr-player';
+      if (file && file.name) media.dataset.mwpFile = file.name;
       media.setAttribute('playsinline', '');
       media.setAttribute('controls', '');
       media.setAttribute('preload', 'metadata');
@@ -1737,7 +1926,12 @@
     player.retryUsed = false;
     clearPlayerTimer();
     hidePlayerError();
-    $('playerTitle').textContent = (file && (file.originalName || (file.raw && file.raw.original_name))) || item.title;
+    $('playerTitle').textContent = fileDisplayName(file) || item.title;
+    var playableCount = ((item && item.files) || []).filter(function (f) { return Boolean(mediaKindOf(item, f)); }).length;
+    var prevBtn = $('playerPrev');
+    var nextBtn = $('playerNext');
+    if (prevBtn) prevBtn.hidden = playableCount < 2;
+    if (nextBtn) nextBtn.hidden = playableCount < 2;
     var meta = [];
     if (file.mime) meta.push(file.mime);
     if (file.size != null) meta.push(formatBytes(file.size));
@@ -1778,8 +1972,17 @@
       player.retryUsed = retried;
       player.expiresAt = ticket.expiresAt || 0;
 
-      var media = buildMediaElement(player.mediaKind);
+      var media = buildMediaElement(player.mediaKind, file);
       player.media = media;
+
+      if (player.mediaKind === 'image') {
+        media.addEventListener('error', function () {
+          handleMediaError(token);
+        }, { once: true });
+        $('playerStage').replaceChildren(media);
+        media.src = ticket.url;
+        return;
+      }
 
       media.addEventListener('loadedmetadata', function () {
         if (token !== player.seq || !player.open) return;
@@ -1814,6 +2017,9 @@
       media.src = ticket.url;
       if (player.mediaKind === 'video' && window.MewPlayer && typeof window.MewPlayer.scan === 'function') {
         try { window.MewPlayer.scan($('playerStage')); } catch (e) { /* keep native controls */ }
+      }
+      if (player.mediaKind === 'video' && window.MewTimeline && typeof window.MewTimeline.attach === 'function') {
+        try { window.MewTimeline.attach(media); } catch (e) { /* optional */ }
       }
       try { media.load(); } catch (e) { /* noop */ }
 
@@ -2009,6 +2215,38 @@
   function wire() {
     $('transferForm').addEventListener('submit', submitTransfer);
     var torrentBtn = $('torrentUploadBtn');
+    var packBackBtn = $('packBackBtn');
+    if (packBackBtn) packBackBtn.addEventListener('click', closePackView);
+    var packSearch = $('packSearchInput');
+    if (packSearch) packSearch.addEventListener('input', function () {
+      packView.query = packSearch.value;
+      packView.limit = 60;
+      renderPackGrid();
+    });
+    var packSort = $('packSortSelect');
+    if (packSort) packSort.addEventListener('change', function () {
+      packView.sort = packSort.value;
+      renderPackGrid();
+    });
+    document.querySelectorAll('[data-pack-filter]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        packView.filter = btn.dataset.packFilter;
+        packView.limit = 60;
+        document.querySelectorAll('[data-pack-filter]').forEach(function (b) {
+          b.setAttribute('aria-selected', String(b === btn));
+        });
+        renderPackGrid();
+      });
+    });
+    var packMore = $('packMoreBtn');
+    if (packMore) packMore.addEventListener('click', function () {
+      packView.limit += 60;
+      renderPackGrid();
+    });
+    var playerPrev = $('playerPrev');
+    var playerNext = $('playerNext');
+    if (playerPrev) playerPrev.addEventListener('click', function () { stepPlayerFile(-1); });
+    if (playerNext) playerNext.addEventListener('click', function () { stepPlayerFile(1); });
     var torrentInput = $('torrentFileInput');
     if (torrentBtn && torrentInput) {
       torrentBtn.addEventListener('click', function () { torrentInput.click(); });
