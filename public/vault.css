@@ -484,6 +484,46 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
 }
 .player-stage .plyr { width: 100%; max-height: min(68vh, 640px); }
 .player-stage video, .player-stage audio { display: block; width: 100%; max-height: min(66vh, 620px); background: var(--vault-stage); }
+/* Vault video dialog — matches the Standalone Watch page cinema layout */
+#playerDialog {
+  width: min(1040px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  background: #0b0810;
+  color: #fff;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.72);
+}
+#playerDialog::backdrop { background: rgba(5, 3, 8, 0.86); backdrop-filter: blur(6px); }
+#playerDialog .player-head {
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+#playerDialog .player-head h2 { color: rgba(255, 255, 255, 0.96); font-size: 15.5px; }
+#playerDialog .player-sub { color: rgba(255, 255, 255, 0.62); }
+#playerDialog .player-head .btn.ghost {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+#playerDialog .player-head .btn.ghost:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+#playerDialog .player-stage {
+  min-height: 260px;
+  border-block: 0;
+  background: #000;
+}
+#playerDialog .player-stage .plyr { max-height: min(76vh, 720px); }
+#playerDialog .player-stage video { max-height: min(76vh, 720px); background: #000; }
+#playerDialog .player-foot {
+  padding: 10px 18px 14px;
+  background: #0b0810;
+}
+#playerDialog .player-foot:has(.inline-error[hidden]) {
+  padding: 0;
+}
+
 .player-stage .plyr:fullscreen,
 .player-stage .plyr--fullscreen-fallback {
   width: 100%;
