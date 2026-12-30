@@ -8,6 +8,7 @@
 // owner's row is simply absent: callers never see or mutate it.
 
 const crypto = require('crypto');
+const { isMagnetUrl, magnetTitle } = require('./magnet');
 
 // Resolved per call, not at require time, so a test can point DATA_DIR at a
 // fresh database after this module is loaded.
@@ -18,6 +19,10 @@ function backend() {
 function titleFromUrl(raw) {
   const value = String(raw || '').trim();
   if (!value) return 'Untitled';
+  if (isMagnetUrl(value)) {
+    const magnetName = magnetTitle(value);
+    if (magnetName) return magnetName;
+  }
   try {
     const url = new URL(value);
     const base = url.pathname.split('/').filter(Boolean).pop();

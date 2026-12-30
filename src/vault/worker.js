@@ -8,6 +8,7 @@
 const crypto = require('crypto');
 const os = require('os');
 const { openVaultSource, extensionOf } = require('./fetch');
+const { openMagnetSource, isMagnetUrl } = require('./magnet');
 const { createVaultUploader } = require('./upload');
 const { classifyError, VaultError } = require('./errors');
 const queue = require('./queue');
@@ -215,6 +216,7 @@ async function processTransfer(transfer, deps = {}) {
     const transferFileId = crypto.randomUUID();
     let sourceOpts = {
       url: transfer.source_url,
+      preferredName: transfer.requested_name || null,
       maxBytes: Number(transfer.max_bytes) || Number.MAX_SAFE_INTEGER,
       partSize,
       concurrency: rangeConcurrency,
@@ -226,7 +228,10 @@ async function processTransfer(transfer, deps = {}) {
       allowedPorts: deps.allowedPorts,
     };
 
-    source = await openVaultSource(sourceOpts);
+    const openSource = isMagnetUrl(transfer.source_url)
+      ? (deps.openMagnet || openMagnetSource)
+      : openVaultSource;
+    source = await openSource(sourceOpts);
     await beat({ state: 'uploading', bytesFetched: 0 });
 
     const originalName = transfer.requested_name || source.filename || 'vault-file';
@@ -256,7 +261,7 @@ async function processTransfer(transfer, deps = {}) {
       if (err && err.code === 'integrity_error' && source.mode === 'ranged' && !deps._restarted) {
         if (uploader) await uploader.abort().catch(() => {});
         try { source.close(); } catch { /* ignore */ }
-        source = await openVaultSource({ ...sourceOpts, forceStream: true });
+        source = await (isMagnetUrl(transfer.source_url) ? openSource : openVaultSource)({ ...sourceOpts, forceStream: true });
         uploader = createVaultUploader({
           ownerHash: transfer.owner_hash, itemId: transfer.item_id, fileId,
           mime: source.mime || mime, ext, objectKey, storage, partSize,

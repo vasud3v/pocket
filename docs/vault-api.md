@@ -87,9 +87,10 @@ Exit codes: 0 success, 2 usage/config error, 3 API or transfer failure.
 
 ## Deferred scope
 
-- **Torrents / RSS (M5):** not built. The plan's legal gate has no signed
-  sign-off, so no magnet/torrent/RSS code or flags exist. `magnet:` URLs are
-  rejected as `invalid_url`.
+- **Torrents / RSS (M5):** magnet links are supported (BitTorrent v1/v2
+  hashes). RSS feeds are not built. A torrent with several files saves its
+  largest file, or the file whose name matches the optional `name` field. Bugs
+  and incomplete sources still end as `source_unavailable`.
 - **OAuth device flow (M6.2):** cancelled. No real device client exists; use
   personal API tokens instead.
 - **HLS (Task 2.6, optional):** not implemented. Players use progressive

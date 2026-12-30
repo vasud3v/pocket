@@ -112,4 +112,49 @@ test('a signed-in request with a malformed URL gets 400 invalid_url', async () =
   assert.equal(res.status, 400);
   const payload = await res.json();
   assert.equal(payload.error.code, 'invalid_url');
+
+  for (const badMagnet of ['magnet:?dn=no-hash', 'magnet:?xt=urn:btih:zzzz']) {
+    const bad = await fetch(`${flagged.base}/api/vault/transfers`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ url: badMagnet }),
+    });
+    assert.equal(bad.status, 400, badMagnet);
+    assert.equal((await bad.json()).error.code, 'invalid_url');
+  }
+});
+
+test('a signed-in request can queue a magnet link and see only the masked hash', async () => {
+  const base = flagged.base;
+  const res = await fetch(`${base}/user/dologin.php`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams([['username', 'vaulttester'], ['password', 'supersecret1']]),
+    redirect: 'manual',
+  });
+  const cookie = (res.headers.getSetCookie() || []).find(v => v.startsWith('catsess='));
+  assert.ok(cookie, 'login should set a session cookie');
+  const session = cookie.split(';')[0];
+  const magnet = 'magnet:?xt=urn:btih:' + 'a'.repeat(40) + '&dn=Route+Test&tr=udp%3A%2F%2Ftracker.example%3A80';
+  const created = await fetch(`${base}/api/vault/transfers`, {
+    method: 'POST',
+    headers: { cookie: session, 'content-type': 'application/json' },
+    body: JSON.stringify({ url: magnet }),
+  });
+  assert.equal(created.status, 202, await created.clone().text());
+  const payload = await created.json();
+  assert.equal(payload.transfer.state, 'queued');
+  assert.equal(payload.item.title, 'Route Test');
+  assert.equal(payload.transfer.source_url, 'magnet:?xt=urn:btih:aaaaaaaaaa…');
+  assert.ok(!String(payload.transfer.source_url).includes('tracker.example'));
+
+  const dup = await fetch(`${base}/api/vault/transfers`, {
+    method: 'POST',
+    headers: { cookie: session, 'content-type': 'application/json' },
+    body: JSON.stringify({ url: magnet }),
+  });
+  assert.equal(dup.status, 200);
+  const dupPayload = await dup.json();
+  assert.equal(dupPayload.duplicate, true);
+  assert.equal(dupPayload.transfer.id, payload.transfer.id);
 });

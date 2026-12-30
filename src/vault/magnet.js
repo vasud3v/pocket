@@ -1,0 +1,317 @@
+'use strict';
+
+// Magnet link support for the vault worker. A magnet link is read with the
+// WebTorrent library (loaded lazily because it is ESM-only) and exposed with
+// the same source shape as openVaultSource in fetch.js, so the worker can pump
+// it into the normal private vault upload path.
+
+const { VaultError } = require('./errors');
+const { sanitizeFilename } = require('./fetch');
+
+const DEFAULT_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://tracker.openbittorrent.com:6969/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+];
+
+const MIME_BY_EXT = {
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mkv: 'video/x-matroska', avi: 'video/x-msvideo', ogv: 'video/ogg', ts: 'video/mp2t',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', flac: 'audio/flac',
+  ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', aac: 'audio/aac',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
+  webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf',
+  txt: 'text/plain', srt: 'text/plain', vtt: 'text/plain', nfo: 'text/plain',
+  zip: 'application/zip', rar: 'application/vnd.rar', '7z': 'application/x-7z-compressed',
+  epub: 'application/epub+zip', iso: 'application/x-iso9660-image',
+};
+
+let cachedClient = null;
+
+function envInt(name, fallback) {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function isMagnetUrl(value) {
+  return /^magnet:\?/i.test(String(value || '').trim());
+}
+
+function infoHashFromXt(xt) {
+  const m = /^urn:btih:([a-z0-9]+)$/i.exec(String(xt || '').trim());
+  return m ? m[1].toLowerCase() : null;
+}
+
+// Shape check for a magnet link. Accepts BitTorrent v1 (btih, hex or base32)
+// and v2 (btmh) hashes. Returns null when the link is not usable.
+function parseMagnet(raw) {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  if (value.length < 9 || value.length > 4096 || !/^magnet:\?/i.test(value)) return null;
+  let parsed;
+  try { parsed = new URL(value); } catch { return null; }
+  if (parsed.protocol !== 'magnet:') return null;
+  let xt = null;
+  for (const item of parsed.searchParams.getAll('xt')) {
+    const candidate = String(item || '').trim();
+    if (/^urn:btih:([a-f0-9]{40}|[a-z2-7]{32})$/i.test(candidate)
+      || /^urn:btih:([a-z0-9]{32,40})$/i.test(candidate)
+      || /^urn:btmh:1220[a-f0-9]{64}$/i.test(candidate)) {
+      xt = candidate;
+      break;
+    }
+  }
+  if (!xt) return null;
+  const dn = parsed.searchParams.get('dn');
+  let name = null;
+  if (dn) {
+    const clean = String(dn).replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim();
+    if (clean) name = clean.slice(0, 200);
+  }
+  return { url: value, xt, hash: infoHashFromXt(xt), name };
+}
+
+function magnetTitle(raw) {
+  const parsed = parseMagnet(raw);
+  if (!parsed) return null;
+  if (parsed.name) return sanitizeFilename(parsed.name, parsed.name).slice(0, 200);
+  if (parsed.hash) return 'Magnet ' + parsed.hash.slice(0, 8);
+  return 'Magnet download';
+}
+
+// Keeps the hash but drops trackers and other query parameters.
+function maskMagnet(raw) {
+  const parsed = parseMagnet(raw);
+  if (!parsed) return 'magnet:';
+  if (parsed.hash) {
+    const scheme = /^urn:btih:/i.test(parsed.xt) ? 'urn:btih' : parsed.xt.split(':').slice(0, 2).join(':');
+    return `magnet:?xt=${scheme}:${parsed.hash.slice(0, 10)}…`;
+  }
+  return 'magnet:?xt=…';
+}
+
+function baseName(name) {
+  return String(name || '').split(/[\\/]/).pop() || '';
+}
+
+function extensionOfName(name) {
+  const m = /\.([a-z0-9]{1,10})$/i.exec(String(name || ''));
+  return m ? m[1].toLowerCase() : '';
+}
+
+function mimeForName(name) {
+  return MIME_BY_EXT[extensionOfName(name)] || 'application/octet-stream';
+}
+
+async function loadWebTorrent() {
+  if (!cachedClient) {
+    const mod = await import('webtorrent');
+    cachedClient = mod.default || mod;
+  }
+  return cachedClient;
+}
+
+function pickFile(files, preferredName) {
+  if (files.length === 1) return files[0];
+  if (preferredName) {
+    const wanted = baseName(sanitizeFilename(String(preferredName), '')).toLowerCase();
+    if (wanted) {
+      const match = files.find(f => baseName(f.name).toLowerCase() === wanted);
+      if (match) return match;
+    }
+  }
+  return files.reduce((best, f) => (f.length > best.length ? f : best), files[0]);
+}
+
+async function openMagnetSource(options = {}) {
+  const {
+    url, maxBytes = Number.MAX_SAFE_INTEGER, signal,
+    idleMs = envInt('VAULT_FETCH_IDLE_MS', 30000),
+    totalMs = envInt('VAULT_FETCH_TOTAL_MS', 60 * 60 * 1000),
+    metadataMs = envInt('VAULT_MAGNET_METADATA_MS', 120000),
+    preferredName = null,
+    WebTorrent: InjectedClient = null,
+    trackers = null,
+  } = options;
+
+  const parsed = parseMagnet(url);
+  if (!parsed) throw new VaultError('invalid_url', 'Enter a valid magnet link.');
+
+  const startedAt = Date.now();
+  const remainingMs = () => Math.max(1, totalMs - (Date.now() - startedAt));
+
+  const Client = InjectedClient || await loadWebTorrent();
+  const client = new Client({
+    maxConns: envInt('VAULT_MAGNET_MAX_CONNS', 55),
+    utp: false,
+  });
+  client.on('error', () => { /* handled per transfer */ });
+
+  let torrent = null;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try { if (torrent) torrent.destroy({ destroyStore: true }); } catch { /* ignore */ }
+    try { client.destroy(); } catch { /* ignore */ }
+  };
+
+  try {
+    torrent = client.add(parsed.url, {
+      deselect: true,
+      announce: trackers || DEFAULT_TRACKERS,
+    });
+  } catch (err) {
+    cleanup();
+    throw new VaultError('invalid_url', 'Enter a valid magnet link.');
+  }
+
+  try {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        torrent.removeListener('ready', onReady);
+        torrent.removeListener('error', onError);
+        client.removeListener('error', onError);
+        if (err) reject(err);
+        else resolve();
+      };
+      const onReady = () => finish(null);
+      const onError = () => finish(new VaultError('source_unavailable', 'The torrent could not be loaded.', { retryable: true }));
+      const onAbort = () => finish(new VaultError('cancelled', 'Transfer cancelled.', { retryable: false }));
+      timer = setTimeout(
+        () => finish(new VaultError('source_unavailable', 'Timed out waiting for torrent details.', { retryable: true })),
+        Math.min(metadataMs, remainingMs()),
+      );
+      if (timer.unref) timer.unref();
+      torrent.once('ready', onReady);
+      torrent.once('error', onError);
+      client.once('error', onError);
+      if (signal) {
+        if (signal.aborted) return onAbort();
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      if (torrent.ready) finish(null);
+    });
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+
+  // Keep background errors from becoming unhandled events after metadata.
+  torrent.on('error', () => { /* handled by the read stream */ });
+  client.on('error', () => { /* handled by the read stream */ });
+
+  const files = Array.isArray(torrent.files) ? torrent.files.filter(f => f && f.length > 0) : [];
+  if (!files.length) {
+    cleanup();
+    throw new VaultError('empty_file', 'The torrent has no files to save.');
+  }
+
+  const chosen = pickFile(files, preferredName);
+  if (chosen.length > maxBytes) {
+    cleanup();
+    throw new VaultError('too_large', 'The file in this torrent is larger than the allowed size.');
+  }
+  for (const file of files) {
+    if (file !== chosen) {
+      try { file.deselect(); } catch { /* ignore */ }
+    }
+  }
+  try { chosen.select(1); } catch { /* default priority is fine */ }
+
+  const rawName = baseName(chosen.name) || parsed.name || 'vault-file';
+  const filename = sanitizeFilename(rawName);
+  const mime = mimeForName(filename) || mimeForName(chosen.name);
+  const totalSize = Number.isFinite(Number(chosen.length)) ? Number(chosen.length) : null;
+
+  let rs = null;
+  let idleTimer = null;
+  let totalTimer = null;
+  let consumed = 0;
+  let streamError = null;
+
+  const stopStream = (err) => {
+    if (!streamError) streamError = err;
+    try { if (rs) rs.destroy(err); } catch { /* ignore */ }
+  };
+  const onAbort = () => stopStream(new VaultError('cancelled', 'Transfer cancelled.', { retryable: false }));
+  const clearTimers = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (totalTimer) clearTimeout(totalTimer);
+    idleTimer = null;
+    totalTimer = null;
+  };
+  const touch = () => {
+    if (!idleMs) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(
+      () => stopStream(new VaultError('source_unavailable', 'Torrent download stalled.', { retryable: true })),
+      idleMs,
+    );
+    if (idleTimer.unref) idleTimer.unref();
+  };
+
+  const stream = (async function* () {
+    touch();
+    totalTimer = setTimeout(
+      () => stopStream(new VaultError('source_unavailable', 'Torrent download timed out.', { retryable: true })),
+      remainingMs(),
+    );
+    if (totalTimer.unref) totalTimer.unref();
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    try {
+      if (streamError) throw streamError;
+      rs = chosen.createReadStream();
+      rs.on('error', () => { /* surfaced by the for-await below */ });
+      for await (const chunk of rs) {
+        touch();
+        consumed += chunk.length;
+        if (consumed > maxBytes) {
+          throw new VaultError('too_large', 'The file in this torrent is larger than the allowed size.');
+        }
+        yield chunk;
+      }
+      if (streamError) throw streamError;
+    } catch (err) {
+      if (err instanceof VaultError) throw err;
+      throw streamError || new VaultError('source_unavailable', 'The torrent download stopped before it finished.', { retryable: true });
+    } finally {
+      clearTimers();
+      if (signal) signal.removeEventListener('abort', onAbort);
+      try { if (rs) rs.destroy(); } catch { /* ignore */ }
+      cleanup();
+    }
+  })();
+
+  const close = () => {
+    clearTimers();
+    if (signal) signal.removeEventListener('abort', onAbort);
+    try { if (rs) rs.destroy(); } catch { /* ignore */ }
+    try { stream.return().catch(() => {}); } catch { /* ignore */ }
+    cleanup();
+  };
+
+  return {
+    mode: 'stream', stream, totalSize, etag: null, mime, filename, close,
+  };
+}
+
+module.exports = {
+  openMagnetSource,
+  parseMagnet,
+  isMagnetUrl,
+  magnetTitle,
+  maskMagnet,
+  mimeForName,
+};

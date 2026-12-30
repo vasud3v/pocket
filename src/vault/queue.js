@@ -6,6 +6,7 @@
 const crypto = require('crypto');
 const plans = require('./plans');
 const { VaultError } = require('./errors');
+const { isMagnetUrl, magnetTitle, maskMagnet } = require('./magnet');
 
 function backend() { return require('../dbAdapter'); }
 
@@ -19,6 +20,10 @@ async function resolveOwnerPlan(owner, now = Date.now()) {
 }
 
 function titleFromUrl(raw) {
+  if (isMagnetUrl(raw)) {
+    const magnetName = magnetTitle(raw);
+    if (magnetName) return magnetName;
+  }
   try {
     const url = new URL(String(raw));
     const base = url.pathname.split('/').filter(Boolean).pop();
@@ -28,6 +33,7 @@ function titleFromUrl(raw) {
 }
 
 function maskedSourceUrl(raw) {
+  if (isMagnetUrl(raw)) return maskMagnet(raw);
   try {
     const url = new URL(String(raw));
     return `${url.origin}${url.pathname}`;

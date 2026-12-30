@@ -47,9 +47,10 @@ on the next session run and records them in `public._schema_migrations`.
 
 ### Gate decisions (M5 and M6.2)
 
-- **M5 torrents / RSS:** not built. The plan requires signed legal sign-off
-  before any torrent or RSS code; no sign-off exists, so all Task 5.x items are
-  skipped and no flags were added. `magnet:` URLs fail as `invalid_url`.
+- **M5 torrents / RSS:** magnet links are supported through the WebTorrent
+  library (BitTorrent v1/v2 hashes, TCP peers; uTP is off). RSS is not built.
+  The hub needs outbound TCP and UDP for peer and tracker traffic; if those
+  ports are blocked, magnet transfers fail as `source_unavailable`.
 - **M6.2 OAuth device flow:** cancelled. There is no real device client to
   authorize; personal API tokens cover CLI and WebDAV access.
 - **Task 2.6 HLS (optional):** not implemented. Vault playback uses

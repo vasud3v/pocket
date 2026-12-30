@@ -250,7 +250,7 @@
   }
 
   var ERROR_COPY = {
-    invalid_url: 'That does not look like a valid file link. Check the address and try again.',
+    invalid_url: 'That does not look like a valid file or magnet link. Check the address and try again.',
     blocked_target: 'That link is not allowed. The vault only accepts public file addresses.',
     quota_exceeded: 'This file would go over your monthly fetch allowance. It will be available again when your period resets.',
     storage_exceeded: 'There is not enough storage left for this file. Move something to the trash or clear old files.',
@@ -814,12 +814,20 @@
       urlInput.focus();
       return;
     }
-    var parsed;
-    try { parsed = new URL(url); } catch (e) { parsed = null; }
-    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
-      showFormError('Enter a full http or https link to a file.', null);
-      urlInput.focus();
-      return;
+    if (/^magnet:\?/i.test(url)) {
+      if (!/[?&]xt=urn(:|%3a)bt(ih|mh)(:|%3a)/i.test(url) && !/[?&]xt=urn(:|%3a)btih(:|%3a)/i.test(decodeURIComponent(url))) {
+        showFormError('That magnet link is missing a torrent hash (xt=urn:btih:…).', null);
+        urlInput.focus();
+        return;
+      }
+    } else {
+      var parsed;
+      try { parsed = new URL(url); } catch (e) { parsed = null; }
+      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+        showFormError('Enter a full http or https link, or a magnet link.', null);
+        urlInput.focus();
+        return;
+      }
     }
 
     state.formBusy = true;

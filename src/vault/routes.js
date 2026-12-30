@@ -14,6 +14,7 @@ const usage = require('./usage');
 const queue = require('./queue');
 const tickets = require('./tickets');
 const { VaultError } = require('./errors');
+const { parseMagnet, isMagnetUrl, maskMagnet } = require('./magnet');
 
 function backend() { return require('../dbAdapter'); }
 
@@ -69,6 +70,10 @@ function normalizeSourceUrl(raw) {
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
   if (!value || value.length > 4096) return null;
+  if (isMagnetUrl(value)) {
+    const magnet = parseMagnet(value);
+    return magnet ? magnet.url : null;
+  }
   let url;
   try { url = new URL(value); } catch { return null; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
@@ -92,6 +97,7 @@ function jsonBody(req, res, next) {
 
 function maskUrl(raw) {
   if (!raw) return raw;
+  if (isMagnetUrl(raw)) return maskMagnet(raw);
   try {
     const url = new URL(raw);
     return `${url.origin}${url.pathname}`;
@@ -151,7 +157,7 @@ function register(app) {
   router.post('/transfers', requireVaultUser, jsonBody, wrap(async (req, res) => {
     const body = req.body || {};
     const url = normalizeSourceUrl(body.url);
-    if (!url) return vaultError(res, 400, 'invalid_url', 'Enter a valid http(s) URL without credentials.');
+    if (!url) return vaultError(res, 400, 'invalid_url', 'Enter a valid http(s) URL or magnet link.');
     const name = body.name ? String(body.name).slice(0, 200) : null;
     const idempotencyKey = (body.idempotencyKey || req.get('Idempotency-Key') || '').toString().trim().slice(0, 200) || null;
     // Duplicate/idempotent requests return the existing row before plan

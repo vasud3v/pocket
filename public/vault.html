@@ -2,475 +2,196 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Vault · MewPocket</title>
 <meta name="description" content="Save files from the web into your private MewPocket vault.">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#0a0e1a">
-<link rel="icon" href="/assets/mewpocket.svg?v=2" type="image/svg+xml">
-<style>
-  :root {
-    --bg: #0a0e1a;
-    --bg-2: #0e1424;
-    --panel: #131b2e;
-    --panel-2: #18213a;
-    --panel-3: #1d2742;
-    --line: #253252;
-    --line-strong: #35466f;
-    --text: #eef1fa;
-    --muted: #9aa6c4;
-    --faint: #74809f;
-    --accent: #f2a7cf;
-    --accent-strong: #ffc6e3;
-    --accent-ink: #341428;
-    --good: #4cd6a1;
-    --warn: #f1c56b;
-    --bad: #ff7b88;
-    --radius: 16px;
-    --radius-sm: 10px;
-    --shadow: 0 24px 64px rgba(2, 5, 14, .45);
-    --font: "Helvetica Neue", Helvetica, Arial, sans-serif;
-    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
-    --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  }
-  * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body {
-    margin: 0;
-    min-height: 100vh;
-    min-height: 100dvh;
-    color: var(--text);
-    font: 15px/1.55 var(--font);
-    background:
-      radial-gradient(900px 520px at 88% -8%, rgba(158, 72, 123, .28), transparent 62%),
-      radial-gradient(760px 460px at -10% 0%, rgba(70, 92, 160, .24), transparent 60%),
-      linear-gradient(180deg, var(--bg-2), var(--bg) 46%);
-    background-attachment: fixed;
-  }
-  h1, h2, h3 { margin: 0; line-height: 1.15; }
-  p { margin: 0; }
-  a { color: var(--accent); text-underline-offset: 3px; }
-  button, input { font: inherit; color: inherit; }
-  button { cursor: pointer; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
-  [hidden] { display: none !important; }
-  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-  .skip-link { position: absolute; left: 16px; top: -60px; z-index: 100; background: var(--accent); color: var(--accent-ink); padding: 10px 14px; border-radius: 0 0 10px 10px; font-weight: 700; text-decoration: none; }
-  .skip-link:focus { top: 0; }
-
-  /* Top bar */
-  .topbar {
-    display: flex; align-items: center; gap: 18px;
-    width: min(1180px, calc(100% - 40px));
-    margin: 0 auto; padding: 22px 0 10px;
-  }
-  .brand { display: inline-flex; align-items: center; gap: 11px; color: var(--text); text-decoration: none; min-width: 0; }
-  .brand-mark {
-    display: grid; place-items: center; width: 38px; height: 38px; flex: none;
-    border-radius: 12px; background: linear-gradient(150deg, #ffd7ea, #d67baa);
-    color: #48172f; font: 700 21px/1 var(--serif); letter-spacing: -.02em;
-    box-shadow: 0 8px 22px rgba(214, 123, 170, .28), inset 0 1px 0 rgba(255, 255, 255, .55);
-  }
-  .brand-text { display: flex; flex-direction: column; line-height: 1.15; }
-  .brand-text strong { font-size: 15px; letter-spacing: .01em; }
-  .brand-text span { color: var(--muted); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; margin-top: 2px; }
-  .top-nav { display: flex; gap: 4px; margin-left: 12px; }
-  .top-nav a { color: var(--muted); text-decoration: none; padding: 8px 12px; border-radius: 9px; font-size: 14px; }
-  .top-nav a:hover { color: var(--text); background: rgba(255, 255, 255, .04); }
-  .top-nav a[aria-current="page"] { color: var(--text); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line); }
-  .top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-
-  /* Buttons */
-  .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-    min-height: 40px; padding: 9px 15px; border-radius: 10px;
-    border: 1px solid var(--line-strong); background: var(--panel-2);
-    color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.2;
-    text-decoration: none; transition: border-color .15s ease, background .15s ease, color .15s ease, transform .15s ease;
-  }
-  .btn:hover { border-color: var(--accent); background: var(--panel-3); }
-  .btn:active { transform: translateY(1px); }
-  .btn[disabled], .btn[aria-busy="true"] { opacity: .55; cursor: not-allowed; transform: none; }
-  .btn.primary { background: linear-gradient(180deg, var(--accent-strong), var(--accent)); border-color: transparent; color: var(--accent-ink); box-shadow: 0 8px 22px rgba(214, 123, 170, .22); }
-  .btn.primary:hover { background: var(--accent-strong); border-color: transparent; }
-  .btn.ghost { background: transparent; border-color: var(--line); color: var(--muted); }
-  .btn.ghost:hover { color: var(--text); border-color: var(--line-strong); background: rgba(255, 255, 255, .03); }
-  .btn.quiet { background: transparent; border-color: transparent; color: var(--muted); padding: 7px 9px; min-height: 34px; }
-  .btn.quiet:hover { background: rgba(255, 255, 255, .05); color: var(--text); border-color: transparent; }
-  .btn.danger { background: rgba(255, 123, 136, .1); border-color: rgba(255, 123, 136, .38); color: #ffb5bd; }
-  .btn.danger:hover { background: rgba(255, 123, 136, .18); border-color: var(--bad); }
-  .btn.small { min-height: 34px; padding: 7px 11px; font-size: 13px; }
-  .icon { width: 16px; height: 16px; flex: none; }
-
-  /* Layout */
-  .shell { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 14px 0 64px; }
-  .hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 34px; align-items: center; padding: 34px 0 30px; }
-  .eyebrow { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; }
-  .eyebrow-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px rgba(242, 167, 207, .14); }
-  .hero h1 { margin: 14px 0 16px; font: 400 clamp(34px, 4.6vw, 54px)/1.06 var(--serif); letter-spacing: -.015em; text-wrap: balance; }
-  .hero h1 em { font-style: italic; color: var(--accent); }
-  .lede { max-width: 46ch; color: var(--muted); font-size: 15px; }
-
-  /* Usage card */
-  .usage-card { background: linear-gradient(160deg, var(--panel-2), var(--panel)); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; box-shadow: var(--shadow); min-width: 0; }
-  .usage-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-  .usage-head h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
-  .usage-period { color: var(--faint); font-size: 12.5px; margin-top: 5px; }
-  .plan-chip { flex: none; display: inline-flex; align-items: center; min-height: 26px; padding: 3px 10px; border-radius: 999px; border: 1px solid rgba(242, 167, 207, .36); background: rgba(242, 167, 207, .1); color: var(--accent-strong); font-size: 12px; font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
-  .usage-block + .usage-block { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
-  .usage-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
-  .usage-label { color: var(--muted); font-size: 13px; }
-  .usage-big { font: 400 21px/1.1 var(--serif); color: var(--text); letter-spacing: -.01em; text-align: right; }
-  .usage-big small { font: 400 12px/1 var(--font); color: var(--muted); margin-left: 3px; }
-  .meter { height: 7px; border-radius: 99px; background: #0b1120; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
-  .meter > span { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, #d67baa, var(--accent-strong)); transition: width .35s ease; }
-  .meter.over > span { background: linear-gradient(90deg, #ff8e73, #ff6b7a); }
-  .usage-sub { color: var(--muted); font-size: 12.5px; margin-top: 8px; }
-  .usage-note { margin-top: 14px; font-size: 12.5px; color: var(--faint); }
-  .usage-note.warn { color: var(--warn); }
-  .usage-note a { color: inherit; }
-
-  /* Panels */
-  .panel { background: linear-gradient(170deg, rgba(24, 33, 58, .92), rgba(19, 27, 46, .96)); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; box-shadow: 0 14px 40px rgba(2, 5, 14, .24); margin-top: 18px; min-width: 0; }
-  .panel-head { margin-bottom: 16px; }
-  .panel-head.row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-  .panel-head h2 { font-size: 19px; font-weight: 700; letter-spacing: -.005em; }
-  .panel-sub { color: var(--muted); font-size: 13px; margin-top: 5px; }
-  .hint { color: var(--faint); font-size: 12.5px; margin-top: 6px; }
-  .optional { color: var(--faint); font-weight: 400; font-size: 12px; }
-
-  /* Add form */
-  .add-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, .55fr) auto; gap: 14px; align-items: start; }
-  .field { display: flex; flex-direction: column; min-width: 0; }
-  .field label { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
-  .field input {
-    width: 100%; min-height: 44px; padding: 10px 13px; border-radius: 10px;
-    border: 1px solid var(--line-strong); background: #0c1222; color: var(--text);
-    outline: none; transition: border-color .15s ease, box-shadow .15s ease;
-  }
-  .field input::placeholder { color: #5f6b8a; }
-  .field input:hover { border-color: #43578a; }
-  .field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(242, 167, 207, .16); }
-  .field input[aria-invalid="true"] { border-color: var(--bad); box-shadow: 0 0 0 3px rgba(255, 123, 136, .14); }
-  .add-submit { align-self: end; min-height: 44px; padding-inline: 20px; }
-  .add-status { color: var(--muted); font-size: 13px; margin-top: 10px; min-height: 0; }
-  .add-status:empty { display: none; }
-
-  /* Inline errors */
-  .inline-error { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0 0; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(255, 123, 136, .36); background: rgba(255, 123, 136, .08); color: #ffc0c6; font-size: 13.5px; }
-  .inline-error p { flex: 1 1 220px; margin: 0; }
-  .inline-error a { color: #ffd7db; }
-
-  /* Transfers */
-  .transfer-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-  .transfer { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 13px; align-items: center; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(10, 15, 28, .5); }
-  .transfer-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: rgba(242, 167, 207, .1); color: var(--accent); }
-  .transfer-main { min-width: 0; }
-  .transfer-top { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
-  .transfer-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .transfer-state { flex: none; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
-  .transfer .meter { margin-top: 9px; height: 6px; }
-  .transfer-meta { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; margin-top: 7px; color: var(--muted); font-size: 12px; }
-  .transfer-meta .bad { color: #ffb5bd; }
-  .transfer-actions { display: flex; gap: 6px; align-items: center; }
-  .transfer[data-state="done"] .transfer-state { color: var(--good); }
-  .transfer[data-state="failed"] .transfer-state { color: var(--bad); }
-  .transfer[data-state="cancelled"] .transfer-state { color: var(--muted); }
-
-  /* Tabs and search */
-  .library-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .tabs { display: inline-flex; padding: 3px; border-radius: 11px; border: 1px solid var(--line); background: #0c1222; }
-  .tabs button { appearance: none; border: 0; background: transparent; color: var(--muted); padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; min-height: 34px; }
-  .tabs button:hover { color: var(--text); }
-  .tabs button[aria-selected="true"] { background: var(--panel-3); color: var(--text); box-shadow: 0 1px 0 rgba(255, 255, 255, .04), inset 0 0 0 1px var(--line); }
-  .count { display: inline-grid; place-items: center; min-width: 20px; height: 19px; padding: 0 6px; border-radius: 99px; background: rgba(255, 255, 255, .07); color: var(--muted); font-size: 11px; font-weight: 700; }
-  .search { position: relative; }
-  .search .icon { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
-  .search input { width: 190px; min-height: 38px; padding: 8px 11px 8px 33px; border-radius: 10px; border: 1px solid var(--line); background: #0c1222; color: var(--text); outline: none; font-size: 13.5px; }
-  .search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(242, 167, 207, .14); }
-  .search input::placeholder { color: var(--faint); }
-  .trash-note { margin: 0 0 14px; padding: 10px 12px; border-radius: 9px; border: 1px dashed var(--line-strong); color: var(--muted); font-size: 12.5px; }
-
-  /* Item list */
-  .item-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-  .item { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 14px 4px; border-top: 1px solid var(--line); }
-  .item:first-child { border-top: 0; }
-  .type-tile { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 11px; border: 1px solid var(--line); background: #0c1222; color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; overflow: hidden; }
-  .item-main { min-width: 0; }
-  .item-name { font-size: 14.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; margin-top: 3px; color: var(--muted); font-size: 12.5px; }
-  .item-meta .sep { color: var(--faint); }
-  .status { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
-  .status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .status.ready { color: var(--good); }
-  .status.partial, .status.queued, .status.fetching { color: var(--warn); }
-  .status.failed, .status.takedown { color: var(--bad); }
-  .status.cancelled { color: var(--faint); }
-  .item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-  .item-actions .btn { min-height: 36px; padding: 7px 11px; font-size: 13px; }
-  .item-actions .btn.icon-only { padding: 7px 9px; }
-  .state-text { color: var(--muted); font-size: 13.5px; padding: 12px 0 2px; }
-  .empty { text-align: center; padding: 38px 16px 30px; }
-  .empty-mark { width: 46px; height: 46px; margin: 0 auto 14px; display: grid; place-items: center; border-radius: 14px; border: 1px dashed var(--line-strong); background: rgba(255, 255, 255, .02); color: var(--accent); font: 400 22px/1 var(--serif); }
-  .empty h3 { font-size: 16px; margin-bottom: 6px; }
-  .empty p { color: var(--muted); font-size: 13.5px; max-width: 42ch; margin: 0 auto; }
-
-  /* Plans */
-  .plans { margin-top: 30px; }
-  .plans-head { margin-bottom: 14px; }
-  .plans-head h2 { font: 400 22px/1.2 var(--serif); }
-  .plans-head p { color: var(--muted); font-size: 13px; margin-top: 5px; }
-  .plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-  .plan-card { position: relative; border: 1px solid var(--line); border-radius: 14px; background: rgba(19, 27, 46, .72); padding: 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-  .plan-card.current { border-color: rgba(242, 167, 207, .5); background: linear-gradient(160deg, rgba(242, 167, 207, .1), rgba(19, 27, 46, .8)); }
-  .plan-name { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .plan-name h3 { font-size: 15px; }
-  .plan-tag { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent-strong); border: 1px solid rgba(242, 167, 207, .34); border-radius: 99px; padding: 2px 8px; white-space: nowrap; }
-  .plan-price { font: 400 25px/1.1 var(--serif); letter-spacing: -.01em; }
-  .plan-price small { font: 400 11.5px/1 var(--font); color: var(--muted); margin-left: 2px; }
-  .plan-list { list-style: none; padding: 0; margin: 2px 0 0; display: grid; gap: 6px; color: var(--muted); font-size: 12.5px; }
-  .plan-list li { display: flex; gap: 8px; }
-  .plan-list li::before { content: ""; flex: none; width: 5px; height: 5px; margin-top: 6px; border-radius: 50%; background: var(--line-strong); }
-  .plans-foot { color: var(--faint); font-size: 12px; margin-top: 11px; }
-  .plans-error { color: var(--faint); font-size: 12.5px; }
-
-  /* Dialogs */
-  dialog {
-    width: min(880px, calc(100% - 32px)); max-height: calc(100dvh - 32px);
-    padding: 0; border: 1px solid var(--line-strong); border-radius: 16px;
-    background: var(--panel); color: var(--text); box-shadow: 0 30px 90px rgba(0, 0, 0, .55);
-  }
-  dialog::backdrop { background: rgba(4, 7, 15, .72); backdrop-filter: blur(3px); }
-  .player-head, .confirm-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 18px 20px 14px; }
-  .player-head h2, .confirm-head h2 { font-size: 17px; line-height: 1.3; overflow-wrap: anywhere; }
-  .player-sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; overflow-wrap: anywhere; }
-  .player-stage { background: #05080f; border-block: 1px solid var(--line); min-height: 220px; display: grid; place-items: center; }
-  .player-stage video, .player-stage audio { display: block; width: 100%; max-height: min(66vh, 620px); background: #05080f; }
-  .player-stage audio { padding: 28px 22px; }
-  .player-wait { color: var(--muted); font-size: 13.5px; padding: 70px 20px; text-align: center; }
-  .player-foot { padding: 14px 20px 18px; }
-  .confirm-body { padding: 0 20px 6px; color: var(--muted); font-size: 14px; }
-  .confirm-body strong { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
-  .confirm-body p + p { margin-top: 9px; }
-  .confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 16px 20px 20px; }
-
-  /* Toast */
-  .toast {
-    position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px);
-    z-index: 60; max-width: min(440px, calc(100% - 32px));
-    padding: 11px 16px; border-radius: 11px; border: 1px solid var(--line-strong);
-    background: #1c2640; color: var(--text); font-size: 13.5px;
-    box-shadow: 0 16px 40px rgba(0, 0, 0, .4);
-    opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease;
-  }
-  .toast.show { opacity: 1; transform: translate(-50%, 0); }
-  .toast[data-tone="bad"] { border-color: rgba(255, 123, 136, .45); }
-  .toast[data-tone="good"] { border-color: rgba(76, 214, 161, .4); }
-
-  footer.page-foot { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 22px 0 34px; color: var(--faint); font-size: 12px; display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between; border-top: 1px solid rgba(37, 50, 82, .6); }
-  footer.page-foot a { color: var(--muted); }
-
-  .boot-note { margin: 0; padding: 10px 12px; border: 1px solid rgba(242, 197, 107, .4); border-radius: 10px; color: var(--warn); font-size: 13px; }
-
-  /* Responsive */
-  @media (max-width: 900px) {
-    .hero { grid-template-columns: 1fr; gap: 22px; padding: 20px 0 22px; }
-    .lede { max-width: 60ch; }
-    .add-form { grid-template-columns: 1fr 1fr; }
-    .add-form .field:first-child { grid-column: 1 / -1; }
-    .add-submit { grid-column: 1 / -1; justify-self: start; }
-    .plan-grid { grid-template-columns: 1fr; }
-  }
-  @media (max-width: 680px) {
-    .topbar { width: calc(100% - 28px); gap: 10px; padding-top: 16px; }
-    .top-nav { margin-left: 0; }
-    .top-nav a { padding: 8px 9px; }
-    .brand-text span { display: none; }
-    .shell { width: calc(100% - 28px); padding-bottom: 46px; }
-    .panel { padding: 16px; border-radius: 14px; }
-    .usage-card { padding: 17px; }
-    .panel-head.row { gap: 12px; }
-    .library-tools { width: 100%; }
-    .search { flex: 1 1 160px; }
-    .search input { width: 100%; }
-    .item { grid-template-columns: 38px minmax(0, 1fr); gap: 11px; align-items: start; padding: 14px 0; }
-    .type-tile { width: 38px; height: 38px; border-radius: 9px; font-size: 9px; }
-    .item-actions { grid-column: 1 / -1; justify-content: flex-start; margin-top: 2px; }
-    .transfer { grid-template-columns: 34px minmax(0, 1fr); gap: 11px; align-items: start; padding: 12px; }
-    .transfer-icon { width: 34px; height: 34px; }
-    .transfer-actions { grid-column: 2; justify-content: flex-start; }
-    .add-form { grid-template-columns: 1fr; }
-    .add-submit { justify-self: stretch; }
-    .player-head, .confirm-head { padding: 15px 15px 12px; }
-    .player-foot, .confirm-body { padding-inline: 15px; }
-    .confirm-actions { padding: 14px 15px 16px; }
-    .toast { bottom: 14px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
-  }
-</style>
+<meta name="theme-color" content="#f3edf7">
+<link rel="icon" type="image/png" sizes="512x512" href="/assets/mewpocket-512.png">
+<link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
+<link rel="stylesheet" href="/styles.css?v=mewpocket-library-10">
+<link rel="stylesheet" href="/vault.css?v=1">
+<script>
+(function () {
+  var dark = /(?:^|;\s*)darktheme=1(?:;|$)/.test(document.cookie);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+})();
+</script>
 </head>
 <body>
-<a class="skip-link" href="#main">Skip to vault</a>
+<a class="skip-link" href="#main">Skip to content</a>
 
-<header class="topbar">
-  <a class="brand" href="/" aria-label="MewPocket home">
-    <span class="brand-mark" aria-hidden="true">M</span>
-    <span class="brand-text"><strong>MewPocket</strong><span>Vault</span></span>
-  </a>
-  <nav class="top-nav" aria-label="Primary">
-    <a href="/">Home</a>
-    <a href="/vault" aria-current="page">Vault</a>
-  </nav>
-  <div class="top-actions">
-    <button type="button" class="btn ghost small" id="refreshBtn">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v5h-5"/></svg>
-      Refresh
-    </button>
-  </div>
-</header>
+<div class="classic-dashboard">
+  <header class="legacy-page-header">
+    <a class="home-button" href="/">Home</a>
+  </header>
 
-<main id="main" class="shell" data-vault-app>
-  <div id="globalError" class="inline-error" role="alert" hidden>
-    <p id="globalErrorText"></p>
-    <a class="btn ghost small" href="/user/login.php">Sign in</a>
-  </div>
+  <main id="main" class="legacy-content account-layout">
+    <nav class="account-nav" aria-label="Account navigation">
+      <span class="account-identity">
+        <span class="account-avatar" data-avatar aria-hidden="true"></span>
+        <span>Signed in as <strong data-username>…</strong></span>
+      </span>
+      <a href="/user/index.php">My files</a>
+      <a href="/user/albums.php">Albums</a>
+      <a href="/vault" aria-current="page">Vault</a>
+      <a href="/user/settings.php">Settings</a>
+      <a href="/user/index.php#library-upload-panel" class="account-upload">Upload</a>
+      <button type="button" class="account-logout" data-logout>Sign out</button>
+    </nav>
 
-  <section class="hero" aria-labelledby="vaultTitle">
-    <div class="hero-copy">
-      <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> Private library</p>
-      <h1 id="vaultTitle">Keep what you find,<br><em>close at hand.</em></h1>
-      <p class="lede">Paste a link and the vault downloads it into your own collection. Play it or save a copy whenever you like. Only you can see it.</p>
-    </div>
-
-    <aside class="usage-card" aria-labelledby="usageHeading">
-      <div class="usage-head">
+    <section class="legacy-user-panel vault-panel" data-vault-app>
+      <div class="page-intro">
         <div>
-          <h2 id="usageHeading">Usage</h2>
-          <p class="usage-period" id="usagePeriod">Loading your plan…</p>
+          <span class="eyebrow">PRIVATE LIBRARY</span>
+          <h1 id="vaultTitle">Vault</h1>
+          <p>Paste a link and the vault downloads it into your own collection. Play it or save a copy whenever you like. Only you can see it.</p>
         </div>
-        <span class="plan-chip" id="usagePlan">…</span>
+        <button type="button" class="button button-quiet" id="refreshBtn">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v5h-5"/></svg>
+          Refresh
+        </button>
       </div>
 
-      <div class="usage-block">
-        <div class="usage-row">
-          <span class="usage-label">Monthly fetch</span>
-          <span class="usage-big" id="fetchLeft">—</span>
+      <div id="globalError" class="inline-error" role="alert" hidden>
+        <p id="globalErrorText"></p>
+        <a class="btn ghost small" href="/user/login.php">Sign in</a>
+      </div>
+
+      <section class="library-card vault-usage" aria-labelledby="usageHeading">
+        <div class="library-head usage-head">
+          <div>
+            <h2 id="usageHeading">Usage</h2>
+            <p class="usage-period" id="usagePeriod">Loading your plan…</p>
+          </div>
+          <span class="plan-chip" id="usagePlan">…</span>
         </div>
-        <div class="meter" id="fetchMeter" role="progressbar" aria-label="Monthly fetch used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="fetchBar"></span></div>
-        <p class="usage-sub" id="fetchNote">Checking available data…</p>
-      </div>
 
-      <div class="usage-block">
-        <div class="usage-row">
-          <span class="usage-label">Storage</span>
-          <span class="usage-big" id="storageUsed">—</span>
+        <div class="usage-block">
+          <div class="usage-row">
+            <span class="usage-label">Monthly fetch</span>
+            <span class="usage-big" id="fetchLeft">—</span>
+          </div>
+          <div class="meter" id="fetchMeter" role="progressbar" aria-label="Monthly fetch used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="fetchBar"></span></div>
+          <p class="usage-sub" id="fetchNote">Checking available data…</p>
         </div>
-        <div class="meter" id="storageMeter" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="storageBar"></span></div>
-        <p class="usage-sub" id="storageNote">Checking available data…</p>
-      </div>
 
-      <p class="usage-note" id="usageNote">Caps are enforced by the server when you add files.</p>
-      <div class="inline-error" id="usageError" role="alert" hidden>
-        <p id="usageErrorText"></p>
-        <button type="button" class="btn ghost small" id="usageRetry">Try again</button>
-      </div>
-    </aside>
-  </section>
-
-  <section class="panel" aria-labelledby="addTitle">
-    <div class="panel-head">
-      <h2 id="addTitle">Add a file</h2>
-      <p class="panel-sub">Paste a direct link to the file you want to keep. Transfers keep running while you use the vault.</p>
-    </div>
-    <form id="transferForm" class="add-form" novalidate>
-      <div class="field">
-        <label for="urlInput">File URL</label>
-        <input id="urlInput" name="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com/video.mp4" required aria-describedby="urlHint formErrorText" maxlength="2048">
-        <p class="hint" id="urlHint">Direct links only. Pages that need a sign-in, or links that expire, will not work.</p>
-      </div>
-      <div class="field">
-        <label for="nameInput">File name <span class="optional">optional</span></label>
-        <input id="nameInput" name="name" type="text" autocomplete="off" placeholder="video.mp4" aria-describedby="nameHint" maxlength="120">
-        <p class="hint" id="nameHint">Leave blank to keep the name from the link.</p>
-      </div>
-      <button type="submit" class="btn primary add-submit" id="transferSubmit">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
-        <span id="transferSubmitLabel">Add to vault</span>
-      </button>
-    </form>
-    <div class="inline-error" id="formError" role="alert" hidden>
-      <p id="formErrorText" tabindex="-1"></p>
-      <button type="button" class="btn ghost small" id="formRetry" hidden>Try again</button>
-    </div>
-    <p class="add-status" id="addStatus" role="status"></p>
-  </section>
-
-  <section class="panel" id="transfersSection" aria-labelledby="transfersTitle" hidden>
-    <div class="panel-head row">
-      <div>
-        <h2 id="transfersTitle">In progress</h2>
-        <p class="panel-sub" id="transfersSummary"></p>
-      </div>
-    </div>
-    <div class="inline-error" id="transfersError" role="alert" hidden>
-      <p id="transfersErrorText"></p>
-      <button type="button" class="btn ghost small" id="transfersRetry">Try again</button>
-    </div>
-    <ul class="transfer-list" id="transferList"></ul>
-  </section>
-
-  <section class="panel" aria-labelledby="libraryTitle">
-    <div class="panel-head row">
-      <div>
-        <h2 id="libraryTitle">Your library</h2>
-        <p class="panel-sub" id="librarySummary">Loading your library…</p>
-      </div>
-      <div class="library-tools">
-        <div class="tabs" role="tablist" aria-label="Collection">
-          <button type="button" role="tab" id="tabLibrary" aria-selected="true" aria-controls="itemsPanel" tabindex="0">Library <span class="count" id="libraryCount" aria-label="items">0</span></button>
-          <button type="button" role="tab" id="tabTrash" aria-selected="false" aria-controls="itemsPanel" tabindex="-1">Trash</button>
+        <div class="usage-block">
+          <div class="usage-row">
+            <span class="usage-label">Storage</span>
+            <span class="usage-big" id="storageUsed">—</span>
+          </div>
+          <div class="meter" id="storageMeter" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="storageBar"></span></div>
+          <p class="usage-sub" id="storageNote">Checking available data…</p>
         </div>
-        <form id="searchForm" class="search" role="search" hidden>
-          <label class="sr-only" for="searchInput">Search your library</label>
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-          <input id="searchInput" type="search" placeholder="Search titles" autocomplete="off" enterkeyhint="search" maxlength="120">
+
+        <p class="usage-note" id="usageNote">Caps are enforced by the server when you add files.</p>
+        <div class="inline-error" id="usageError" role="alert" hidden>
+          <p id="usageErrorText"></p>
+          <button type="button" class="btn ghost small" id="usageRetry">Try again</button>
+        </div>
+      </section>
+
+      <section class="library-card" aria-labelledby="addTitle">
+        <div class="library-head">
+          <div>
+            <h2 id="addTitle">Add a file</h2>
+            <p>Paste a direct file link or a magnet link. Transfers keep running while you use the vault.</p>
+          </div>
+        </div>
+        <form id="transferForm" class="add-form" novalidate>
+          <div class="field-group">
+            <label class="field-label" for="urlInput">File URL or magnet link</label>
+            <input class="field" id="urlInput" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com/video.mp4 or magnet:?xt=urn:btih:…" required aria-describedby="urlHint formErrorText" maxlength="4096">
+            <p class="field-hint" id="urlHint">Direct file links and magnet links work. Pages that need a sign-in, or links that expire, will not work. A torrent with several files saves its largest file.</p>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="nameInput">File name <span class="muted">(optional)</span></label>
+            <input class="field" id="nameInput" name="name" type="text" autocomplete="off" placeholder="video.mp4" aria-describedby="nameHint" maxlength="120">
+            <p class="field-hint" id="nameHint">Leave blank to keep the name from the link.</p>
+          </div>
+          <button type="submit" class="button button-primary add-submit" id="transferSubmit">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
+            <span id="transferSubmitLabel">Add to vault</span>
+          </button>
         </form>
-      </div>
-    </div>
-    <p class="trash-note" id="trashNote" hidden>Items in the trash are permanently removed after 30 days. They still count toward storage until then.</p>
-    <div id="itemsPanel" role="tabpanel" aria-labelledby="tabLibrary" tabindex="-1">
-      <div class="inline-error" id="libraryError" role="alert" hidden>
-        <p id="libraryErrorText"></p>
-        <button type="button" class="btn ghost small" id="libraryRetry">Try again</button>
-      </div>
-      <p class="state-text" id="libraryLoading" role="status">Loading your library…</p>
-      <div class="empty" id="itemsEmpty" hidden>
-        <p class="empty-mark" aria-hidden="true">M</p>
-        <h3 id="emptyTitle"></h3>
-        <p id="emptyText"></p>
-      </div>
-      <ul class="item-list" id="itemList"></ul>
-    </div>
-  </section>
+        <div class="inline-error" id="formError" role="alert" hidden>
+          <p id="formErrorText" tabindex="-1"></p>
+          <button type="button" class="btn ghost small" id="formRetry" hidden>Try again</button>
+        </div>
+        <p class="add-status" id="addStatus" role="status"></p>
+      </section>
 
-  <section class="plans" aria-labelledby="plansTitle">
-    <div class="plans-head">
-      <h2 id="plansTitle">Plans</h2>
-      <p>Limits reset every billing period. Unused fetch bytes do not roll over.</p>
-    </div>
-    <div class="plan-grid" id="planList"></div>
-    <p class="plans-foot" id="plansFoot">Prices are shown for reference; changing plans is handled by an administrator.</p>
-  </section>
+      <section class="library-card" id="transfersSection" aria-labelledby="transfersTitle" hidden>
+        <div class="library-head">
+          <div>
+            <h2 id="transfersTitle">In progress</h2>
+            <p id="transfersSummary"></p>
+          </div>
+        </div>
+        <div class="inline-error" id="transfersError" role="alert" hidden>
+          <p id="transfersErrorText"></p>
+          <button type="button" class="btn ghost small" id="transfersRetry">Try again</button>
+        </div>
+        <ul class="transfer-list" id="transferList"></ul>
+      </section>
 
-  <noscript><p class="boot-note">The vault needs JavaScript to add files, show tickets and play media. You can still <a href="/user/login.php">sign in</a> to the rest of MewPocket.</p></noscript>
-</main>
+      <section class="library-card" aria-labelledby="libraryTitle">
+        <div class="library-head">
+          <div>
+            <h2 id="libraryTitle">Your library</h2>
+            <p id="librarySummary">Loading your library…</p>
+          </div>
+          <div class="library-tools">
+            <div class="tabs" role="tablist" aria-label="Collection">
+              <button type="button" role="tab" id="tabLibrary" aria-selected="true" aria-controls="itemsPanel" tabindex="0">Library <span class="count" id="libraryCount" aria-label="items">0</span></button>
+              <button type="button" role="tab" id="tabTrash" aria-selected="false" aria-controls="itemsPanel" tabindex="-1">Trash</button>
+            </div>
+            <form id="searchForm" class="search" role="search" hidden>
+              <label class="sr-only" for="searchInput">Search your library</label>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+              <input class="search-box" id="searchInput" type="search" placeholder="Search titles" autocomplete="off" enterkeyhint="search" maxlength="120">
+            </form>
+          </div>
+        </div>
+        <p class="trash-note" id="trashNote" hidden>Items in the trash are permanently removed after 30 days. They still count toward storage until then.</p>
+        <div id="itemsPanel" role="tabpanel" aria-labelledby="tabLibrary" tabindex="-1">
+          <div class="inline-error" id="libraryError" role="alert" hidden>
+            <p id="libraryErrorText"></p>
+            <button type="button" class="btn ghost small" id="libraryRetry">Try again</button>
+          </div>
+          <p class="state-text" id="libraryLoading" role="status">Loading your library…</p>
+          <div class="empty" id="itemsEmpty" hidden>
+            <p class="empty-mark" aria-hidden="true">M</p>
+            <h3 id="emptyTitle"></h3>
+            <p id="emptyText"></p>
+          </div>
+          <ul class="item-list" id="itemList"></ul>
+        </div>
+      </section>
 
-<footer class="page-foot">
-  <span>MewPocket Vault — private by default. Only you can open your files.</span>
-  <span><a href="/">Home</a> · <a href="/user/login.php">Sign in</a></span>
-</footer>
+      <section class="library-card plans" aria-labelledby="plansTitle">
+        <div class="library-head">
+          <div>
+            <h2 id="plansTitle">Plans</h2>
+            <p>Limits reset every billing period. Unused fetch bytes do not roll over.</p>
+          </div>
+        </div>
+        <div class="plan-grid" id="planList"></div>
+        <p class="plans-foot" id="plansFoot">Prices are shown for reference; changing plans is handled by an administrator.</p>
+      </section>
+
+      <noscript><p class="boot-note">The vault needs JavaScript to add files, show tickets and play media. You can still <a href="/user/login.php">sign in</a> to the rest of MewPocket.</p></noscript>
+    </section>
+  </main>
+
+  <footer class="legacy-footer">
+    <a href="/faq.php">FAQ</a>
+    <a href="/legal.php">Terms &amp; privacy</a>
+    <a href="/contact.php">Contact</a>
+    <button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">Dark theme</button>
+  </footer>
+</div>
 
 <dialog id="playerDialog" aria-labelledby="playerTitle">
   <div class="player-head">
@@ -503,6 +224,68 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script>
+(function () {
+  'use strict';
+  var root = document.documentElement;
+  var meta = document.querySelector('meta[name="theme-color"]');
+  var toggles = document.querySelectorAll('[data-theme-toggle]');
+
+  function syncTheme() {
+    var dark = root.dataset.theme === 'dark';
+    if (meta) meta.setAttribute('content', dark ? '#221d27' : '#f3edf7');
+    toggles.forEach(function (toggle) {
+      toggle.textContent = dark ? 'Light theme' : 'Dark theme';
+      toggle.setAttribute('aria-pressed', String(dark));
+    });
+  }
+  syncTheme();
+
+  document.addEventListener('click', function (event) {
+    var toggle = event.target.closest('[data-theme-toggle]');
+    if (!toggle) return;
+    var dark = root.dataset.theme !== 'dark';
+    var secure = location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = dark
+      ? 'darktheme=1; Max-Age=2678400; Path=/; SameSite=Lax' + secure
+      : 'darktheme=; Max-Age=0; Path=/; SameSite=Lax' + secure;
+    root.dataset.theme = dark ? 'dark' : 'light';
+    syncTheme();
+  });
+
+  var logout = document.querySelector('[data-logout]');
+  if (logout) {
+    logout.addEventListener('click', function () {
+      logout.disabled = true;
+      fetch('/user/logout.php', { credentials: 'same-origin' }).then(function (res) {
+        if (!res.ok) throw new Error('logout failed');
+        location.assign('/user/login.php');
+      }).catch(function () {
+        logout.disabled = false;
+        var toast = document.getElementById('toast');
+        if (toast) {
+          toast.textContent = 'Could not sign out. Please try again.';
+          toast.dataset.tone = 'bad';
+          toast.classList.add('show');
+          setTimeout(function () { toast.classList.remove('show'); }, 4200);
+        }
+      });
+    });
+  }
+
+  fetch('/api/dashboard', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+    .then(function (res) { return res.ok ? res.json() : null; })
+    .then(function (data) {
+      var username = data && data.user && data.user.username;
+      if (!username) return;
+      var nameEl = document.querySelector('[data-username]');
+      var avatarEl = document.querySelector('[data-avatar]');
+      if (nameEl) nameEl.textContent = username;
+      if (avatarEl) avatarEl.textContent = username.slice(0, 1).toUpperCase();
+    })
+    .catch(function () { /* keep placeholder */ });
+})();
+</script>
 <script src="/js/vault.js" defer></script>
 </body>
 </html>
