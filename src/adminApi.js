@@ -634,6 +634,85 @@ function register(app) {
     res.json({ plans: list });
   }));
 
+  async function scanVaultOrphans() {
+    const storage = getStorage();
+    const pool = storage && (storage.hf || (typeof storage.hfPool === 'function' ? storage.hfPool() : null));
+    if (!pool || !Array.isArray(pool.accounts) || !pool.accounts.length) {
+      return { enabled: false, accounts: [], orphans: [], totalOrphans: 0, totalOrphanBytes: 0 };
+    }
+    const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+    const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
+    const knownKeys = new Set();
+    if (url && key) {
+      const hdrs = { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' };
+      const [filesRes, pendingRes] = await Promise.all([
+        fetch(`${url}/rest/v1/files?select=object_key&object_key=like.vault/*&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+        fetch(`${url}/rest/v1/vault_transfer_files?select=object_key&state=eq.pending&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+      ]);
+      if (!filesRes.ok) throw new Error(`Supabase files query failed: HTTP ${filesRes.status}`);
+      for (const r of await filesRes.json()) {
+        if (r && r.object_key) knownKeys.add(r.object_key);
+      }
+      if (pendingRes.ok) {
+        for (const r of await pendingRes.json()) {
+          if (r && r.object_key) knownKeys.add(r.object_key);
+        }
+      }
+    }
+    const accounts = [];
+    const orphans = [];
+    let totalOrphanBytes = 0;
+    for (const acct of pool.accounts) {
+      if (typeof acct.listObjects !== 'function') {
+        accounts.push({ id: acct.id, bucket: acct.bucket, error: 'listObjects unavailable' });
+        continue;
+      }
+      try {
+        const objs = await acct.listObjects('vault/');
+        const acctOrphans = objs.filter(o => o && o.key && !knownKeys.has(o.key));
+        const totalBytes = objs.reduce((s, o) => s + (Number(o.size) || 0), 0);
+        const orphanBytes = acctOrphans.reduce((s, o) => s + (Number(o.size) || 0), 0);
+        totalOrphanBytes += orphanBytes;
+        accounts.push({ id: acct.id, bucket: acct.bucket, count: objs.length, totalBytes, orphanCount: acctOrphans.length, orphanBytes });
+        for (const o of acctOrphans) orphans.push({ accountId: acct.id, key: o.key, size: Number(o.size) || 0 });
+      } catch (err) {
+        accounts.push({ id: acct.id, bucket: acct.bucket, error: safeError(err) });
+      }
+    }
+    return { enabled: true, knownDbKeys: knownKeys.size, accounts, orphans, totalOrphans: orphans.length, totalOrphanBytes };
+  }
+
+  app.get('/api/admin/vault/orphans', asyncRoute(async (_req, res) => {
+    res.json(await scanVaultOrphans());
+  }));
+
+  app.post('/api/admin/vault/orphans/purge', json, asyncRoute(async (req, res) => {
+    const storage = getStorage();
+    const pool = storage && (storage.hf || (typeof storage.hfPool === 'function' ? storage.hfPool() : null));
+    if (!pool || typeof pool.removeObject !== 'function') return res.status(503).json({ error: 'Storage pool unavailable.' });
+    const scan = await scanVaultOrphans();
+    let deleted = 0;
+    let freedBytes = 0;
+    const failed = [];
+    for (const o of scan.orphans) {
+      try {
+        await pool.removeObject(o.accountId, o.key, o.size);
+        deleted += 1;
+        freedBytes += o.size;
+      } catch (err) {
+        const status = Number(err && err.status);
+        if (status === 404 || (err && err.code === 'NoSuchKey')) {
+          deleted += 1;
+          freedBytes += o.size;
+        } else {
+          failed.push({ accountId: o.accountId, key: o.key, error: safeError(err) });
+        }
+      }
+    }
+    record(req, 'admin.vault.orphans.purge', { deleted, freedBytes, failed: failed.length });
+    res.json({ ok: true, deleted, freedBytes, failed });
+  }));
+
   app.get('/api/admin/vault/membership', asyncRoute(async (req, res) => {
     const vaultUsage = require('./vault/usage');
     const target = await resolveVaultTarget(req.query.user || req.query.username || req.query.owner);
