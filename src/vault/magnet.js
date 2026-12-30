@@ -412,9 +412,10 @@ async function openMagnetSource(options = {}) {
         throw new VaultError('too_large', 'The files in this torrent are larger than the allowed size.');
       }
       const totalSize = fitting.reduce((sum, e) => sum + (Number(e.file.length) || 0), 0);
-      const entries = fitting.map(({ file: f, filename }) => {
+      const entries = fitting.map(({ file: f, filename }, idx) => {
         const mime = mimeForName(filename) || mimeForName(f.name);
         const size = Number(f.length) || 0;
+        const nextEntry = fitting[idx + 1] ? fitting[idx + 1].file : null;
         const cleanupFile = () => {
           try { f.deselect(); } catch { /* ignore */ }
           if (workDir && f.path) {
@@ -425,11 +426,17 @@ async function openMagnetSource(options = {}) {
         const createStream = (entrySignal) => {
           const effSignal = entrySignal || signal;
           for (const other of files) {
-            if (other !== f) {
+            if (other !== f && other !== nextEntry) {
               try { other.deselect(); } catch { /* ignore */ }
             }
           }
+          // Download the active file at high priority and softly warm the very
+          // next file at low priority so peer connections stay saturated
+          // between files while bounding disk usage to at most 2 files.
           try { f.select(1); } catch { /* default priority is fine */ }
+          if (nextEntry) {
+            try { nextEntry.select(0); } catch { /* ignore */ }
+          }
           let rs = null;
           let idleTimer = null;
           let totalTimer = null;
