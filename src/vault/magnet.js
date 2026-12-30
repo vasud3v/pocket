@@ -420,6 +420,7 @@ module.exports = {
   isMagnetUrl,
   isTorrentUrl,
   mergeTrackers,
+  loadLiveTrackers,
   magnetTitle,
   maskMagnet,
   mimeForName,

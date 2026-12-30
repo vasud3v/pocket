@@ -1093,8 +1093,19 @@ jobs:
         # upload secret (>=32 bytes) so no new Actions secret is required.
         VAULT_ENABLED: '1'
         VAULT_WORKER_ENABLED: '1'
+        VAULT_TORRENT_ENGINE: 'auto'
         VAULT_URL_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |
+        # Install aria2c (fast C++ torrent/magnet engine); falls back to WebTorrent if unavailable.
+        if (-not (Get-Command aria2c -ErrorAction SilentlyContinue)) {
+          try {
+            choco install aria2 -y --no-progress | Out-Null
+            $env:Path = [System.Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path', 'User')
+            Write-Host "[vault] aria2c installed"
+          } catch {
+            Write-Host "[vault] aria2c install skipped; falling back to WebTorrent"
+          }
+        }
         $serverLog = "$env:RUNNER_TEMP\server.log"
         $serverErr = "$env:RUNNER_TEMP\server.err"
         Set-Content -Path $serverLog -Value ''

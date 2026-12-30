@@ -9,6 +9,14 @@ const crypto = require('crypto');
 const os = require('os');
 const { openVaultSource, extensionOf } = require('./fetch');
 const { openMagnetSource, isMagnetUrl, isTorrentUrl } = require('./magnet');
+const { openAria2Source, hasAria2 } = require('./aria2');
+
+function selectTorrentOpener(deps = {}) {
+  if (deps.openMagnet) return deps.openMagnet;
+  const engine = String(process.env.VAULT_TORRENT_ENGINE || 'auto').toLowerCase();
+  if (engine === 'aria2' || (engine === 'auto' && hasAria2())) return openAria2Source;
+  return openMagnetSource;
+}
 const { createVaultUploader } = require('./upload');
 const { classifyError, VaultError } = require('./errors');
 const queue = require('./queue');
@@ -328,10 +336,10 @@ async function readTorrentBuffer(src) {
     startCancelPoll();
     const isMagnet = isMagnetUrl(transfer.source_url);
     const openSource = isMagnet
-      ? (deps.openMagnet || openMagnetSource)
+      ? selectTorrentOpener(deps)
       : openVaultSource;
     source = await openSource(sourceOpts);
-    // Auto-handoff .torrent URLs / application/x-bittorrent responses to WebTorrent
+    // Auto-handoff .torrent URLs / application/x-bittorrent responses to aria2/WebTorrent
     // so Vault downloads the actual content instead of the tiny metadata file.
     if (!isMagnet && source && (isTorrentUrl(transfer.source_url) || /^application\/x-bittorrent\b/i.test(String(source.mime || '')))) {
       const metaSrc = source;
@@ -341,7 +349,7 @@ async function readTorrentBuffer(src) {
       } finally {
         try { metaSrc.close(); } catch { /* ignore */ }
       }
-      const openTorrent = deps.openMagnet || openMagnetSource;
+      const openTorrent = selectTorrentOpener(deps);
       source = await openTorrent({ ...sourceOpts, torrentBuffer });
     }
     const knownTotal = Number(source && source.totalSize);
