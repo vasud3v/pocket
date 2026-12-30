@@ -1094,8 +1094,11 @@ jobs:
         VAULT_ENABLED: '1'
         VAULT_WORKER_ENABLED: '1'
         VAULT_WORKER_ID: 'hub'
+        VAULT_WORKER_CONCURRENCY: '1'
+        VAULT_CLAIM_DELAY_MS: '3000'
         VAULT_SWEEP_ENABLED: '1'
         VAULT_MIN_FREE_BYTES: '5368709120'
+        VAULT_DHT_PATH: 'D:\\catbox_dht\\dht.dat'
         VAULT_TORRENT_ENGINE: 'auto'
         VAULT_URL_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |
@@ -1686,8 +1689,11 @@ jobs:
         VAULT_ENABLED: '1'
         VAULT_WORKER_ENABLED: '1'
         VAULT_WORKER_ID: 'spoke-${{ matrix.leg.idx }}'
+        VAULT_WORKER_CONCURRENCY: '2'
+        VAULT_CLAIM_DELAY_MS: '0'
         VAULT_SWEEP_ENABLED: '0'
         VAULT_MIN_FREE_BYTES: '5368709120'
+        VAULT_DHT_PATH: 'D:\\catbox_dht\\dht.dat'
         VAULT_TORRENT_ENGINE: 'auto'
         VAULT_URL_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |

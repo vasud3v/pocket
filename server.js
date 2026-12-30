@@ -731,6 +731,10 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
     backend: db.backend || 'sqlite',
     storage: config.discord.transport,
     cache: cache.health(),
+    vault: (() => {
+      if (process.env.VAULT_ENABLED !== '1') return { enabled: false };
+      try { return require('./src/vault/worker').getVaultWorkerStats(); } catch { return { enabled: true }; }
+    })(),
     edgePurge: edgePurge.configured(),
     edgeWarm: edgeWarm.enabled(),
     large: (() => {

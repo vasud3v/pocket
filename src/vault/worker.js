@@ -12,6 +12,20 @@ const { openVaultSource, extensionOf } = require('./fetch');
 const { openMagnetSource, isMagnetUrl, isTorrentUrl } = require('./magnet');
 const { openAria2Source, hasAria2 } = require('./aria2');
 
+let activeWorkerStats = {
+  enabled: false,
+  workerId: null,
+  engine: null,
+  concurrency: 0,
+  active: 0,
+  sweepEnabled: false,
+  claimDelayMs: 0,
+};
+
+function getVaultWorkerStats() {
+  return { ...activeWorkerStats };
+}
+
 function selectTorrentOpener(deps = {}) {
   if (deps.openMagnet) return deps.openMagnet;
   const engine = String(process.env.VAULT_TORRENT_ENGINE || 'auto').toLowerCase();
@@ -465,18 +479,37 @@ async function runVaultWorkerOnce(deps = {}) {
   }
   const transfer = await db.vaultClaimTransfer(workerId, leaseMs);
   if (!transfer) return { worked: false };
-  const result = await processTransfer(transfer, { ...deps, db, workerId, leaseMs });
-  return { worked: true, transferId: transfer.id, ...result };
+  activeWorkerStats.active += 1;
+  try {
+    const result = await processTransfer(transfer, { ...deps, db, workerId, leaseMs });
+    return { worked: true, transferId: transfer.id, ...result };
+  } finally {
+    activeWorkerStats.active = Math.max(0, activeWorkerStats.active - 1);
+  }
 }
 
 function startVaultWorker(options = {}) {
   const concurrency = options.concurrency || envInt('VAULT_WORKER_CONCURRENCY', 2);
   const pollMs = options.pollMs || envInt('VAULT_POLL_MS', 2000);
+  const claimDelayMs = options.claimDelayMs !== undefined
+    ? Math.max(0, Number(options.claimDelayMs) || 0)
+    : envInt('VAULT_CLAIM_DELAY_MS', 0);
   const workerId = options.workerId || process.env.VAULT_WORKER_ID
     || `hub-${os.hostname()}-${process.pid}-${crypto.randomBytes(2).toString('hex')}`;
   const sweepEnabled = options.sweepEnabled !== undefined
     ? Boolean(options.sweepEnabled)
     : process.env.VAULT_SWEEP_ENABLED !== '0';
+  const enginePref = String(process.env.VAULT_TORRENT_ENGINE || 'auto').toLowerCase();
+  const engine = enginePref === 'aria2' || (enginePref === 'auto' && hasAria2()) ? 'aria2c' : 'webtorrent';
+  activeWorkerStats = {
+    enabled: true,
+    workerId,
+    engine,
+    concurrency,
+    active: 0,
+    sweepEnabled,
+    claimDelayMs,
+  };
   const stopController = new AbortController();
   let stopped = false;
   let timer = null;
@@ -527,10 +560,11 @@ function startVaultWorker(options = {}) {
     sweepTimer = setInterval(sweep, 60 * 60 * 1000);
     if (sweepTimer.unref) sweepTimer.unref();
   }
-  console.log(`[vault] worker started: slots=${concurrency} pollMs=${pollMs} sweep=${sweepEnabled ? 'on' : 'off'} id=${workerId}`);
+  console.log(`[vault] worker started: slots=${concurrency} pollMs=${pollMs} delayMs=${claimDelayMs} engine=${engine} sweep=${sweepEnabled ? 'on' : 'off'} id=${workerId}`);
 
   async function stop() {
     stopped = true;
+    activeWorkerStats.enabled = false;
     stopController.abort();
     if (timer) clearTimeout(timer);
     if (sweepTimer) clearInterval(sweepTimer);
@@ -539,9 +573,9 @@ function startVaultWorker(options = {}) {
       new Promise(resolve => { const t = setTimeout(resolve, 15000); if (t.unref) t.unref(); }),
     ]);
   }
-  return { stop, workerId, concurrency, pollMs, sweepEnabled };
+  return { stop, workerId, concurrency, pollMs, sweepEnabled, engine, claimDelayMs };
 }
 
 module.exports = {
-  runVaultWorkerOnce, startVaultWorker, processTransfer, purgeExpiredTrash, purgeAccount, hasEnoughDiskSpace,
+  runVaultWorkerOnce, startVaultWorker, processTransfer, purgeExpiredTrash, purgeAccount, hasEnoughDiskSpace, getVaultWorkerStats,
 };

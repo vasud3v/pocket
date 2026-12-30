@@ -62,10 +62,11 @@ function pickLargest(files, preferredName) {
   return files.reduce((best, f) => (f.size > best.size ? f : best), files[0]);
 }
 
-function buildAria2Args({ target, dir, trackers, maxConns = 80 }) {
+function buildAria2Args({ target, dir, trackers, maxConns = 80, dhtFilePath = null }) {
   const args = [
     '--seed-time=0',
     '--enable-dht=true',
+    '--dht-entry-point=router.bittorrent.com:6881',
     '--bt-enable-lpd=true',
     '--enable-peer-exchange=true',
     '--bt-metadata-only=false',
@@ -78,6 +79,11 @@ function buildAria2Args({ target, dir, trackers, maxConns = 80 }) {
     '--download-result=hide',
     `--dir=${dir}`,
   ];
+  const dhtPath = dhtFilePath || process.env.VAULT_DHT_PATH || '';
+  if (dhtPath) {
+    try { fs.mkdirSync(path.dirname(dhtPath), { recursive: true }); } catch { /* ignore */ }
+    args.push(`--dht-file-path=${dhtPath}`);
+  }
   if (Array.isArray(trackers) && trackers.length) {
     args.push(`--bt-tracker=${trackers.join(',')}`);
   }
