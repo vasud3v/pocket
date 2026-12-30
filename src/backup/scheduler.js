@@ -50,6 +50,8 @@ function hasEnoughDisk(minBytes) {
   }
 }
 
+let lastResetWaitMs = 0;
+
 async function uploadDiscordChunk({ token, channelId, fileName, chunkIndex, totalChunks, buffer, encrypted }) {
   const form = new FormData();
   const partName = `${fileName}.part${String(chunkIndex).padStart(4, '0')}${encrypted ? '.enc' : ''}`;
@@ -63,9 +65,24 @@ async function uploadDiscordChunk({ token, channelId, fileName, chunkIndex, tota
     body: form,
     signal: AbortSignal.timeout(60000),
   });
+  // Proactively pace against Discord's bucket headers so we avoid triggering 429s.
+  const remaining = Number(res.headers.get('x-ratelimit-remaining'));
+  const resetAfterSec = Number(res.headers.get('x-ratelimit-reset-after'));
+  if (Number.isFinite(remaining) && remaining <= 0 && Number.isFinite(resetAfterSec) && resetAfterSec > 0) {
+    lastResetWaitMs = Math.min(60000, Math.ceil((resetAfterSec + 0.5) * 1000));
+  } else {
+    lastResetWaitMs = 0;
+  }
   if (res.status === 429) {
-    const err = new Error('Discord rate limited (429)');
+    const body = await res.json().catch(() => ({}));
+    const headerRetry = Number(res.headers.get('retry-after'));
+    const bodyRetry = Number(body && body.retry_after);
+    const retrySec = Number.isFinite(bodyRetry) && bodyRetry > 0
+      ? bodyRetry
+      : (Number.isFinite(headerRetry) && headerRetry > 0 ? headerRetry : 30);
+    const err = new Error(`Discord rate limited (429), retry_after=${retrySec}s`);
     err.status = 429;
+    err.retryAfterMs = Math.min(5 * 60 * 1000, Math.max(5000, Math.ceil((retrySec + 1) * 1000)));
     throw err;
   }
   if (!res.ok) {
@@ -110,23 +127,30 @@ function startBackupScheduler(options = {}) {
   }
 
   async function seedPendingFromFiles() {
-    // Pull HF files not yet in hf_backups; deduplicate by object_key.
-    const files = await sbRequest(cfg, 'GET', 'files?storage=eq.hf&deleted_at=is.null&select=name,hf_account_id,hf_object_key,visibility,size,sha256&limit=50').catch(() => []);
+    // Pull permanent HF files not yet in hf_backups; deduplicate by object_key.
+    const files = await sbRequest(
+      cfg,
+      'GET',
+      'files?storage=eq.hf&deleted_at=is.null&expires_at=is.null&select=name,account_id,object_key,visibility,size,sha256&order=size.asc&limit=50'
+    ).catch(err => {
+      console.warn('[hf-backup] seed query failed:', err && err.message);
+      return [];
+    });
     if (!Array.isArray(files) || !files.length) return;
-    const existing = await sbRequest(cfg, 'GET', 'hf_backups?select=file_name,object_key&limit=1000').catch(() => []);
+    const existing = await sbRequest(cfg, 'GET', 'hf_backups?select=file_name,object_key&limit=2000').catch(() => []);
     const seenNames = new Set((existing || []).map(r => r.file_name));
     const seenKeys = new Set((existing || []).map(r => r.object_key));
     for (const f of files) {
-      if (!f || !f.name || !f.hf_object_key || !f.hf_account_id) continue;
-      if (seenNames.has(f.name) || seenKeys.has(f.hf_object_key)) continue;
+      if (!f || !f.name || !f.object_key || !f.account_id) continue;
+      if (seenNames.has(f.name) || seenKeys.has(f.object_key)) continue;
       seenNames.add(f.name);
-      seenKeys.add(f.hf_object_key);
+      seenKeys.add(f.object_key);
       await sbRequest(cfg, 'POST', 'hf_backups', {
         prefer: 'resolution=ignore-duplicates,return=minimal',
         body: {
           file_name: f.name,
-          account_id: f.hf_account_id,
-          object_key: f.hf_object_key,
+          account_id: f.account_id,
+          object_key: f.object_key,
           visibility: f.visibility === 'private' ? 'private' : 'public',
           size_bytes: Number(f.size) || 0,
           sha256: f.sha256 || null,
@@ -189,7 +213,11 @@ function startBackupScheduler(options = {}) {
           if (check && check[0] && check[0].lease_owner !== workerId) {
             throw new Error('Lost backup lease before chunk upload.');
           }
-          return uploadDiscordChunk({ token: botToken, channelId, ...args });
+          const sent = await uploadDiscordChunk({ token: botToken, channelId, ...args });
+          if (lastResetWaitMs > 0) {
+            await new Promise(r => { const t = setTimeout(r, lastResetWaitMs); if (t.unref) t.unref(); });
+          }
+          return sent;
         },
         saveChunk: async (row) => {
           await sbRequest(cfg, 'POST', 'hf_backup_chunks?on_conflict=file_name,chunk_index', {
@@ -213,12 +241,14 @@ function startBackupScheduler(options = {}) {
       });
       console.log(`[hf-backup] ${job.file_name} ${result.status} (${result.uploaded || 0} uploaded, ${result.skipped || 0} skipped)`);
     } catch (err) {
-      if (err && err.status === 429) cooldownUntil = Date.now() + 60000;
+      if (err && err.status === 429) {
+        cooldownUntil = Date.now() + (Number(err.retryAfterMs) || 60000);
+      }
       const statusCode = err && err.status;
       await sbRequest(cfg, 'PATCH', `hf_backups?file_name=eq.${encodeURIComponent(job.file_name)}`, {
         body: {
           state: statusCode === 413 ? 'failed' : 'pending',
-          lease_until: statusCode === 413 ? 0 : Date.now() + 60000,
+          lease_until: statusCode === 413 ? 0 : (statusCode === 429 ? cooldownUntil : Date.now() + 60000),
           last_error: String(err && err.message || err).slice(0, 400),
           updated_at: Date.now(),
         },
