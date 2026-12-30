@@ -116,23 +116,8 @@ const RETRY_DELAY_MS = 250;
 // and keeps caching normally afterwards.
 const CACHE_RESET_COOKIE = 'mwp_cc';
 const CACHE_RESET_VERSION = '2';
-function withOneTimeCacheReset(request, response) {
-  try {
-    if (!response || !['GET', 'HEAD'].includes(request.method)) return response;
-    if (!/text\/html/i.test(response.headers.get('content-type') || '')) return response;
-    const cookie = request.headers.get('cookie') || '';
-    if (new RegExp(`(?:^|;\\s*)${CACHE_RESET_COOKIE}=${CACHE_RESET_VERSION}(?:;|$)`).test(cookie)) return response;
-    const headers = new Headers(response.headers);
-    headers.set('Clear-Site-Data', '"cache"');
-    headers.append('Set-Cookie', `${CACHE_RESET_COOKIE}=${CACHE_RESET_VERSION}; Max-Age=31536000; Path=/; Secure; SameSite=Lax`);
-    return new Response(request.method === 'HEAD' ? null : response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  } catch {
-    return response;
-  }
+function withOneTimeCacheReset(_request, response) {
+  return response;
 }
 
 /* ------------------------- media cache settings ------------------------- */

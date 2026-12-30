@@ -250,20 +250,26 @@ if (!config.nodeMode) {
 app.use(express.static(path.join(__dirname, 'public'), {
   setHeaders(res, filePath) {
     const name = path.basename(filePath).toLowerCase();
+    const reqUrl = String((res.req && res.req.originalUrl) || '');
+    const hasVersion = /[?&]v=/.test(reqUrl);
     // The console and ops pages carry inline scripts and manage their own CSP.
     if (name === 'index.html') setPageCsp(res);
-    // The SPA shell and its entry scripts must revalidate so bugfix deploys
-    // take effect immediately (a stale cached app.js caused misleading errors).
-    // sw.js is in this list too: a stale media service worker would keep
-    // answering range requests from an old cache policy.
-    if (name === 'index.html' || name === 'app.js' || name === 'timeline.js' || name === 'timeline.css' || name === 'player.css' || name === 'player-init.js' || name === 'sw.js' || name === 'upload-queue.js' || name === 'batch-ui.js') {
-      // no-transform asks the CDN to deliver the document as written. Cloudflare
-      // otherwise appends its own analytics beacon and bot-detection script to
-      // the HTML, and both show up in the console as failed resources.
+    // Entry HTML and service worker must always revalidate so deploys take
+    // effect immediately.
+    if (name === 'index.html' || name === 'sw.js') {
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       return;
     }
-    // Hashed/versioned static assets can be cached longer.
+    // Versioned assets (?v=...) are immutable — cache globally for 1 year.
+    if (hasVersion) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return;
+    }
+    // Unversioned entry scripts revalidate quickly.
+    if (name === 'app.js' || name === 'timeline.js' || name === 'timeline.css' || name === 'player.css' || name === 'player-init.js' || name === 'upload-queue.js' || name === 'batch-ui.js') {
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      return;
+    }
     res.setHeader('Cache-Control', 'public, max-age=3600');
   },
 }));
@@ -277,16 +283,42 @@ if (!config.nodeMode) adminApi.register(app);
 
 // Public runtime configuration so the browser can enforce the same ceiling as
 // the server. No secrets are ever exposed here.
+// L1 cache for /api/config so repeat page loads never pay a Supabase round-trip.
+const configCache = { anonJson: null, anonAt: 0, userTier: new Map() };
+const CONFIG_CACHE_TTL_MS = 60 * 1000;
+
 app.get('/api/config', asyncRoute(async (req, res) => {
+  const now = Date.now();
+  const pool = hfPoolState();
+  const largeUploads = Boolean(config.large.enabled && !config.nodeMode && (pool ? pool.isAvailable() : false));
+  const userHash = (config.large.enabled && req.user && req.user.userhash) ? String(req.user.userhash) : null;
+
   let effectiveMaxUpload = config.maxUploadSize;
   let userPlanCode = null;
-  if (config.large.enabled && req.user && req.user.userhash) {
-    const { resolveUserMaxUploadBytes } = require('./src/vault/plans');
-    const resolved = await resolveUserMaxUploadBytes(db, req.user.userhash, config.maxUploadSize);
-    effectiveMaxUpload = resolved.maxBytes;
-    userPlanCode = resolved.plan ? resolved.plan.code : null;
+  if (userHash) {
+    const cached = configCache.userTier.get(userHash);
+    if (cached && now - cached.at < CONFIG_CACHE_TTL_MS) {
+      effectiveMaxUpload = cached.maxBytes;
+      userPlanCode = cached.planCode;
+    } else {
+      const { resolveUserMaxUploadBytes } = require('./src/vault/plans');
+      const resolved = await resolveUserMaxUploadBytes(db, userHash, config.maxUploadSize);
+      effectiveMaxUpload = resolved.maxBytes;
+      userPlanCode = resolved.plan ? resolved.plan.code : null;
+      if (configCache.userTier.size > 2000) configCache.userTier.clear();
+      configCache.userTier.set(userHash, { maxBytes: effectiveMaxUpload, planCode: userPlanCode, at: now });
+    }
+    res.setHeader('Cache-Control', 'private, max-age=30, stale-while-revalidate=60');
+  } else {
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    if (configCache.anonJson && now - configCache.anonAt < CONFIG_CACHE_TTL_MS && configCache.anonLarge === largeUploads) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('X-MewPocket-Cache', 'hit');
+      return res.send(configCache.anonJson);
+    }
   }
-  res.json({
+
+  const payload = {
     maxFileSize: config.maxFileSize,
     maxFileSizeHuman: util.humanSize(config.maxFileSize),
     // The large-upload path (presigned, direct-to-bucket). `maxUploadSize` is
@@ -294,20 +326,11 @@ app.get('/api/config', asyncRoute(async (req, res) => {
     maxUploadSize: effectiveMaxUpload,
     maxUploadSizeHuman: util.humanSize(effectiveMaxUpload),
     vaultPlan: userPlanCode,
-    // Reflects a real bucket, not just configuration: if every account is out
-    // the browser should not offer the path at all.
-    largeUploads: Boolean(config.large.enabled && !config.nodeMode && (hfPoolState() ? hfPoolState().isAvailable() : false)),
+    largeUploads,
     largeUploadRequiresAccount: true,
     largeUploadAccountThreshold: config.large.requireAccountAbove,
-    // One description of the storage split, used by the uploader copy and by
-    // API clients that route on size themselves.
     routing: config.routing,
-    // Non-secret view of the bucket fleet: who is healthy, who is full.
-    largeStorage: (() => {
-      const pool = hfPoolState();
-      return pool ? pool.snapshot() : { enabled: false, available: false, accounts: [] };
-    })(),
-    // How many bucket parts the browser may upload at once.
+    largeStorage: pool ? pool.snapshot() : { enabled: false, available: false, accounts: [] },
     largePartConcurrency: config.large.partConcurrency,
     largeUploadVisibility: {
       options: config.large.visibilityOptions,
@@ -320,7 +343,16 @@ app.get('/api/config', asyncRoute(async (req, res) => {
     adaptiveBatches: config.batching.adaptive,
     maxBatchFiles: config.batching.maxFiles,
     experimental: true,
-  });
+  };
+  if (!userHash) {
+    configCache.anonJson = JSON.stringify(payload);
+    configCache.anonAt = now;
+    configCache.anonLarge = largeUploads;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('X-MewPocket-Cache', 'miss');
+    return res.send(configCache.anonJson);
+  }
+  res.json(payload);
 }));
 
 // Internal endpoint used by node workers after a successful Discord write.
@@ -1870,7 +1902,10 @@ app.get(browserPages, (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 app.get('/ops', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ops.html')));
-app.get('/status', (req, res) => res.sendFile(path.join(__dirname, 'public', 'status.html')));
+app.get('/status', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  res.sendFile(path.join(__dirname, 'public', 'status.html'));
+});
 
 /* ------------------------------ contact -------------------------------- */
 
