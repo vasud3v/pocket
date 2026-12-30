@@ -3301,6 +3301,7 @@
             <a class="album-back" href="${esc(backHref)}">${icon('arrowLeft', true)}<span>${esc(backLabel)}</span></a>
             <div class="album-hero-actions">
               ${owned ? `<input type="file" id="album-inline-upload" multiple hidden><button class="button button-primary button-small" type="button" id="album-upload-btn">${icon('upload', true)}<span>Upload files</span></button>` : ''}
+              ${owned ? `<button class="button button-quiet button-small" type="button" id="rename-album"><span>Rename</span></button>` : ''}
               <button class="button button-primary button-small" type="button" id="album-copy-link">${icon('link', true)}<span>Copy link</span></button>
               ${owned ? `<button class="button button-quiet button-small album-delete-btn" type="button" id="delete-album">${icon('trash', true)}<span>Delete album</span></button>` : ''}
             </div>
@@ -3339,6 +3340,39 @@
 
       const pageRoot = $('.album-page');
       if (pageRoot) pageRoot.id = 'album-page';
+      const renameBtn = $('#rename-album');
+      if (renameBtn && owned) {
+        renameBtn.onclick = async () => {
+          const current = String(data.album.title || '').trim();
+          const nextTitle = window.prompt('Rename album', current);
+          if (nextTitle === null) return;
+          const clean = String(nextTitle).trim().slice(0, 200);
+          if (!clean) { toast('An album needs a title.', 'bad'); return; }
+          if (clean === current) return;
+          renameBtn.disabled = true;
+          try {
+            const body = new FormData();
+            body.append('reqtype', 'editalbum');
+            body.append('userhash', getCookie('userhash'));
+            body.append('short', short);
+            body.append('title', clean);
+            body.append('desc', String(data.album.description || ''));
+            body.append('files', (data.files || []).map(f => f.name).filter(Boolean).join(' '));
+            const res = await fetch('/user/api.php', { method: 'POST', credentials: 'same-origin', body });
+            if (!res.ok) throw new Error((await res.text().catch(() => '')) || 'Could not rename album.');
+            data.album.title = clean;
+            const heading = $('.album-hero-body h1');
+            if (heading) heading.textContent = clean;
+            document.title = `${clean} · MewPocket`;
+            toast('Album renamed.', 'good');
+          } catch (err) {
+            toast(err.message || 'Could not rename album.', 'bad');
+          } finally {
+            renameBtn.disabled = false;
+          }
+        };
+      }
+
       const inlineUploadBtn = $('#album-upload-btn');
       const inlineUploadInput = $('#album-inline-upload');
       if (inlineUploadBtn && inlineUploadInput) {
