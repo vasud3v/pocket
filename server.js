@@ -1135,8 +1135,24 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
   res.json(payload);
 }));
 
+const albumCache = new Map();
+const ALBUM_CACHE_TTL_MS = 15 * 1000;
+const ALBUM_CACHE_MAX = 200;
+
 app.get('/api/albums/:short', asyncRoute(async (req, res) => {
-  const album = await db.getAlbum(req.params.short);
+  const short = String(req.params.short || '');
+  const viewer = req.user ? req.user.userhash : 'anon';
+  const cacheKey = `${short}:${viewer}`;
+  if (req.query.fresh !== '1') {
+    const hit = albumCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      res.setHeader('Cache-Control', 'private, max-age=10, stale-while-revalidate=30');
+      res.setHeader('X-Mew-Cache', 'hit');
+      return res.json(hit.payload);
+    }
+    if (hit) albumCache.delete(cacheKey);
+  }
+  const album = await db.getAlbum(short);
   if (!album) return res.status(404).json({ error: 'Album not found.' });
   const files = await db.albumFiles(album.short);
   // An album can be a wall of videos: warm the first few storyboards in the
@@ -1147,7 +1163,7 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
   // 'owned' lets the album page show the owner-only delete control without
   // exposing the owner hash; deletealbum re-checks ownership server-side.
   const owned = Boolean(req.user && album.owner_hash && req.user.userhash === album.owner_hash);
-  res.json({
+  const payload = {
     album: { short: album.short, title: album.title, description: album.description, owned },
     files: files.map(file => ({
       name: file.name,
@@ -1162,7 +1178,14 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
       // the card can say what is happening without a second request per file.
       processing: derivativeProgress.describe(file.name),
     })),
-  });
+  };
+  albumCache.set(cacheKey, { payload, expiresAt: Date.now() + ALBUM_CACHE_TTL_MS });
+  while (albumCache.size > ALBUM_CACHE_MAX) {
+    albumCache.delete(albumCache.keys().next().value);
+  }
+  res.setHeader('Cache-Control', 'private, max-age=10, stale-while-revalidate=30');
+  res.setHeader('X-Mew-Cache', 'miss');
+  res.json(payload);
 }));
 
 /* -------------------------- hub / spoke routing ------------------------- */

@@ -325,6 +325,10 @@ function register(app) {
     return out;
   }
 
+  const itemsCache = new Map();
+  const ITEMS_CACHE_TTL_MS = 5 * 1000;
+  const ITEMS_CACHE_MAX = 150;
+
   router.get('/items', requireVaultUser, wrap(async (req, res) => {
     const db = backend();
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200);
@@ -347,13 +351,33 @@ function register(app) {
       const nextCursor = items.length === limit && last ? `${last.updated_at}:${last.id}` : null;
       return res.json({ items: await attachFiles(db, req.vaultOwner, items), nextCursor, since: sinceMs });
     }
+    const trashed = req.query.trashed === '1';
+    const q = req.query.q ? String(req.query.q).slice(0, 200) : '';
+    const before = req.query.before ? Number(req.query.before) : null;
+    const cacheKey = `${req.vaultOwner}:${trashed ? 1 : 0}:${limit}:${before || ''}:${q}`;
+    if (req.query.fresh !== '1') {
+      const hit = itemsCache.get(cacheKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        res.setHeader('Cache-Control', 'private, max-age=3, stale-while-revalidate=15');
+        res.setHeader('X-Mew-Cache', 'hit');
+        return res.json(hit.payload);
+      }
+      if (hit) itemsCache.delete(cacheKey);
+    }
     const rows = await db.vaultListItems(req.vaultOwner, {
-      trashed: req.query.trashed === '1',
-      q: req.query.q ? String(req.query.q).slice(0, 200) : '',
+      trashed,
+      q,
       limit,
-      before: req.query.before ? Number(req.query.before) : null,
+      before,
     });
-    res.json({ items: await attachFiles(db, req.vaultOwner, rows) });
+    const payload = { items: await attachFiles(db, req.vaultOwner, rows) };
+    itemsCache.set(cacheKey, { payload, expiresAt: Date.now() + ITEMS_CACHE_TTL_MS });
+    while (itemsCache.size > ITEMS_CACHE_MAX) {
+      itemsCache.delete(itemsCache.keys().next().value);
+    }
+    res.setHeader('Cache-Control', 'private, max-age=3, stale-while-revalidate=15');
+    res.setHeader('X-Mew-Cache', 'miss');
+    res.json(payload);
   }));
 
   router.get('/items/:id', requireVaultUser, wrap(async (req, res) => {
