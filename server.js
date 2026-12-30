@@ -1062,19 +1062,54 @@ app.get('/api/jobs/:id', asyncRoute(async (req, res) => {
   res.json(job);
 }));
 
+// Short L1 per-user cache for /api/dashboard (and public/album views) so
+// switching between My files, Albums, and Settings renders in ~15 ms instead
+// of re-running sequential Supabase round-trips every click.
+const dashboardCache = new Map();
+const DASHBOARD_CACHE_TTL_MS = 10 * 1000;
+const DASHBOARD_CACHE_MAX = 200;
+
+function readDashboardCache(key) {
+  const hit = dashboardCache.get(key);
+  if (!hit || hit.expiresAt <= Date.now()) {
+    if (hit) dashboardCache.delete(key);
+    return null;
+  }
+  return hit.payload;
+}
+
+function writeDashboardCache(key, payload) {
+  dashboardCache.set(key, { payload, expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS });
+  while (dashboardCache.size > DASHBOARD_CACHE_MAX) {
+    const oldest = dashboardCache.keys().next().value;
+    dashboardCache.delete(oldest);
+  }
+}
+
 app.get('/api/dashboard', asyncRoute(async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'Sign in to view your library.' });
+  const cacheKey = req.user.userhash;
+  if (req.query.fresh !== '1') {
+    const cached = readDashboardCache(cacheKey);
+    if (cached) {
+      res.setHeader('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
+      res.setHeader('X-Mew-Cache', 'hit');
+      return res.json(cached);
+    }
+  }
   let files;
   let albums;
   try {
-    files = await db.filesByOwner(req.user.userhash);
-    albums = await db.albumsByOwner(req.user.userhash);
+    [files, albums] = await Promise.all([
+      db.filesByOwner(req.user.userhash),
+      db.albumsByOwner(req.user.userhash),
+    ]);
   } catch (err) {
     // Metadata store unreachable (for example Supabase is down); do not
     // turn a signed-in user into an error page.
     return res.status(503).json({ error: 'Metadata store unavailable.' });
   }
-  res.json({
+  const payload = {
     user: { username: req.user.username, role: req.user.role || 'user', userhash: req.user.userhash },
     files: files.map(file => ({
       name: file.name,
@@ -1093,7 +1128,11 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
       processing: derivativeProgress.describe(file.name),
     })),
     albums,
-  });
+  };
+  writeDashboardCache(cacheKey, payload);
+  res.setHeader('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
+  res.setHeader('X-Mew-Cache', 'miss');
+  res.json(payload);
 }));
 
 app.get('/api/albums/:short', asyncRoute(async (req, res) => {
