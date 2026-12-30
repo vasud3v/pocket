@@ -825,7 +825,9 @@
     });
     var dismissed = readDismissed();
     state.transfers.forEach(function (t) {
-      // Terminal transfers that are done or cancelled do not need to stay on screen.
+      // Terminal transfers that are done or cancelled do not stay on screen
+      // (including worker-aborted cancellations recorded as failed/cancelled).
+      if (t.state === 'cancelled' || t.errorCode === 'cancelled' || t.cancelRequested) return;
       if (!isActiveTransfer(t) && t.state !== 'failed') return;
       if (t.state === 'failed' && dismissed.indexOf(t.id) >= 0) return;
       rows.push({ t: t, pending: false, key: t.id });
@@ -909,16 +911,9 @@
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
     button.textContent = 'Cancelling…';
-    api('/api/vault/transfers/' + encodeURIComponent(t.id), { method: 'DELETE' }).then(function (data) {
-      var next = data && data.transfer ? data.transfer : data;
-      if (next && typeof next === 'object') {
-        var norm = normaliseTransfer(next);
-        state.transfers = state.transfers.map(function (x) { return x.id === t.id ? norm : x; });
-      } else {
-        state.transfers = state.transfers.map(function (x) {
-          return x.id === t.id ? Object.assign({}, x, { state: 'cancelled', cancelRequested: true }) : x;
-        });
-      }
+    api('/api/vault/transfers/' + encodeURIComponent(t.id), { method: 'DELETE' }).then(function () {
+      // Remove immediately from the UI so cancelled transfers never linger.
+      state.transfers = state.transfers.filter(function (x) { return x.id !== t.id; });
       renderTransfers();
       announce('Transfer cancelled.', 'neutral');
       schedulePoll(0);
