@@ -83,7 +83,20 @@ async function uniqueFileName(db, ext) {
 }
 
 async function removeStoredObject(storage, fileRow) {
-  if (!fileRow || fileRow.storage !== 'hf' || !fileRow.object_key) return true;
+  if (!fileRow) return true;
+  if (fileRow.storage === 'discord') {
+    if (storage && typeof storage.remove === 'function') {
+      try {
+        await storage.remove(fileRow);
+        return true;
+      } catch (err) {
+        console.warn('[vault] discord remove failed:', err && err.message);
+        return false;
+      }
+    }
+    return true;
+  }
+  if (fileRow.storage !== 'hf' || !fileRow.object_key) return true;
   const hf = storage && (storage.hf || (typeof storage.hfPool === 'function' ? storage.hfPool() : null));
   if (!hf || typeof hf.removeObject !== 'function') return false;
   try {
@@ -107,7 +120,7 @@ async function purgeExpiredTrash({ db, storage, now = Date.now(), trashDays = en
     const files = await db.vaultFilesForItemAll(item.id, item.owner_hash);
     let ok = true;
     for (const file of files) {
-      if (file.storage === 'hf' && file.object_key) {
+      if ((file.storage === 'hf' && file.object_key) || (file.storage === 'discord' && file.message_id)) {
         const removed = await removeStoredObject(storage, file);
         if (!removed) ok = false;
       }
@@ -246,10 +259,48 @@ async function pumpStream(source, uploader, onBytes) {
   return uploader.finish({ totalSize: source.totalSize });
 }
 
+async function tryStoreSmallOnDiscord({ rawStorage, stream, fileName, originalName, mime, maxBytes, onBytes }) {
+  if (!rawStorage || typeof rawStorage.upload !== 'function') return null;
+  const tmpPath = path.join(vaultTempDir(), `vault-disc-${crypto.randomBytes(6).toString('hex')}${extensionOf(originalName)}`);
+  let ws = null;
+  let size = 0;
+  try {
+    ws = fs.createWriteStream(tmpPath);
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > maxBytes) throw new VaultError('too_large', 'Source is larger than Discord limit.');
+      if (!ws.write(chunk)) await new Promise(r => ws.once('drain', r));
+      if (onBytes) onBytes(size);
+    }
+    await new Promise((resolve, reject) => {
+      ws.end((err) => (err ? reject(err) : resolve()));
+    });
+    ws = null;
+    if (size <= 0) throw new VaultError('empty_file', 'The source returned an empty file.');
+    const stored = await rawStorage.upload({
+      filePath: tmpPath,
+      originalName,
+      mime: mime || 'application/octet-stream',
+      size,
+      name: fileName,
+    });
+    return { stored, size };
+  } finally {
+    if (ws) { try { ws.destroy(); } catch { /* ignore */ } }
+    try { fs.rmSync(tmpPath, { force: true, maxRetries: 5, retryDelay: 250 }); } catch { /* ignore */ }
+  }
+}
+
 // Processes one claimed transfer end to end. Always settles through the queue.
 async function processTransfer(transfer, deps = {}) {
   const db = deps.db || backend();
-  const storage = resolveUploadStorage(deps.storage || (deps.getStorage ? deps.getStorage() : null));
+  const rawStorage = deps.storage || (deps.getStorage ? deps.getStorage() : null) || require('../storage').getStorage();
+  const storage = resolveUploadStorage(rawStorage);
+  const { config: appConfig } = require('../config');
+  const discordMaxBytes = Number(appConfig && appConfig.maxFileSize) || 20 * 1024 * 1024;
+  const allowDiscordSmall = process.env.VAULT_DISCORD_SMALL !== '0'
+    && rawStorage && typeof rawStorage.upload === 'function'
+    && (!appConfig || !appConfig.discord || appConfig.discord.transport !== 'mock');
   const workerId = deps.workerId || transfer.lease_owner || 'worker';
   const leaseMs = deps.leaseMs || envInt('VAULT_LEASE_MS', 120000);
   const maxAttempts = deps.maxAttempts || envInt('VAULT_MAX_ATTEMPTS', 3);
@@ -533,6 +584,66 @@ async function readTorrentBuffer(src) {
         const fileId = crypto.randomUUID();
         const objectKey = `vault/${transfer.owner_hash}/${transfer.item_id}/${fileId}${ext}`;
         const mime = entry.mime || 'application/octet-stream';
+
+        // Route small files (<= 20 MiB) to Discord first to preserve HF quota.
+        const preferDiscord = allowDiscordSmall && Number(entry.size) > 0 && Number(entry.size) <= discordMaxBytes;
+        if (preferDiscord) {
+          let discOk = false;
+          try {
+            const entryStream = entry.createStream(effectiveSignal);
+            const discRes = await tryStoreSmallOnDiscord({
+              rawStorage,
+              stream: entryStream,
+              fileName,
+              originalName,
+              mime,
+              maxBytes: Math.min(discordMaxBytes, remainingBudget),
+              onBytes: (fileBytes) => onBytes(cumulativeBytes + fileBytes),
+            });
+            if (discRes && discRes.stored) {
+              const st = discRes.stored;
+              const fileSize = discRes.size || Number(entry.size) || 0;
+              cumulativeBytes += fileSize;
+              await db.recordFile({
+                name: fileName,
+                ownerHash: transfer.owner_hash,
+                originalName,
+                mime,
+                size: fileSize,
+                storage: 'discord',
+                botId: st.botId || st.bot_id || null,
+                channelId: st.channelId || st.channel_id || null,
+                messageId: st.messageId || st.message_id || null,
+                attachmentId: st.attachmentId || st.attachment_id || null,
+                cdnUrl: st.cdnUrl || st.cdn_url || null,
+                cdnExpiresAt: st.cdnExpiresAt || st.cdn_expires_at || null,
+                status: 'ready',
+                visibility: 'private',
+                vaultItemId: transfer.item_id,
+              });
+              lastCompletedFile = {
+                name: fileName,
+                original_name: originalName,
+                mime,
+                size: fileSize,
+                object_key: null,
+                account_id: null,
+              };
+              onBytes(cumulativeBytes);
+              discOk = true;
+            }
+          } catch (discErr) {
+            if (effectiveSignal.aborted || (discErr && (discErr.code === 'cancelled' || discErr.code === 'lease_lost'))) {
+              currentStatusNote = null;
+              throw discErr;
+            }
+            console.warn(`[vault] Discord small-file upload failed for ${originalName} (${discErr && discErr.message}); falling back to HF`);
+          } finally {
+            try { if (typeof entry.cleanupFile === 'function') entry.cleanupFile(); } catch { /* ignore */ }
+          }
+          if (discOk) continue;
+        }
+
         await db.vaultCreateTransferFile({
           id: fileId, transferId, itemId: transfer.item_id, fileName,
           originalName, mime, size: 0, objectKey, state: 'pending',

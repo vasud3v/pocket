@@ -188,6 +188,20 @@ function registerVaultDelivery(app, options = {}) {
         return;
       }
 
+      // Discord-backed small Vault files (<= 20 MiB): refresh the CDN URL and
+      // redirect with safe delivery headers.
+      if (file.storage === 'discord' && typeof storage.resolve === 'function') {
+        const url = await storage.resolve(file);
+        if (url) {
+          res.setHeader('Location', url);
+          for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+          res.status(307).end();
+          return;
+        }
+        sendEmpty(res, 503, { 'Cache-Control': 'private, no-store' });
+        return;
+      }
+
       const remaining = Math.floor((ticket.exp - now) / 1000);
       const redirectAllowed = env.VAULT_REDIRECT_DELIVERY !== '0'
         && ticket.kind !== 'hls' && !(plan.deliveryBps > 0);

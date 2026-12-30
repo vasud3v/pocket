@@ -377,6 +377,9 @@ function register(app) {
           }
         }
       }
+      if (file && file.storage === 'discord' && storage && typeof storage.remove === 'function') {
+        await Promise.resolve(storage.remove(file)).catch(() => {});
+      }
       if (file && file.name) {
         const mediaCache = require('../mediaCache');
         if (typeof mediaCache.invalidate === 'function') {
