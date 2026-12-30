@@ -366,9 +366,15 @@ function register(app) {
     const pool = storage && (storage.hf || (typeof storage.hfPool === 'function' ? storage.hfPool() : null));
     for (const file of files || []) {
       if (file && file.storage === 'hf' && file.object_key && pool) {
-        const acct = file.account_id && typeof pool.get === 'function' ? pool.get(file.account_id) : null;
-        if (acct && typeof acct.remove === 'function') {
-          await acct.remove(file.object_key).catch(() => {});
+        if (typeof pool.removeObject === 'function') {
+          try {
+            await pool.removeObject(file.account_id, file.object_key, Number(file.size) || 0);
+          } catch (err) {
+            const status = Number(err && err.status);
+            if (status !== 404 && !(err && err.code === 'NoSuchKey')) {
+              throw new Error(`Could not remove object from storage: ${err && err.message || 'unknown error'}`);
+            }
+          }
         }
       }
       if (file && file.name) {
