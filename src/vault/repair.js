@@ -46,7 +46,7 @@ function planRepairMode(probe = {}) {
   };
 }
 
-function buildMp4RepairArgs({ inputPath, outputPath, mode = 'remux' }) {
+function buildMp4RepairArgs({ inputPath, outputPath, mode = 'remux', audioCodec = null }) {
   const args = [
     '-hide_banner',
     '-y',
@@ -57,7 +57,10 @@ function buildMp4RepairArgs({ inputPath, outputPath, mode = 'remux' }) {
     '-map', '0:a:0?',
   ];
   if (mode === 'remux') {
-    args.push('-c', 'copy', '-bsf:a', 'aac_adtstoasc');
+    args.push('-c', 'copy');
+    if (String(audioCodec || '').toLowerCase() === 'aac') {
+      args.push('-bsf:a', 'aac_adtstoasc');
+    }
   } else {
     args.push(
       '-c:v', 'libx264',
@@ -77,7 +80,9 @@ function buildMp4RepairArgs({ inputPath, outputPath, mode = 'remux' }) {
 }
 
 function resolveBins() {
-  const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
+  let cfgFfmpeg = null;
+  try { cfgFfmpeg = require('../config').config.large.ffmpegPath; } catch { /* ignore */ }
+  const ffmpeg = process.env.FFMPEG_PATH || cfgFfmpeg || 'ffmpeg';
   const ffprobe = process.env.FFPROBE_PATH
     || (/ffmpeg(\.exe)?$/i.test(ffmpeg)
       ? ffmpeg.replace(/ffmpeg(\.exe)?$/i, m => (m.toLowerCase().includes('.exe') ? 'ffprobe.exe' : 'ffprobe'))
@@ -173,7 +178,7 @@ async function repairVideoFile({
   const plan = planRepairMode(probe);
 
   const tryMode = async (mode) => {
-    const args = buildMp4RepairArgs({ inputPath, outputPath, mode });
+    const args = buildMp4RepairArgs({ inputPath, outputPath, mode, audioCodec: probe.audioCodec });
     await runCommand(ffmpeg, args, {
       timeoutMs: mode === 'remux' ? remuxTimeoutMs : encodeTimeoutMs,
       signal,
