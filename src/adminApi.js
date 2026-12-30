@@ -598,6 +598,34 @@ function register(app) {
     return null;
   }
 
+  app.get('/api/admin/backups/status', asyncRoute(async (_req, res) => {
+    const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+    const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
+    if (!url || !key) return res.json({ enabled: false, counts: {}, totalBytes: 0, verifiedBytes: 0, lastVerifiedAt: null });
+    const resp = await fetch(`${url}/rest/v1/hf_backups?select=state,size_bytes,verified_at&limit=5000`, {
+      headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) return res.json({ enabled: false, error: `HTTP ${resp.status}`, counts: {}, totalBytes: 0, verifiedBytes: 0, lastVerifiedAt: null });
+    const rows = await resp.json();
+    const counts = { pending: 0, running: 0, verified: 0, failed: 0, skipped: 0 };
+    let totalBytes = 0;
+    let verifiedBytes = 0;
+    let lastVerifiedAt = null;
+    for (const r of Array.isArray(rows) ? rows : []) {
+      const s = r.state || 'pending';
+      counts[s] = (counts[s] || 0) + 1;
+      const sz = Number(r.size_bytes) || 0;
+      totalBytes += sz;
+      if (s === 'verified') {
+        verifiedBytes += sz;
+        const va = Number(r.verified_at) || 0;
+        if (va && (!lastVerifiedAt || va > lastVerifiedAt)) lastVerifiedAt = va;
+      }
+    }
+    res.json({ enabled: true, total: Array.isArray(rows) ? rows.length : 0, counts, totalBytes, verifiedBytes, lastVerifiedAt });
+  }));
+
   app.get('/api/admin/vault/plans', asyncRoute(async (_req, res) => {
     const vaultPlans = require('./vault/plans');
     const rows = typeof db.vaultPlans === 'function' ? await db.vaultPlans() : [];

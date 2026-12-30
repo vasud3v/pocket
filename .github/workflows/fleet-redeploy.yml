@@ -9,6 +9,9 @@ on:
     branches: [main]
     paths-ignore:
       - 'docs/**'
+      - 'test/**'
+      - 'scripts/**'
+      - 'infra/**'
       - '*.md'
       - 'LICENSE'
       - '.gitignore'

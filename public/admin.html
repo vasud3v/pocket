@@ -653,7 +653,25 @@
             <div class="table-wrap"><table><thead><tr>
               <th>Code</th><th>Name</th><th>Storage</th><th>Monthly fetch</th><th>Max file</th><th>Active transfers</th>
             </tr></thead><tbody>${planRows || '<tr><td colspan="6">No plans found.</td></tr>'}</tbody></table></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>HF &rarr; Discord backups</h3></div>
+            <div class="panel-body"><p id="backupStatusText" class="hint">Loading backup status…</p></div>
           </div>`;
+        api('/api/admin/backups/status').then(b => {
+          const el = $('backupStatusText');
+          if (!el) return;
+          if (!b || !b.enabled) {
+            el.textContent = b && b.error ? `Unavailable (${b.error})` : 'Backup table not active yet.';
+            return;
+          }
+          const c = b.counts || {};
+          const last = b.lastVerifiedAt ? date(b.lastVerifiedAt) : 'never';
+          el.textContent = `${c.verified || 0} verified · ${c.pending || 0} pending · ${c.running || 0} running · ${c.failed || 0} failed · ${human(b.verifiedBytes || 0)} / ${human(b.totalBytes || 0)} backed up · last verified: ${last}.`;
+        }).catch(() => {
+          const el = $('backupStatusText');
+          if (el) el.textContent = 'Could not load backup status.';
+        });
         const renderInfo = (info) => {
           const plan = (info.usage && info.usage.plan) || {};
           const end = info.membership && info.membership.period_end ? date(info.membership.period_end) : 'none';
