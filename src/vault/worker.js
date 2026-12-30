@@ -24,7 +24,15 @@ let activeWorkerStats = {
 };
 
 function getVaultWorkerStats() {
-  return { ...activeWorkerStats };
+  let freeDiskBytes = null;
+  if (typeof fs.statfsSync === 'function') {
+    try {
+      const stat = fs.statfsSync(os.tmpdir());
+      const free = Number(stat.bavail) * Number(stat.bsize);
+      if (Number.isFinite(free)) freeDiskBytes = free;
+    } catch { /* ignore */ }
+  }
+  return { ...activeWorkerStats, freeDiskBytes };
 }
 
 function selectTorrentOpener(deps = {}) {
@@ -518,7 +526,40 @@ function startVaultWorker(options = {}) {
   let sweepTimer = null;
   const loops = [];
 
+async function reapStuckTransfers({ db, now = Date.now(), maxAttempts = envInt('VAULT_MAX_ATTEMPTS', 3), graceMs = 5 * 60 * 1000 } = {}) {
+  const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
+  if (!url || !key) return { reaped: 0 };
+  const cutoff = now - graceMs;
+  const res = await fetch(
+    `${url}/rest/v1/vault_transfers?state=in.(queued,fetching,uploading,finalizing)&attempts=gte.${maxAttempts}&lease_until=lt.${cutoff}&select=id&limit=50`,
+    { headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
+  ).catch(() => null);
+  if (!res || !res.ok) return { reaped: 0 };
+  const rows = await res.json().catch(() => []);
+  let reaped = 0;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !row.id) continue;
+    try {
+      await queue.failTransfer({
+        transferId: row.id,
+        code: 'source_unavailable',
+        message: 'Transfer stalled after maximum retries.',
+        retry: false,
+        backoffMs: 0,
+      });
+      reaped += 1;
+    } catch { /* ignore */ }
+  }
+  return { reaped };
+}
+
   async function sweep() {
+    try {
+      const db = options.db || backend();
+      const reaped = await reapStuckTransfers({ db, now: Date.now() });
+      if (reaped.reaped) console.log(`[vault] reaped ${reaped.reaped} stuck transfer(s)`);
+    } catch { /* ignore */ }
     try {
       // Remove orphaned aria2 temp directories older than 2 hours (e.g. Windows EBUSY).
       const cutoff = Date.now() - 2 * 60 * 60 * 1000;
