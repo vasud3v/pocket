@@ -39,6 +39,7 @@ const storyboard = require('./src/storyboard');
 const heatmap = require('./src/heatmap');
 const apiTokens = require('./src/apiTokens');
 const hls = require('./src/hls');
+const { uploadOrigins } = require('./src/csp');
 // Registers the Discord-storage conversion queuer at boot; without it the hub's
 // recovery sweep has no queuer for files that spokes stored (see
 // derivative.resumePending).
@@ -67,7 +68,10 @@ app.use((req, res, next) => {
 });
 
 // Content Security Policy for the public SPA. All of its scripts and styles are
-// same-origin files, so only the Turnstile widget needs an external allowance.
+// same-origin files, so only Turnstile and the configured large-upload bucket
+// origins need an external allowance. Without the bucket origins, direct part
+// uploads are blocked at the CSP layer and surface as a network error.
+const largeUploadAccounts = (config.large && Array.isArray(config.large.accounts)) ? config.large.accounts : [];
 const PAGE_CSP = [
   "default-src 'self'",
   "script-src 'self' https://challenges.cloudflare.com",
@@ -75,7 +79,7 @@ const PAGE_CSP = [
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: https:",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  `connect-src ${["'self'", ...uploadOrigins(largeUploadAccounts)].join(' ')}`,
   "frame-src 'self' https://challenges.cloudflare.com",
   "worker-src 'self' blob:",
   "object-src 'none'",

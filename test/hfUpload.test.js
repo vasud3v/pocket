@@ -8,6 +8,7 @@
 
 const test = require('node:test');
 const { freePort } = require('./freePort');
+const { uploadOrigins } = require('../src/csp');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
@@ -327,6 +328,20 @@ test('resume status reports received parts and can re-sign URLs', async () => {
   assert.equal(resigned.status, 200);
   const data = await resigned.json();
   assert.equal(data.parts.length, 2, 'out-of-range part numbers are ignored');
+});
+
+test('large-upload CSP origins derive from namespace or explicit endpoint', () => {
+  assert.deepEqual(uploadOrigins([{ namespace: 'mewpocket' }]), ['https://mewpocket.s3.hf.co']);
+  assert.deepEqual(uploadOrigins([{ endpoint: 'https://s3.example.com:9000/' }]), ['https://s3.example.com:9000']);
+  assert.deepEqual(uploadOrigins([{ namespace: 'a' }, { namespace: 'a' }, null]), ['https://a.s3.hf.co']);
+});
+
+test('page CSP allows direct part uploads to the configured bucket origin', async () => {
+  const res = await fetch(`${BASE}/user/index.php`);
+  const csp = res.headers.get('content-security-policy') || '';
+  const escaped = BUCKET.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(csp, /connect-src 'self'/);
+  assert.match(csp, new RegExp(`connect-src[^;]*${escaped}`));
 });
 
 test('uploads parts directly to the bucket and completes the file', async () => {
