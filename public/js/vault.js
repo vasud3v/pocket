@@ -798,7 +798,10 @@
       var etaPart = (total != null && bps > 0 && total > t.bytesFetched)
         ? formatEta((total - t.bytesFetched) / bps)
         : '';
-      if (total != null) {
+      if (total != null && t.bytesFetched >= total && (t.state === 'uploading' || t.state === 'finalizing')) {
+        refs.metaLeft.textContent = formatBytes(total) + ' downloaded · Finishing upload to storage…';
+        refs.metaRight.textContent = '100%';
+      } else if (total != null) {
         refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' of ' + formatBytes(total);
         refs.metaRight.textContent = [Math.round(pct * 100) + '%', speedPart, etaPart].filter(Boolean).join(' · ');
       } else if (t.bytesFetched > 0) {
