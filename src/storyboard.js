@@ -434,6 +434,10 @@ async function extractFrames(name, dir, source, info, layout) {
 async function generate(name, row) {
   if (!(await derivative.hasFfmpeg())) throw new Error('ffmpeg unavailable');
   const fresh = (await Promise.resolve().then(() => db.getFile(name)).catch(() => null)) || row;
+  if (fresh && fresh.deleted_at) return null;
+  const lockKey = `sb:lock:${name}`;
+  const locked = await cache.lock(lockKey, 120).catch(() => true);
+  if (!locked) return null;
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-sb-'));
   try {
     const resolved = await resolveSource(fresh);
@@ -513,6 +517,7 @@ async function generate(name, row) {
     console.log(`[storyboard] ${name} ${layout.count} frame(s) in ${layout.sheetCount} sheet(s) ${sheetBytes} B`);
     return meta;
   } finally {
+    cache.unlock(lockKey).catch(() => {});
     fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }

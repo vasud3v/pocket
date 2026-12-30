@@ -378,6 +378,12 @@
         } else {
           cards.push(`<div class="card" style="background:#11151c"><div class="label">HF storage</div><div class="value" style="font-size:15px">Unavailable</div></div>`);
         }
+        const mRes = await fetch('/api/metrics', { cache: 'no-store' });
+        const m = mRes.ok ? await mRes.json() : null;
+        if (m && m.vault && m.vault.enabled) {
+          const v = m.vault;
+          cards.push(`<div class="card" style="background:#11151c"><div class="label">Vault (${esc(v.workerId || 'hub')})</div><div class="value" style="font-size:18px">${Number(v.active) || 0} <small>/ ${Number(v.concurrency) || 0} slots</small></div><div style="color:#8d9bb0;font-size:12px;margin-top:4px">Engine: ${esc(v.engine || 'auto')}${v.sweepEnabled ? ' · sweep leader' : ''}</div></div>`);
+        }
         if (r) {
           cards.push(`<div class="card" style="background:#11151c"><div class="label">Reclaim</div><div class="value" style="font-size:18px">${fmtGiB(r.freedBytes)} <small>freed</small></div><div style="color:#8d9bb0;font-size:12px;margin-top:4px">Dropped: ${Number(r.dropped) || 0}${r.running ? ' · running' : ''}</div></div>`);
         }
