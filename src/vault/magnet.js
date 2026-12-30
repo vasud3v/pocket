@@ -236,9 +236,11 @@ async function openMagnetSource(options = {}) {
 
   const Client = InjectedClient || await loadWebTorrent();
   const client = new Client({
-    maxConns: envInt('VAULT_MAGNET_MAX_CONNS', 80),
+    maxConns: envInt('VAULT_MAGNET_MAX_CONNS', 200),
     dht: true,
     utp: false,
+    downloadLimit: -1,
+    uploadLimit: 1024 * 1024,
   });
   client.on('error', () => { /* handled per transfer */ });
 
