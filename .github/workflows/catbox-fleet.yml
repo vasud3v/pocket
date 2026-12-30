@@ -360,7 +360,7 @@ jobs:
         SQL
 
         APPLIED=0
-        for f in migrations/*.sql; do
+        for f in migrations/*.sql ../migrations/*.sql; do
           [ -e "$f" ] || continue
           NAME=$(basename "$f")
           if docker compose exec -T db psql -U postgres -t -A -c \
@@ -368,8 +368,8 @@ jobs:
             echo "   $NAME already applied  skipping"
             continue
           fi
-          echo "   Applying $NAME..."
-          if docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 < "$f" >/dev/null 2>&1; then
+          echo "   Applying $NAME ($f)..."
+          if docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 < "$f"; then
             docker compose exec -T db psql -U postgres -c \
               "INSERT INTO public._schema_migrations(name) VALUES ('$NAME')" >/dev/null 2>&1 || true
             echo "   $NAME applied"
@@ -378,7 +378,9 @@ jobs:
             echo "    $NAME FAILED  not marked applied (will retry next session); fix and re-commit"
           fi
         done
-        if [ "$APPLIED" -eq 0 ]; then
+        if [ "$APPLIED" -gt 0 ]; then
+          docker compose exec -T db psql -U postgres -c "NOTIFY pgrst, 'reload schema';" >/dev/null 2>&1 || true
+        else
           echo "  No new migrations (supabase/migrations empty or up to date)"
         fi
       env:
