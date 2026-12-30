@@ -592,17 +592,18 @@ function findFilesByPreviewStatus(status, limit = 20) {
   ).all(status, bounded);
 }
 
-function findFilesNeedingPreview(limit = 30) {
-  const bounded = Math.max(1, Math.min(100, Number(limit) || 30));
+function findFilesNeedingPreview(limit = 100, offset = 0) {
+  const bounded = Math.max(1, Math.min(100, Number(limit) || 100));
+  const off = Math.max(0, Number(offset) || 0);
   return getDb().prepare(
     `SELECT * FROM files
       WHERE storage = 'hf'
         AND preview_status IS NULL
         AND COALESCE(original_dropped, 0) = 0
         AND status = 'ready'
-      ORDER BY uploaded_at ASC
-      LIMIT ?`
-  ).all(bounded);
+      ORDER BY uploaded_at DESC
+      LIMIT ? OFFSET ?`
+  ).all(bounded, off);
 }
 
 // Confirmed bytes per bucket account. This is what the pool starts from: the

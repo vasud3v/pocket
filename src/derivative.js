@@ -1584,32 +1584,45 @@ async function resumePending(limit = 5) {
 // Automatically discover HF/Vault videos with preview_status IS NULL that
 // aren't already tracked in conversion_jobs (e.g. Vault packs that skipped
 // local repair or older uploads) and enqueue them cleanly.
-async function sweepUnconvertedVideos(limit = 30) {
+// Scans up to 5 pages of 100 rows (newest first) so images, small MP4s, or
+// previously-failed rows can never starve newer unconverted videos.
+async function sweepUnconvertedVideos(maxEnqueue = 30) {
   if (typeof db.findFilesNeedingPreview !== 'function') return [];
   if (typeof db.enqueueConversion !== 'function') return [];
-  let candidates = [];
-  try {
-    candidates = await db.findFilesNeedingPreview(limit) || [];
-  } catch {
-    return [];
-  }
+  const PAGE_SIZE = 100;
+  const MAX_PAGES = 5;
   const queued = [];
-  for (const file of candidates) {
-    if (!file || !file.name) continue;
-    const plan = derivativePlan({
-      mime: file.mime,
-      originalName: file.original_name || file.name,
-      size: Number(file.size) || 0,
-      expiresAt: file.expires_at || null,
-    });
-    if (!plan) continue;
-    let existing = null;
-    try { existing = await db.getConversion(file.name); } catch { existing = null; }
-    if (existing) continue;
+  for (let page = 0; page < MAX_PAGES && queued.length < maxEnqueue; page++) {
+    let candidates = [];
     try {
-      await db.enqueueConversion({ name: file.name, plan, size: Number(file.size) || 0 });
-      queued.push(file.name);
-    } catch { /* retry next sweep */ }
+      candidates = await db.findFilesNeedingPreview(PAGE_SIZE, page * PAGE_SIZE) || [];
+    } catch {
+      break;
+    }
+    if (!candidates.length) break;
+    for (const file of candidates) {
+      if (queued.length >= maxEnqueue) break;
+      if (!file || !file.name) continue;
+      // Prefer whichever field carries a clean file extension.
+      const origName = file.original_name && /\.[a-z0-9]{1,8}$/i.test(file.original_name)
+        ? file.original_name
+        : file.name;
+      const plan = derivativePlan({
+        mime: file.mime,
+        originalName: origName,
+        size: Number(file.size) || 0,
+        expiresAt: file.expires_at || null,
+      });
+      if (!plan) continue;
+      let existing = null;
+      try { existing = await db.getConversion(file.name); } catch { existing = null; }
+      if (existing) continue;
+      try {
+        await db.enqueueConversion({ name: file.name, plan, size: Number(file.size) || 0 });
+        queued.push(file.name);
+      } catch { /* retry next sweep */ }
+    }
+    if (candidates.length < PAGE_SIZE) break;
   }
   if (queued.length) {
     console.log(`[derivative] auto-sweep queued ${queued.length} unconverted video(s): ${queued.join(', ')}`);

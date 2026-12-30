@@ -424,11 +424,14 @@ async function findFilesByPreviewStatus(status, limit = 20) {
 }
 
 // HF/Vault files that have never been planned for conversion yet.
-async function findFilesNeedingPreview(limit = 30) {
-  const bounded = Math.max(1, Math.min(100, Number(limit) || 30));
+// Newest-first + offset pagination prevents old images/small MP4s/already-queued
+// rows from starving newly uploaded videos.
+async function findFilesNeedingPreview(limit = 100, offset = 0) {
+  const bounded = Math.max(1, Math.min(100, Number(limit) || 100));
+  const off = Math.max(0, Number(offset) || 0);
   return rawSelect(
     'files',
-    `storage=eq.hf&preview_status=is.null&or=(original_dropped.is.null,original_dropped.eq.false)&status=eq.ready&order=uploaded_at.asc&limit=${bounded}`,
+    `storage=eq.hf&preview_status=is.null&or=(original_dropped.is.null,original_dropped.eq.false)&status=eq.ready&order=uploaded_at.desc&limit=${bounded}&offset=${off}`,
   );
 }
 
