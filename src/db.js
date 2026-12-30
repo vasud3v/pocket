@@ -1504,7 +1504,11 @@ function vaultFinalizeTransfer({ transferId, worker = null, fileName, ownerHash,
     d.prepare(`
       UPDATE vault_transfer_files SET state = 'stored', file_name = ?, object_key = ?, size = ?, mime = ?
        WHERE transfer_id = ?
-    `).run(fileName, objectKey || null, size || t.bytes_fetched, mime || null, transferId);
+         AND (
+           file_name = ?
+           OR (file_name IS NULL AND (SELECT COUNT(*) FROM vault_transfer_files WHERE transfer_id = ?) = 1)
+         )
+    `).run(fileName, objectKey || null, size || t.bytes_fetched, mime || null, transferId, fileName, transferId);
     d.prepare(`
       UPDATE vault_transfers SET state = 'done', finished_at = ?, updated_at = ?,
         lease_until = 0, error_code = NULL, error_message = NULL WHERE id = ?

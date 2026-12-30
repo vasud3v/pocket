@@ -510,10 +510,17 @@ begin
      coalesce(p_size, t.bytes_fetched), p_sha256, v_now, 'ready', 'hf', p_account_id,
      p_object_key, 'private', t.item_id)
   on conflict (name) do nothing;
+  -- Multi-file packs have multiple rows in vault_transfer_files (with UNIQUE
+  -- file_name). Only update the row matching p_file_name — or the lone row of
+  -- a single-file transfer — instead of overwriting every row in the pack.
   update public.vault_transfer_files
      set state = 'stored', file_name = p_file_name, object_key = p_object_key,
          size = coalesce(p_size, t.bytes_fetched), mime = coalesce(p_mime, mime)
-   where transfer_id = p_transfer_id;
+   where transfer_id = p_transfer_id
+     and (
+       file_name = p_file_name
+       or (file_name is null and (select count(*) from public.vault_transfer_files where transfer_id = p_transfer_id) = 1)
+     );
   update public.vault_transfers
      set state = 'done', finished_at = v_now, updated_at = v_now,
          lease_until = 0, error_code = null, error_message = null
