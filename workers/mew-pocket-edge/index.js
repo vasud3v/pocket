@@ -588,6 +588,48 @@ export default {
       return proxyMedia(request, url);
     }
 
+    // HLS playlists & Discord HLS segments: add CORS and edge-cache hot .ts
+    // segments / .m3u8 playlists so hls.js never hits CORS blocks and popular
+    // videos are served straight from Cloudflare's edge.
+    if (path.startsWith('/api/hls/') && ['GET', 'HEAD'].includes(request.method)) {
+      const cacheableHls = path.includes('/discord/') && !url.searchParams.has('refresh');
+      if (cacheableHls) {
+        const hit = await caches.default.match(request).catch(() => null);
+        if (hit) {
+          const h = new Headers(hit.headers);
+          h.set('Access-Control-Allow-Origin', '*');
+          h.set('X-MewPocket-Cache', 'hit');
+          return new Response(hit.body, { status: hit.status, headers: h });
+        }
+      }
+      const upstream = await proxyWithResilience(request, url);
+      const outHeaders = new Headers(upstream.headers);
+      outHeaders.set('Access-Control-Allow-Origin', '*');
+      const isSeg = path.endsWith('.ts');
+      if (cacheableHls && isSeg && upstream.status === 307) {
+        const loc = upstream.headers.get('location');
+        if (loc) {
+          try {
+            const segRes = await fetch(loc, { method: request.method });
+            if (segRes.status === 200) {
+              const sh = new Headers(segRes.headers);
+              sh.set('Access-Control-Allow-Origin', '*');
+              sh.set('Cache-Control', 'public, max-age=3600');
+              sh.set('Content-Type', 'video/mp2t');
+              const cachedResp = new Response(segRes.body, { status: 200, headers: sh });
+              ctx.waitUntil(caches.default.put(request, cachedResp.clone()).catch(() => {}));
+              return cachedResp;
+            }
+          } catch { /* fall through to returning 307 redirect */ }
+        }
+      }
+      const resp = new Response(upstream.body, { status: upstream.status, headers: outHeaders });
+      if (cacheableHls && upstream.status === 200) {
+        ctx.waitUntil(caches.default.put(request, resp.clone()).catch(() => {}));
+      }
+      return resp;
+    }
+
     if (isProxyPath(path)) {
       // /api/config is public, identical for everyone and already cached for
       // 60 s. Answer it from the edge cache when fresh: on the free plan every

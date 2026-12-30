@@ -1172,7 +1172,7 @@
   function pumpPackThumbs() {
     while (packView.thumbInflight < 4 && packView.thumbQueue.length) {
       var task = packView.thumbQueue.shift();
-      if (!task.img.isConnected) continue;
+      if (!task.el.isConnected) continue;
       packView.thumbInflight += 1;
       (function (t) {
         var cached = packView.thumbCache[t.fileName];
@@ -1183,7 +1183,12 @@
             return tk;
           });
         promise.then(function (tk) {
-          if (t.img.isConnected && tk && tk.url) t.img.src = tk.url;
+          if (!t.el.isConnected || !tk || !tk.url) return;
+          if (t.el.tagName === 'VIDEO') {
+            t.el.src = tk.url + '#t=1';
+          } else {
+            t.el.src = tk.url;
+          }
         }).catch(function () { /* keep placeholder */ }).finally(function () {
           packView.thumbInflight = Math.max(0, packView.thumbInflight - 1);
           pumpPackThumbs();
@@ -1227,11 +1232,11 @@
       packView.observer = new IntersectionObserver(function (entries) {
         entries.forEach(function (entry) {
           if (!entry.isIntersecting) return;
-          var img = entry.target;
-          packView.observer.unobserve(img);
-          var fname = img.dataset.thumbFile;
+          var node = entry.target;
+          packView.observer.unobserve(node);
+          var fname = node.dataset.thumbFile;
           if (fname) {
-            packView.thumbQueue.push({ img: img, fileName: fname });
+            packView.thumbQueue.push({ el: node, fileName: fname });
             pumpPackThumbs();
           }
         });
@@ -1245,24 +1250,43 @@
       var thumb = el('button', { type: 'button', class: 'pack-thumb', attrs: { 'aria-label': (kind === 'image' ? 'View ' : 'Play ') + title } });
       thumb.appendChild(el('span', { class: 'pack-thumb-badge', text: ext }));
 
+      var cached = packView.thumbCache[f.name];
       if (kind === 'image') {
         var img = document.createElement('img');
         img.alt = title;
         img.loading = 'lazy';
         img.decoding = 'async';
         img.dataset.thumbFile = f.name;
-        var cached = packView.thumbCache[f.name];
         if (cached && cached.expiresAt > Date.now() + 15000 && cached.url) {
           img.src = cached.url;
         } else if (packView.observer) {
           packView.observer.observe(img);
         } else {
-          packView.thumbQueue.push({ img: img, fileName: f.name });
+          packView.thumbQueue.push({ el: img, fileName: f.name });
           pumpPackThumbs();
         }
         thumb.appendChild(img);
+      } else if (kind === 'video') {
+        var vid = document.createElement('video');
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.preload = 'metadata';
+        vid.dataset.thumbFile = f.name;
+        vid.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;';
+        if (cached && cached.expiresAt > Date.now() + 15000 && cached.url) {
+          vid.src = cached.url + '#t=1';
+        } else if (packView.observer) {
+          packView.observer.observe(vid);
+        } else {
+          packView.thumbQueue.push({ el: vid, fileName: f.name });
+          pumpPackThumbs();
+        }
+        thumb.appendChild(vid);
+        var overlay = el('span', { class: 'pack-play-icon' }, [svgIcon('play')]);
+        overlay.style.cssText = 'position:absolute;inset:0;margin:auto;';
+        thumb.appendChild(overlay);
       } else {
-        thumb.appendChild(el('span', { class: 'pack-play-icon' }, [svgIcon(kind === 'video' ? 'play' : 'download')]));
+        thumb.appendChild(el('span', { class: 'pack-play-icon' }, [svgIcon('download')]));
       }
       thumb.addEventListener('click', function () {
         if (kind === 'video' || kind === 'audio' || kind === 'image') openPlayer(item, f);
