@@ -80,7 +80,12 @@
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
             <span id="transferSubmitLabel">Add to vault</span>
           </button>
+          <input type="file" id="torrentFileInput" accept=".torrent,.magnet,.txt,application/x-bittorrent,text/plain" hidden>
         </form>
+        <div style="margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <button type="button" class="btn ghost small" id="torrentUploadBtn">Upload .torrent / .txt</button>
+          <span class="field-hint" style="margin:0">Pick a .torrent file to start downloading its content, or a .txt/.magnet list to load links.</span>
+        </div>
         <div class="inline-error" id="formError" role="alert" hidden>
           <p id="formErrorText" tabindex="-1"></p>
           <button type="button" class="btn ghost small" id="formRetry" hidden>Try again</button>
@@ -287,6 +292,6 @@
     .catch(function () { /* keep placeholder */ });
 })();
 </script>
-<script src="/js/vault.js?v=4" defer></script>
+<script src="/js/vault.js?v=5" defer></script>
 </body>
 </html>

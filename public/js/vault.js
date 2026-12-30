@@ -1813,6 +1813,54 @@
 
   function wire() {
     $('transferForm').addEventListener('submit', submitTransfer);
+    var torrentBtn = $('torrentUploadBtn');
+    var torrentInput = $('torrentFileInput');
+    if (torrentBtn && torrentInput) {
+      torrentBtn.addEventListener('click', function () { torrentInput.click(); });
+      torrentInput.addEventListener('change', async function () {
+        var file = torrentInput.files && torrentInput.files[0];
+        torrentInput.value = '';
+        if (!file) return;
+        if (/\.(txt|magnet)$/i.test(file.name)) {
+          try {
+            var text = await file.text();
+            $('urlInput').value = text.trim();
+            $('urlInput').focus();
+            announce('Loaded links from ' + file.name + ' — click Add to vault.', 'good');
+          } catch (e) {
+            showFormError('Could not read that file.', null);
+          }
+          return;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          showFormError('That .torrent file is larger than 10 MB.', null);
+          return;
+        }
+        torrentBtn.disabled = true;
+        torrentBtn.textContent = 'Uploading…';
+        try {
+          var res = await fetch('/api/vault/torrents', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/x-bittorrent', Accept: 'application/json' },
+            body: file,
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) {
+            var msg = (data && data.error && data.error.message) || 'Could not upload that .torrent file.';
+            showFormError(msg, null);
+          } else {
+            announce(data.duplicate ? 'Already in your vault.' : 'Torrent added. Finding peers…', 'good');
+            refreshAll();
+          }
+        } catch (e) {
+          showFormError('Could not upload that .torrent file.', null);
+        } finally {
+          torrentBtn.disabled = false;
+          torrentBtn.textContent = 'Upload .torrent / .txt';
+        }
+      });
+    }
     $('formRetry').addEventListener('click', function () {
       if (state.formErrorRetry) state.formErrorRetry();
     });

@@ -5,6 +5,7 @@
 // the same source shape as openVaultSource in fetch.js, so the worker can pump
 // it into the normal private vault upload path.
 
+const crypto = require('crypto');
 const { VaultError } = require('./errors');
 const { sanitizeFilename } = require('./fetch');
 
@@ -416,9 +417,110 @@ async function openMagnetSource(options = {}) {
   };
 }
 
+// Minimal bencode decoder that records the exact byte slice of the top-level
+// `info` dictionary so we can compute the canonical BitTorrent v1 info-hash
+// (SHA-1 of the raw bencoded `info` bytes) with zero external dependencies.
+function decodeBencode(buf, offset = 0, capture = null) {
+  if (offset >= buf.length) throw new Error('Unexpected end of bencode data');
+  const ch = buf[offset];
+  if (ch === 0x69) { // 'i' integer
+    const end = buf.indexOf(0x65, offset + 1); // 'e'
+    if (end < 0) throw new Error('Unterminated bencode integer');
+    const num = Number(buf.toString('ascii', offset + 1, end));
+    if (!Number.isFinite(num)) throw new Error('Invalid bencode integer');
+    return { value: num, next: end + 1 };
+  }
+  if (ch === 0x6c) { // 'l' list
+    const list = [];
+    let pos = offset + 1;
+    while (pos < buf.length && buf[pos] !== 0x65) {
+      const item = decodeBencode(buf, pos);
+      list.push(item.value);
+      pos = item.next;
+    }
+    if (pos >= buf.length) throw new Error('Unterminated bencode list');
+    return { value: list, next: pos + 1 };
+  }
+  if (ch === 0x64) { // 'd' dict
+    const dict = Object.create(null);
+    let pos = offset + 1;
+    while (pos < buf.length && buf[pos] !== 0x65) {
+      const keyRes = decodeBencode(buf, pos);
+      if (!Buffer.isBuffer(keyRes.value)) throw new Error('Bencode dict key must be bytes');
+      const key = keyRes.value.toString('utf8');
+      const valStart = keyRes.next;
+      const valRes = decodeBencode(buf, valStart);
+      if (capture && offset === 0 && key === 'info') {
+        capture.infoStart = valStart;
+        capture.infoEnd = valRes.next;
+      }
+      dict[key] = valRes.value;
+      pos = valRes.next;
+    }
+    if (pos >= buf.length) throw new Error('Unterminated bencode dict');
+    return { value: dict, next: pos + 1 };
+  }
+  if (ch >= 0x30 && ch <= 0x39) { // byte string
+    const colon = buf.indexOf(0x3a, offset); // ':'
+    if (colon < 0) throw new Error('Unterminated bencode string length');
+    const len = Number(buf.toString('ascii', offset, colon));
+    if (!Number.isInteger(len) || len < 0 || colon + 1 + len > buf.length) {
+      throw new Error('Invalid bencode string length');
+    }
+    const start = colon + 1;
+    return { value: buf.subarray(start, start + len), next: start + len };
+  }
+  throw new Error('Invalid bencode token');
+}
+
+function torrentBufferToMagnet(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 16) return null;
+  const capture = { infoStart: -1, infoEnd: -1 };
+  let root;
+  try {
+    root = decodeBencode(buf, 0, capture).value;
+  } catch {
+    return null;
+  }
+  if (!root || typeof root !== 'object' || capture.infoStart < 0 || capture.infoEnd <= capture.infoStart) {
+    return null;
+  }
+  const infoSlice = buf.subarray(capture.infoStart, capture.infoEnd);
+  const hash = crypto.createHash('sha1').update(infoSlice).digest('hex');
+  const info = root.info || {};
+  const rawName = info['name.utf-8'] || info.name;
+  const name = Buffer.isBuffer(rawName) ? rawName.toString('utf8').replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+
+  const trackers = [];
+  const seen = new Set();
+  const addTr = (val) => {
+    if (!Buffer.isBuffer(val)) return;
+    const s = val.toString('utf8').trim();
+    if (!s || seen.has(s) || !/^(udp|https?|wss?):\/\//i.test(s)) return;
+    seen.add(s);
+    trackers.push(s);
+  };
+  addTr(root.announce);
+  if (Array.isArray(root['announce-list'])) {
+    for (const tier of root['announce-list']) {
+      if (Array.isArray(tier)) tier.forEach(addTr);
+      else addTr(tier);
+    }
+  }
+
+  let magnet = `magnet:?xt=urn:btih:${hash}`;
+  if (name) magnet += `&dn=${encodeURIComponent(name)}`;
+  for (const tr of trackers.slice(0, 20)) {
+    if (magnet.length + tr.length + 10 > 4000) break;
+    magnet += `&tr=${encodeURIComponent(tr)}`;
+  }
+  return { url: magnet, hash, name, trackers };
+}
+
 module.exports = {
   openMagnetSource,
   parseMagnet,
+  torrentBufferToMagnet,
   isMagnetUrl,
   isTorrentUrl,
   mergeTrackers,

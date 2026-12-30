@@ -184,6 +184,23 @@ test('magnet parser supports v1 hex, v1 base32, v2 btmh, hybrid, trackers, and w
   assert.equal(isTorrentUrl('https://example.com/downloads/movie.mp4'), false);
 });
 
+test('torrentBufferToMagnet extracts info-hash, name, and trackers from bencoded .torrent', () => {
+  const crypto = require('crypto');
+  const { torrentBufferToMagnet } = require('../src/vault/magnet');
+  const bstr = (s) => `${Buffer.byteLength(s)}:${s}`;
+  const infoRaw = `d${bstr('length')}i1234e${bstr('name')}${bstr('demo.mp4')}${bstr('piece length')}i16384e${bstr('pieces')}${bstr('01234567890123456789')}e`;
+  const torrent = Buffer.from(`d${bstr('announce')}${bstr('udp://tracker.example:1337/announce')}${bstr('announce-list')}ll${bstr('https://t2.example/announce')}ee${bstr('info')}${infoRaw}e`, 'binary');
+  const expectedHash = crypto.createHash('sha1').update(Buffer.from(infoRaw, 'binary')).digest('hex');
+
+  const res = torrentBufferToMagnet(torrent);
+  assert.ok(res);
+  assert.equal(res.hash, expectedHash);
+  assert.equal(res.name, 'demo.mp4');
+  assert.deepEqual(res.trackers, ['udp://tracker.example:1337/announce', 'https://t2.example/announce']);
+  assert.ok(res.url.startsWith(`magnet:?xt=urn:btih:${expectedHash}`));
+  assert.equal(torrentBufferToMagnet(Buffer.from('not a torrent')), null);
+});
+
 test('worker uploads a magnet transfer and keeps the title from the link', async () => {
   const { db, queue } = freshEnv();
   db.createUser('alice', 'alice@example.com', 'x', 'owner-a');

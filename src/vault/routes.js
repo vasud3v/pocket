@@ -14,7 +14,7 @@ const usage = require('./usage');
 const queue = require('./queue');
 const tickets = require('./tickets');
 const { VaultError } = require('./errors');
-const { parseMagnet, isMagnetUrl, maskMagnet } = require('./magnet');
+const { parseMagnet, isMagnetUrl, maskMagnet, torrentBufferToMagnet } = require('./magnet');
 
 function backend() { return require('../dbAdapter'); }
 
@@ -185,6 +185,57 @@ function register(app) {
     if (result.duplicate) {
       return res.status(200).json({
         duplicate: true, reason: result.duplicateReason,
+        transfer: publicTransfer(result.transfer),
+        item: result.item,
+      });
+    }
+    return res.status(202).json({
+      transfer: publicTransfer(result.transfer),
+      item: result.item,
+    });
+  }));
+
+  const readTorrentRaw = express.raw({
+    type: ['application/x-bittorrent', 'application/octet-stream'],
+    limit: '10mb',
+  });
+
+  router.post('/torrents', requireVaultUser, (req, res, next) => {
+    readTorrentRaw(req, res, err => {
+      if (!err) return next();
+      if (err.type === 'entity.too.large') {
+        return vaultError(res, 413, 'too_large', 'That .torrent file is larger than 10 MB.');
+      }
+      return next(err);
+    });
+  }, wrap(async (req, res) => {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length < 16) {
+      return vaultError(res, 400, 'invalid_url', 'Upload a valid .torrent file.');
+    }
+    const converted = torrentBufferToMagnet(buf);
+    if (!converted || !converted.url) {
+      return vaultError(res, 400, 'invalid_url', 'Could not read that .torrent file.');
+    }
+    const db = backend();
+    const liveItem = await db.vaultGetItemLiveBySource(req.vaultOwner, 'url', converted.url);
+    if (liveItem) {
+      const live = await db.vaultGetLiveTransferForItem(liveItem.id);
+      if (live) {
+        return res.status(200).json({ duplicate: true, reason: 'live_source', transfer: publicTransfer(live), item: liveItem });
+      }
+    }
+    const gate = await usage.assertCanStartTransfer(req.vaultOwner);
+    if (!gate.ok) return vaultError(res, ERROR_STATUS[gate.code] || 403, gate.code, gate.message);
+    const result = await queue.enqueueTransfer({
+      owner: req.vaultOwner,
+      url: converted.url,
+      name: converted.name || null,
+    });
+    if (result.duplicate) {
+      return res.status(200).json({
+        duplicate: true,
+        reason: result.duplicateReason,
         transfer: publicTransfer(result.transfer),
         item: result.item,
       });
