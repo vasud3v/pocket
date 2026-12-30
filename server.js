@@ -1816,6 +1816,28 @@ app.get('/user/logout.php', asyncRoute(async (req, res) => {
   res.type('text/plain; charset=utf-8').send('Logged out.');
 }));
 
+app.post('/user/delete-account.php', asyncRoute(async (req, res) => {
+  if (!req.user) {
+    return res.status(401).type('text/plain; charset=utf-8').send('Sign in to delete your account.');
+  }
+  const password = req.body && req.body.password;
+  if (!password) {
+    return res.status(400).type('text/plain; charset=utf-8').send('Password is required.');
+  }
+  try {
+    await auth.deleteAccount(req, res, req.user, password);
+  } catch (err) {
+    if (err && err.code === 'invalid_password') {
+      return res.status(401).type('text/plain; charset=utf-8').send(err.message || 'Wrong password.');
+    }
+    if (err && err.code === 'forbidden') {
+      return res.status(403).type('text/plain; charset=utf-8').send(err.message || 'Not allowed.');
+    }
+    throw err;
+  }
+  res.type('text/plain; charset=utf-8').send('Account deleted.');
+}));
+
 /* ------------------------------ 404 & boot ------------------------------ */
 
 function notFound(req, res) {

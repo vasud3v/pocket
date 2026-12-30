@@ -115,8 +115,36 @@ async function authenticate(username, password) {
   return user;
 }
 
+async function deleteAccount(req, res, user, password) {
+  if (!user) {
+    const err = new Error('Not signed in.');
+    err.code = 'not_authenticated';
+    throw err;
+  }
+  if (user.role === 'admin') {
+    const err = new Error('Administrator accounts cannot be deleted here.');
+    err.code = 'forbidden';
+    throw err;
+  }
+  const pw = password === undefined || password === null ? '' : String(password);
+  if (!pw) {
+    const err = new Error('Password is required.');
+    err.code = 'invalid_password';
+    throw err;
+  }
+  if (!verifyPassword(pw, user.password_hash)) {
+    const err = new Error('Wrong password.');
+    err.code = 'invalid_password';
+    throw err;
+  }
+  const { deleteUserCompletely } = require('./adminApi');
+  await deleteUserCompletely(req, user);
+  await endSession(req, res);
+  return { ok: true };
+}
+
 module.exports = {
   SESSION_COOKIE, USERHASH_COOKIE,
   startSession, endSession, rotateSession, sessionMiddleware,
-  registerUser, authenticate,
+  registerUser, authenticate, deleteAccount,
 };

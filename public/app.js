@@ -1279,6 +1279,14 @@
       <section class="library-card settings-card" id="api-tools">
         <div class="library-head"><div><h2>ShareX &amp; API tokens</h2><p>Create a revocable token and send it as <code>Authorization: Bearer …</code> (or <code>X-API-Key</code>) to <code>/user/api.php</code>.</p></div></div>
         <div id="api-token-tools" class="token-tools" data-state="loading"><p class="muted">Loading API token options…</p></div>
+      </section>
+      <section class="library-card settings-card" id="delete-account-card">
+        <div class="library-head"><div><h2>Delete account</h2><p>This removes your account and all of its files, albums, sessions, and tokens. This cannot be undone.</p></div></div>
+        <div class="field-group">
+          <label class="field-label" for="delete-account-password">Password</label>
+          <input class="field" id="delete-account-password" type="password" autocomplete="current-password" placeholder="Enter your password to confirm">
+        </div>
+        <button class="button button-danger" type="button" id="delete-account-button">Delete my account</button>
       </section>`;
     return shell('settings', content);
   }
@@ -1318,6 +1326,35 @@
             }
           });
         }
+      }
+      const deleteButton = $('#delete-account-button');
+      const deletePassword = $('#delete-account-password');
+      if (deleteButton && deletePassword) {
+        deleteButton.onclick = async () => {
+          const password = deletePassword.value;
+          if (!password) {
+            toast('Enter your password to delete your account.', 'error');
+            return;
+          }
+          if (!window.confirm('Delete your account and all of its files? This cannot be undone.')) return;
+          deleteButton.disabled = true;
+          try {
+            const response = await fetch('/user/delete-account.php', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({ password }),
+            });
+            if (!response.ok) {
+              const body = (await response.text()).trim();
+              throw new Error(friendlyServerMessage(body, response) || 'Could not delete your account.');
+            }
+            location.assign('/user/login.php');
+          } catch (error) {
+            deleteButton.disabled = false;
+            toast(messageForError(error, 'Could not delete your account.'), 'error');
+          }
+        };
       }
       initToolsPage();
     } catch (error) {

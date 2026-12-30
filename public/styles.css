@@ -1614,6 +1614,8 @@ button:disabled { cursor:not-allowed; opacity:.62; }
 .button-primary:hover { border-color:#285f69; background:#326f7a; color:#fff; }
 .button-dark { border-color:#294f58; background:#294f58; color:#fff; }
 .button-dark:hover { border-color:#1f4149; background:#1f4149; color:#fff; }
+.button-danger { border-color:#8a1f1f; background:#8a1f1f; color:#fff; }
+.button-danger:hover { border-color:#6f1717; background:#6f1717; color:#fff; }
 .button-quiet { border-color:#9ab8bd; background:rgba(255,255,255,.7); color:#294f58; }
 .button-quiet:hover { background:#e9f3f4; }
 .button-small { padding-inline:12px; }

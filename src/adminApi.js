@@ -592,4 +592,4 @@ function register(app) {
   });
 }
 
-module.exports = { register, purgeFiles, TABLE_KEYS };
+module.exports = { register, purgeFiles, deleteUserCompletely, TABLE_KEYS };
