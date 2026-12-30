@@ -518,6 +518,68 @@
     } catch { /* the panel is progressive enhancement */ }
   }
 
+  function isMpegTsSource(video) {
+    if (!video || video.hasAttribute('data-hls')) return false;
+    const file = String(video.dataset.mwpFile || '').toLowerCase();
+    const orig = String(video.dataset.originalName || '').toLowerCase();
+    const mime = String(video.dataset.mime || '').toLowerCase();
+    if (mime === 'video/mp2t' || mime === 'video/mpeg2-ts' || mime === 'video/ts') return true;
+    if (/\.(ts|mts|m2ts)$/i.test(file) || /\.(ts|mts|m2ts)$/i.test(orig)) return true;
+    const src = String(video.getAttribute('src') || video.src || '').split(/[?#]/)[0];
+    if (/\.(ts|mts|m2ts)$/i.test(src)) return true;
+    const srcEl = video.querySelector('source');
+    if (srcEl) {
+      const sType = String(srcEl.getAttribute('type') || '').toLowerCase();
+      const sUrl = String(srcEl.getAttribute('src') || '').split(/[?#]/)[0];
+      if (sType === 'video/mp2t' || /\.(ts|mts|m2ts)$/i.test(sUrl)) return true;
+    }
+    return false;
+  }
+
+  function resolveMpegTsUrl(video) {
+    const attrSrc = video.getAttribute('src');
+    if (attrSrc && !attrSrc.startsWith('blob:')) return attrSrc;
+    const srcEl = video.querySelector('source[src]');
+    if (srcEl) return srcEl.getAttribute('src');
+    const propSrc = video.src || '';
+    return propSrc && !propSrc.startsWith('blob:') ? propSrc : '';
+  }
+
+  function attachMpegTsPlayer(video) {
+    if (!video || video._mwpMpegTs) return false;
+    if (!isMpegTsSource(video)) return false;
+    if (!window.mpegts || typeof window.mpegts.isSupported !== 'function' || !window.mpegts.isSupported()) {
+      return false;
+    }
+    const url = resolveMpegTsUrl(video);
+    if (!url) return false;
+    try {
+      const player = window.mpegts.createPlayer({
+        type: 'mpegts',
+        url,
+        isLive: false,
+        hasAudio: true,
+        hasVideo: true,
+      }, {
+        enableWorker: true,
+        enableStashBuffer: true,
+        stashInitialSize: 512 * 1024,
+        lazyLoad: true,
+        lazyLoadMaxDuration: 180,
+      });
+      player.attachMediaElement(video);
+      player.load();
+      player.on(window.mpegts.Events.ERROR, (errType, errDetail) => {
+        console.warn('[player] mpegts.js error:', errType, errDetail);
+      });
+      video._mwpMpegTs = player;
+      return true;
+    } catch (err) {
+      console.warn('[player] mpegts.js init failed:', err && err.message || err);
+      return false;
+    }
+  }
+
   function init(video) {
     if (!video || !window.Plyr) return null;
     if (video._mwpPlyr) return video._mwpPlyr;
@@ -527,7 +589,9 @@
       video._mwpPlyr = plyr;
       video.dataset.plyr = '1';
       plyr.__vcChrome = buildChrome(plyr, video);
-      attachHlsPlayer(video, plyr);
+      if (!attachMpegTsPlayer(video)) {
+        attachHlsPlayer(video, plyr);
+      }
       if (window.MewTimeline) window.MewTimeline.attach(video);
       wireLoopSection(plyr);
       applyStoryboardPoster(video);
@@ -552,6 +616,15 @@
     if (!video) return;
     try { if (video._mwpHls) video._mwpHls.destroy(); } catch { /* already gone */ }
     video._mwpHls = null;
+    try {
+      if (video._mwpMpegTs) {
+        video._mwpMpegTs.pause();
+        video._mwpMpegTs.unload();
+        video._mwpMpegTs.detachMediaElement();
+        video._mwpMpegTs.destroy();
+      }
+    } catch { /* already gone */ }
+    video._mwpMpegTs = null;
     try { if (video._mwpPlyr) video._mwpPlyr.destroy(); } catch { /* already gone */ }
     video._mwpPlyr = null;
     try { if (window.MewTimeline && window.MewTimeline.detach) window.MewTimeline.detach(video); } catch { /* optional */ }

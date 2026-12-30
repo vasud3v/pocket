@@ -1935,6 +1935,10 @@
       media = document.createElement('video');
       media.className = 'plyr-player';
       if (file && file.name) media.dataset.mwpFile = file.name;
+      if (file && file.mime) media.dataset.mime = file.mime;
+      if (file && (file.originalName || file.original_name)) {
+        media.dataset.originalName = file.originalName || file.original_name;
+      }
       media.setAttribute('playsinline', '');
       media.setAttribute('controls', '');
       media.setAttribute('preload', 'metadata');
@@ -2060,7 +2064,9 @@
           try { window.MewTimeline.attach(media); } catch (e) { /* optional */ }
         }
       }
-      try { media.load(); } catch (e) { /* noop */ }
+      if (!media._mwpMpegTs && !media._mwpHls) {
+        try { media.load(); } catch (e) { /* noop */ }
+      }
 
       // If a browser allows autoplay we can start even before metadata arrives.
       if (!ticket.expiresAt) scheduleTicketRefresh(token);
@@ -2128,7 +2134,9 @@
       }
       media.addEventListener('loadedmetadata', onLoaded);
       media.src = ticket.url;
-      try { media.load(); } catch (e) { /* noop */ }
+      if (!media._mwpMpegTs && !media._mwpHls) {
+        try { media.load(); } catch (e) { /* noop */ }
+      }
     }).catch(function (err) {
       if (token !== player.seq) return;
       showPlayerError(describeError(err, 'player'), true);
