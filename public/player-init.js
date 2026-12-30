@@ -14,7 +14,7 @@
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   const QUALITY_PREF_KEY = 'mwp_quality';
-  const ICON_SPRITE = '/vendor/plyr-lucide.svg?v=2';
+  const ICON_SPRITE = '/vendor/plyr-lucide.svg?v=b53efbf51de9';
   const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
   function getSavedQuality() {

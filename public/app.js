@@ -1081,13 +1081,13 @@
 
     const topArtwork = document.createElement('img');
     topArtwork.className = `legacy-artwork top-left-waifu ${suffix}`;
-    topArtwork.src = '/assets/waifu/top-left/peeking-brunette.webp';
+    topArtwork.src = '/assets/waifu/top-left/peeking-brunette.webp?v=244a1a313c17';
     topArtwork.alt = '';
     topArtwork.setAttribute('aria-hidden', 'true');
 
     const bottomArtwork = document.createElement('img');
     bottomArtwork.className = `legacy-artwork bottom-right-waifu ${suffix}`;
-    bottomArtwork.src = '/assets/catbox-qts/1363382418078.png';
+    bottomArtwork.src = '/assets/catbox-qts/1363382418078.png?v=3bfcef1df002';
     bottomArtwork.alt = '';
     bottomArtwork.setAttribute('aria-hidden', 'true');
 
@@ -1105,7 +1105,7 @@
 
     const brandHero = document.createElement('header');
     brandHero.className = 'home-brand-hero';
-    brandHero.innerHTML = `<h1 class="home-brand-title"><a class="home-brand-wordmark" href="/" aria-label="MewPocket home"><img class="home-brand-symbol" src="/assets/mewpocket.svg" width="64" height="64" alt=""><span>Mew<span class="home-brand-accent">Pocket</span></span></a></h1>`;
+    brandHero.innerHTML = `<h1 class="home-brand-title"><a class="home-brand-wordmark" href="/" aria-label="MewPocket home"><img class="home-brand-symbol" src="/assets/mewpocket.svg?v=1576f9cbf2fe" width="64" height="64" alt=""><span>Mew<span class="home-brand-accent">Pocket</span></span></a></h1>`;
     main.prepend(brandHero);
 
     mountArtworks('home');
@@ -1114,7 +1114,7 @@
   async function initArtworkRotation(corners) {
     let manifest;
     try {
-      const response = await fetch('/assets/waifu/manifest.json', { signal: AbortSignal.timeout(5000) });
+      const response = await fetch('/assets/waifu/manifest.json?v=25812770d20b', { signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw new Error(`Artwork manifest returned ${response.status}`);
       manifest = await response.json();
     } catch (error) {
@@ -1569,7 +1569,7 @@
   }
   function registerMediaWorker() {
     if (!('serviceWorker' in navigator)) return;
-    try { navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {}); } catch { /* unsupported */ }
+    try { navigator.serviceWorker.register('/sw', { scope: '/' }).catch(() => {}); } catch { /* unsupported */ }
   }
   registerMediaWorker();
   ['focusin', 'touchstart'].forEach(type => {

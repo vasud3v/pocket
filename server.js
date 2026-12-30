@@ -301,6 +301,17 @@ app.use(express.static(path.join(__dirname, 'public'), {
   },
 }));
 
+// Service worker at an extensionless URL. Cloudflare's static-asset cache rule
+// rewrites Cache-Control on *.js to a 4-hour browser TTL, which would let an old
+// worker linger after a deploy. /sw is dynamic and always no-store, so the
+// browser checks for updates on every load; /sw.js stays as a migration alias.
+app.get('/sw', (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-transform');
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(path.join(__dirname, 'public', 'sw.js'));
+});
+
 // Operator console and its API. Registered before the generic catch-all so
 // /admin resolves to the console instead of the public SPA shell. There is one
 // admin console on the hub; spokes do not expose one.
@@ -1659,7 +1670,7 @@ ${pending ? `<script nonce="${scriptNonce}">
     video.addEventListener(ev,function(){if(stallTimer){clearTimeout(stallTimer);stallTimer=null;}});
   });
 })();
-if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(){});}
+if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw',{scope:'/'}).catch(function(){});}
 document.addEventListener('DOMContentLoaded',function(){
   if(window.MewPlayer){
     window.MewPlayer.scan(document);
