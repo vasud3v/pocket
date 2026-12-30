@@ -645,24 +645,28 @@ function register(app) {
     const knownKeys = new Set();
     if (url && key) {
       const hdrs = { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' };
-      const [filesRes, activeRes, pendingRes] = await Promise.all([
+      const [filesRes, pendingRes, activeXferRes] = await Promise.all([
         fetch(`${url}/rest/v1/files?select=object_key&object_key=like.vault/*&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
-        fetch(`${url}/rest/v1/vault_transfers?select=id&state=in.(queued,fetching,uploading,finalizing)&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
-        fetch(`${url}/rest/v1/vault_transfer_files?select=transfer_id,object_key&state=eq.pending&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+        fetch(`${url}/rest/v1/vault_transfer_files?select=object_key,transfer_id&state=eq.pending&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+        fetch(`${url}/rest/v1/vault_transfers?select=id&state=in.(queued,fetching,uploading,finalizing)&limit=1000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
       ]);
       if (!filesRes.ok) throw new Error(`Supabase files query failed: HTTP ${filesRes.status}`);
       for (const r of await filesRes.json()) {
         if (r && r.object_key) knownKeys.add(r.object_key);
       }
-      const activeIds = new Set();
-      if (activeRes.ok) {
-        for (const t of await activeRes.json()) {
-          if (t && t.id) activeIds.add(t.id);
+      const activeTransferIds = new Set();
+      if (activeXferRes.ok) {
+        for (const t of await activeXferRes.json()) {
+          if (t && t.id) activeTransferIds.add(t.id);
         }
       }
       if (pendingRes.ok) {
         for (const r of await pendingRes.json()) {
-          if (r && r.object_key && activeIds.has(r.transfer_id)) knownKeys.add(r.object_key);
+          // Only protect pending rows that belong to an actively running transfer;
+          // dead/failed/cancelled transfers must never hide real HF orphans.
+          if (r && r.object_key && activeTransferIds.has(r.transfer_id)) {
+            knownKeys.add(r.object_key);
+          }
         }
       }
     }

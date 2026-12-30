@@ -326,6 +326,7 @@ async function processTransfer(transfer, deps = {}) {
       partSize,
       concurrency: rangeConcurrency,
       idleMs,
+      torrentIdleMs: envInt('VAULT_TORRENT_IDLE_MS', 120000),
       totalMs,
       signal: effectiveSignal,
       resolve: deps.resolve,
@@ -417,7 +418,9 @@ async function readTorrentBuffer(src) {
     if (Number.isFinite(knownTotal) && knownTotal > 0 && typeof db.vaultUpdateItem === 'function') {
       await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: knownTotal })).catch(() => {});
     }
-    await beat({ state: 'uploading', bytesFetched: 0 });
+    if (!(source && source.mode === 'multi')) {
+      await beat({ state: 'uploading', bytesFetched: 0 });
+    }
 
     // Multi-file torrent: download, upload, and delete each file sequentially
     // so runner disk usage stays bounded even for huge multi-video packs.
@@ -496,7 +499,7 @@ async function readTorrentBuffer(src) {
         const fileNote = `File ${i + 1} of ${source.files.length} · ${originalName}`;
         await beat({ state: 'uploading', bytesFetched: cumulativeBytes, statusNote: fileNote });
         const remainingBudget = sourceOpts.maxBytes - cumulativeBytes;
-        if (Number(entry.size) > 0 && remainingBudget > 0 && Number(entry.size) > remainingBudget) {
+        if (Number(entry.size) > 0 && Number(entry.size) > remainingBudget) {
           throw new VaultError('too_large', 'Remaining files exceed the allowed size for this plan.', { retryable: false });
         }
         const ext = extensionOf(originalName);
@@ -531,30 +534,19 @@ async function readTorrentBuffer(src) {
         const fileSize = entryResult.size || entry.size || 0;
         cumulativeBytes += fileSize;
         if (!isLast) {
-          try {
-            await db.recordFile({
-              name: fileName,
-              ownerHash: transfer.owner_hash,
-              originalName,
-              mime,
-              size: fileSize,
-              storage: 'hf',
-              accountId: entryResult.accountId || null,
-              objectKey: entryResult.key || objectKey,
-              status: 'ready',
-              visibility: 'private',
-              vaultItemId: transfer.item_id,
-            });
-          } catch (recErr) {
-            // Never leak a completed HF/S3 object if recording its DB row fails.
-            await removeStoredObject(storage, {
-              storage: 'hf',
-              account_id: entryResult.accountId || null,
-              object_key: entryResult.key || objectKey,
-              size: fileSize,
-            }).catch(() => {});
-            throw recErr;
-          }
+          await db.recordFile({
+            name: fileName,
+            ownerHash: transfer.owner_hash,
+            originalName,
+            mime,
+            size: fileSize,
+            storage: 'hf',
+            accountId: entryResult.accountId || null,
+            objectKey: entryResult.key || objectKey,
+            status: 'ready',
+            visibility: 'private',
+            vaultItemId: transfer.item_id,
+          });
           onBytes(cumulativeBytes);
         } else {
           try { source.close(); } catch { /* ignore */ }
@@ -627,7 +619,7 @@ async function readTorrentBuffer(src) {
 
     try { source.close(); } catch { /* ignore */ }
     const size = result.size || bytesFetched;
-    try { await beat({ bytesFetched: size, state: 'finalizing', statusNote: null }); } catch { /* finalize still checks cancel */ }
+    try { await beat({ bytesFetched: size, state: 'finalizing' }); } catch { /* finalize still checks cancel */ }
     const finalized = await queue.finalizeTransfer({
       transferId, worker: workerId, fileName, ownerHash: transfer.owner_hash,
       originalName, mime, size, objectKey: result.key || objectKey,

@@ -453,14 +453,23 @@ async function openMagnetSource(options = {}) {
             idleTimer = null;
             totalTimer = null;
           };
-          const effectiveIdleMs = options.idleMs !== undefined ? options.idleMs : torrentIdleMs;
+          const effectiveIdleMs = torrentIdleMs || idleMs || 120000;
+          let lastTorrentBytes = Number(torrent.downloaded) || 0;
           const touch = () => {
             if (!effectiveIdleMs) return;
             if (idleTimer) clearTimeout(idleTimer);
-            idleTimer = setTimeout(
-              () => stopStream(new VaultError('source_unavailable', 'Torrent download stalled.', { retryable: true })),
-              effectiveIdleMs,
-            );
+            idleTimer = setTimeout(() => {
+              // On large torrents (8-32 MiB pieces), WebTorrent can be actively
+              // downloading pieces before piece 0 verifies and yields a chunk.
+              // Keep waiting as long as torrent bytes are still arriving.
+              const nowBytes = Number(torrent.downloaded) || 0;
+              if (nowBytes > lastTorrentBytes) {
+                lastTorrentBytes = nowBytes;
+                touch();
+                return;
+              }
+              stopStream(new VaultError('source_unavailable', 'Torrent download stalled.', { retryable: true }));
+            }, effectiveIdleMs);
             if (idleTimer.unref) idleTimer.unref();
           };
           return (async function* () {
@@ -563,14 +572,20 @@ async function openMagnetSource(options = {}) {
     idleTimer = null;
     totalTimer = null;
   };
-  const singleIdleMs = options.idleMs !== undefined ? options.idleMs : torrentIdleMs;
+  const effectiveSingleIdleMs = torrentIdleMs || idleMs || 120000;
+  let lastSingleTorrentBytes = Number(torrent.downloaded) || 0;
   const touch = () => {
-    if (!singleIdleMs) return;
+    if (!effectiveSingleIdleMs) return;
     if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(
-      () => stopStream(new VaultError('source_unavailable', 'Torrent download stalled.', { retryable: true })),
-      singleIdleMs,
-    );
+    idleTimer = setTimeout(() => {
+      const nowBytes = Number(torrent.downloaded) || 0;
+      if (nowBytes > lastSingleTorrentBytes) {
+        lastSingleTorrentBytes = nowBytes;
+        touch();
+        return;
+      }
+      stopStream(new VaultError('source_unavailable', 'Torrent download stalled.', { retryable: true }));
+    }, effectiveSingleIdleMs);
     if (idleTimer.unref) idleTimer.unref();
   };
 
