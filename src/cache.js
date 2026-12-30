@@ -35,13 +35,19 @@
 
 const local = new Map();
 
-const BRIDGE_TIMEOUT_MS = 800;
+const BRIDGE_TIMEOUT_MS = 1500;
 const MIRROR_TTL_MS = 15000;
+const LOCAL_MAX_ENTRIES = Math.max(100, Number(process.env.CACHE_LOCAL_MAX_ENTRIES) || 5000);
+const LOCAL_MAX_TTL_MS = Math.max(1000, Number(process.env.CACHE_LOCAL_MAX_TTL_MS) || 5 * 60 * 1000);
 const BREAKER_FAILURES = 2;
 const BREAKER_COOLDOWN_MS = 30_000;
 
 let consecutiveFailures = 0;
 let remoteDownUntil = 0;
+let localHits = 0;
+let remoteHits = 0;
+let misses = 0;
+let evictions = 0;
 
 function upstash() {
   return Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
@@ -127,32 +133,60 @@ function cleanLocal(key) {
   const entry = local.get(key);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) { local.delete(key); return null; }
+  // Refresh insertion order so frequently read keys stay in the L1 cache.
+  local.delete(key);
+  local.set(key, entry);
   return entry.value;
 }
 
+function setLocal(key, entry) {
+  if (local.has(key)) local.delete(key);
+  while (local.size >= LOCAL_MAX_ENTRIES) {
+    const oldest = local.keys().next().value;
+    if (oldest === undefined) break;
+    local.delete(oldest);
+    evictions += 1;
+  }
+  local.set(key, entry);
+}
+
 function mirror(key, value) {
-  local.set(key, { value, expiresAt: Date.now() + MIRROR_TTL_MS });
+  setLocal(key, { value, expiresAt: Date.now() + MIRROR_TTL_MS });
 }
 
 async function get(key) {
   // Local first: the hot path for a player pulling many ranges out of one file.
   const cached = cleanLocal(key);
-  if (cached !== null) return cached;
-  if (!remoteReady()) return null;
+  if (cached !== null) {
+    localHits += 1;
+    return cached;
+  }
+  if (!remoteReady()) {
+    misses += 1;
+    return null;
+  }
   try {
     const value = decode(await command(['GET', key]));
     noteRemote(true);
-    if (value !== null) mirror(key, value);
+    if (value !== null) {
+      remoteHits += 1;
+      mirror(key, value);
+    } else {
+      misses += 1;
+    }
     return value;
   } catch {
     noteRemote(false);
+    misses += 1;
     return null;
   }
 }
 
 async function set(key, value, ttlSeconds = 0) {
-  const expiresAt = ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : Infinity;
-  local.set(key, { value, expiresAt });
+  const localTtlMs = ttlSeconds > 0
+    ? Math.min(ttlSeconds * 1000, LOCAL_MAX_TTL_MS)
+    : LOCAL_MAX_TTL_MS;
+  setLocal(key, { value, expiresAt: Date.now() + localTtlMs });
   if (!remoteReady()) return value;
   try {
     const serialized = JSON.stringify(value);
@@ -219,7 +253,7 @@ async function incr(key, windowSeconds = 1) {
   const now = Date.now();
   const entry = local.get(key);
   if (!entry || entry.windowEnd <= now) {
-    local.set(key, { value: 0, windowEnd: now + windowSeconds * 1000, expiresAt: now + windowSeconds * 1000 });
+    setLocal(key, { value: 0, windowEnd: now + windowSeconds * 1000, expiresAt: now + windowSeconds * 1000 });
   }
   const next = local.get(key);
   next.value += 1;
@@ -235,7 +269,20 @@ function backend() {
 // Exposed for /api/metrics: operators need to see whether the shared cache is
 // actually carrying traffic or the breaker is holding it open.
 function health() {
-  return { backend: backend(), remoteReady: remoteReady(), failures: consecutiveFailures };
+  const total = localHits + remoteHits + misses;
+  const hitRate = total > 0 ? Number(((localHits + remoteHits) / total).toFixed(4)) : null;
+  return {
+    backend: backend(),
+    remoteReady: remoteReady(),
+    failures: consecutiveFailures,
+    localSize: local.size,
+    localMax: LOCAL_MAX_ENTRIES,
+    localHits,
+    remoteHits,
+    misses,
+    evictions,
+    hitRate,
+  };
 }
 
 module.exports = { get, set, del, incr, lock, unlock, configured, backend, health };
