@@ -798,22 +798,25 @@
       var etaPart = (total != null && bps > 0 && total > t.bytesFetched)
         ? formatEta((total - t.bytesFetched) / bps)
         : '';
+      var fileNote = (t.errorMessage && /^File \d+ of \d+/.test(t.errorMessage)) ? t.errorMessage : '';
+      var sizeText = '';
       if (total != null && t.bytesFetched >= total && (t.state === 'uploading' || t.state === 'finalizing')) {
-        refs.metaLeft.textContent = formatBytes(total) + ' downloaded · Finishing upload to storage…';
+        sizeText = formatBytes(total) + ' downloaded · Finishing upload to storage…';
         refs.metaRight.textContent = '100%';
       } else if (total != null) {
-        refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' of ' + formatBytes(total);
+        sizeText = formatBytes(t.bytesFetched) + ' of ' + formatBytes(total);
         refs.metaRight.textContent = [Math.round(pct * 100) + '%', speedPart, etaPart].filter(Boolean).join(' · ');
       } else if (t.bytesFetched > 0) {
-        refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' downloaded';
+        sizeText = formatBytes(t.bytesFetched) + ' downloaded';
         refs.metaRight.textContent = speedPart;
       } else if (t.state === 'queued') {
-        refs.metaLeft.textContent = 'Waiting in queue…';
+        sizeText = 'Waiting in queue…';
         refs.metaRight.textContent = '';
       } else {
-        refs.metaLeft.textContent = 'Finding peers & starting…';
+        sizeText = 'Finding peers & starting…';
         refs.metaRight.textContent = '';
       }
+      refs.metaLeft.textContent = fileNote ? (fileNote + ' — ' + sizeText) : sizeText;
     }
   }
 
@@ -892,13 +895,20 @@
       if (!Array.isArray(rows)) rows = [];
       var next = rows.map(normaliseTransfer);
       var hadActive = state.transfers.some(isActiveTransfer);
+      var prevFileNotes = {};
+      state.transfers.forEach(function (t) {
+        if (t.errorMessage && /^File \d+ of \d+/.test(t.errorMessage)) prevFileNotes[t.id] = t.errorMessage;
+      });
       state.transfers = next;
       hideError('transfersError');
       renderTransfers();
 
       var hasActive = next.some(isActiveTransfer);
-      if (hadActive && !hasActive) {
-        // Something finished — bring the library and usage up to date.
+      var fileAdvanced = next.some(function (t) {
+        return t.errorMessage && /^File \d+ of \d+/.test(t.errorMessage) && prevFileNotes[t.id] && prevFileNotes[t.id] !== t.errorMessage;
+      });
+      if ((hadActive && !hasActive) || fileAdvanced) {
+        // Something finished (or the next file in a pack started) — update the library.
         refreshLibrarySilently();
         loadUsage(true);
       }

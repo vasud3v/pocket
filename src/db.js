@@ -1333,6 +1333,7 @@ function vaultHeartbeatTransfer(id, worker, leaseUntil, patch = {}) {
   const values = [leaseUntil, Date.now()];
   if (patch.bytesFetched !== undefined) { sets.push('bytes_fetched = ?'); values.push(Math.max(0, Number(patch.bytesFetched) || 0)); }
   if (patch.state !== undefined) { sets.push('state = ?'); values.push(patch.state); }
+  if (patch.statusNote !== undefined) { sets.push('error_message = ?'); values.push(patch.statusNote); }
   values.push(id, worker);
   const r = getDb().prepare(`UPDATE vault_transfers SET ${sets.join(', ')} WHERE id = ? AND lease_owner = ?`).run(...values);
   return r.changes;

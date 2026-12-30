@@ -1100,7 +1100,11 @@ async function vaultHeartbeatTransfer(id, worker, leaseUntil, patchData = {}) {
     p_bytes_fetched: patchData.bytesFetched === undefined ? null : Math.max(0, Number(patchData.bytesFetched) || 0),
     p_state: patchData.state === undefined ? null : patchData.state,
   });
-  return result === true || Number(result) > 0;
+  const ok = result === true || Number(result) > 0;
+  if (ok && patchData.statusNote !== undefined) {
+    await patch('vault_transfers', { id: `eq.${id}`, lease_owner: `eq.${worker}` }, { error_message: patchData.statusNote }).catch(() => {});
+  }
+  return ok;
 }
 
 async function vaultCancelTransfer(id, ownerHash) {

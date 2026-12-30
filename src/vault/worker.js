@@ -431,6 +431,8 @@ async function readTorrentBuffer(src) {
         const entry = source.files[i];
         const isLast = i === source.files.length - 1;
         const originalName = entry.filename || `file-${i + 1}`;
+        const fileNote = `File ${i + 1} of ${source.files.length} · ${originalName}`;
+        await beat({ state: 'uploading', bytesFetched: cumulativeBytes, statusNote: fileNote });
         const ext = extensionOf(originalName);
         const fileName = await uniqueFileName(db, ext);
         const fileId = crypto.randomUUID();
