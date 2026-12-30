@@ -578,6 +578,7 @@
       sourceUrl: t.sourceUrl || t.source_url || null,
       requestedName: t.requestedName || t.requested_name || null,
       maxBytes: num(t.maxBytes, t.max_bytes),
+      totalBytes: num(t.totalBytes, t.total_bytes),
       reservedBytes: num(t.reservedBytes, t.reserved_bytes),
       state: String(t.state || t.status || 'queued').toLowerCase(),
       bytesFetched: num(t.bytesFetched, t.bytes_fetched) || 0,
@@ -613,9 +614,11 @@
   }
 
   function transferProgress(t) {
-    var max = t.maxBytes;
+    // Use the real discovered file size, never maxBytes (which is the plan cap
+    // such as 2 GiB or 50 GiB and made progress bars look stuck at 0%).
+    var total = t.totalBytes;
     var fetched = t.bytesFetched || 0;
-    if (max != null && max > 0) return Math.max(0, Math.min(1, fetched / max));
+    if (total != null && total > 0) return Math.max(0, Math.min(1, fetched / total));
     return null;
   }
 
@@ -681,8 +684,20 @@
       refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' saved';
       refs.metaRight.textContent = '';
     } else {
-      refs.metaLeft.textContent = formatBytes(t.bytesFetched) + (t.maxBytes != null ? ' of ' + formatBytes(t.maxBytes) : '');
-      refs.metaRight.textContent = t.maxBytes != null ? Math.round(pct * 100) + '%' : '';
+      var total = t.totalBytes != null && t.totalBytes > 0 ? t.totalBytes : null;
+      if (total != null) {
+        refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' of ' + formatBytes(total);
+        refs.metaRight.textContent = Math.round(pct * 100) + '%';
+      } else if (t.bytesFetched > 0) {
+        refs.metaLeft.textContent = formatBytes(t.bytesFetched) + ' downloaded';
+        refs.metaRight.textContent = '';
+      } else if (t.state === 'queued') {
+        refs.metaLeft.textContent = 'Waiting in queue…';
+        refs.metaRight.textContent = '';
+      } else {
+        refs.metaLeft.textContent = 'Starting download…';
+        refs.metaRight.textContent = '';
+      }
     }
   }
 

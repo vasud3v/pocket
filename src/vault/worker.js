@@ -228,10 +228,17 @@ async function processTransfer(transfer, deps = {}) {
       allowedPorts: deps.allowedPorts,
     };
 
+    // Surface active state immediately (especially for slow servers / magnet
+    // metadata lookups) instead of looking stuck on "Waiting".
+    await beat({ state: 'fetching', bytesFetched: 0 });
     const openSource = isMagnetUrl(transfer.source_url)
       ? (deps.openMagnet || openMagnetSource)
       : openVaultSource;
     source = await openSource(sourceOpts);
+    const knownTotal = Number(source && source.totalSize);
+    if (Number.isFinite(knownTotal) && knownTotal > 0 && typeof db.vaultUpdateItem === 'function') {
+      await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: knownTotal })).catch(() => {});
+    }
     await beat({ state: 'uploading', bytesFetched: 0 });
 
     const originalName = transfer.requested_name || source.filename || 'vault-file';

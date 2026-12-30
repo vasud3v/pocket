@@ -204,7 +204,21 @@ function register(app) {
       const wanted = String(req.query.state).split(',').map(s => s.trim()).filter(Boolean);
       rows = rows.filter(row => wanted.includes(row.state));
     }
-    res.json({ transfers: rows.map(row => publicTransfer(row, full)) });
+    const itemTotals = new Map();
+    const itemIds = [...new Set(rows.map(row => row && row.item_id).filter(Boolean))];
+    await Promise.all(itemIds.map(async (itemId) => {
+      try {
+        const item = await db.vaultGetItem(itemId, req.vaultOwner, { includeDeleted: true });
+        if (item && Number(item.total_bytes) > 0) itemTotals.set(itemId, Number(item.total_bytes));
+      } catch { /* best effort */ }
+    }));
+    res.json({
+      transfers: rows.map(row => {
+        const out = publicTransfer(row, full);
+        if (itemTotals.has(row.item_id)) out.total_bytes = itemTotals.get(row.item_id);
+        return out;
+      }),
+    });
   }));
 
   router.get('/transfers/:id', requireVaultUser, wrap(async (req, res) => {
@@ -214,7 +228,9 @@ function register(app) {
     const item = await db.vaultGetItem(transfer.item_id, req.vaultOwner, { includeDeleted: true });
     const files = await db.vaultListTransferFiles(transfer.id);
     const full = req.query.full === '1';
-    res.json({ transfer: publicTransfer(transfer, full), item, files });
+    const out = publicTransfer(transfer, full);
+    if (item && Number(item.total_bytes) > 0) out.total_bytes = Number(item.total_bytes);
+    res.json({ transfer: out, item, files });
   }));
 
   router.delete('/transfers/:id', requireVaultUser, wrap(async (req, res) => {
