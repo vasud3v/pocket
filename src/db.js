@@ -1680,7 +1680,13 @@ function vaultTakedownItem(id, reason) {
   getDb().prepare('UPDATE vault_transfers SET cancel_requested = 1 WHERE item_id = ?').run(id);
 }
 
-module.exports = {
+function vaultSetFileVisibility(name, ownerHash, visibility) {
+  const next = visibility === 'public' ? 'public' : 'private';
+  getDb().prepare('UPDATE files SET visibility = ? WHERE name = ? AND owner_hash = ?').run(next, name, ownerHash);
+  return getFile(name);
+}
+
+  module.exports = {
   getDb, closeDb,
   createUser, findUserByName, findUserByEmail, findUserByHash, findUserById, setUserRole, setPassword,
   createSession, getSession, destroySession,
@@ -1708,4 +1714,5 @@ module.exports = {
   vaultFinalizeTransfer, vaultFailTransfer, vaultSoftDeleteItem, vaultRestoreItem, vaultTakedownItem,
   vaultGetTransferByIdempotency, vaultGetLiveTransferForItem, vaultStorageBytes, vaultActiveTransferCount,
   vaultEnqueueTransfer, vaultListItemsSince, vaultFilesForItemAll, vaultPurgeItem, vaultTrashItemsOlderThan,
+  vaultSetFileVisibility,
 };

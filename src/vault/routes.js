@@ -411,6 +411,53 @@ function register(app) {
     res.json({ url, expiresAt: ticket ? ticket.exp : now + ttl * 1000 });
   }));
 
+  router.post('/items/:id/publish', requireVaultUser, jsonBody, wrap(async (req, res) => {
+    const db = backend();
+    const item = await db.vaultGetItem(req.params.id, req.vaultOwner, { includeDeleted: true });
+    if (!item || item.deleted_at || item.status === 'takedown') {
+      return vaultError(res, 404, 'not_found', 'Item not found.');
+    }
+    const files = await db.vaultItemFiles(item.id, req.vaultOwner);
+    if (!files || !files.length) {
+      return vaultError(res, 404, 'not_found', 'No ready files to publish.');
+    }
+    const albumShort = String((req.body && req.body.albumShort) || '').trim();
+    let targetAlbum = null;
+    if (albumShort) {
+      targetAlbum = await db.getAlbum(albumShort);
+      if (!targetAlbum || targetAlbum.owner_hash !== req.vaultOwner) {
+        return vaultError(res, 404, 'not_found', 'Album not found.');
+      }
+    }
+    const mediaCache = require('../mediaCache');
+    const published = [];
+    for (const f of files) {
+      await db.vaultSetFileVisibility(f.name, req.vaultOwner, 'public');
+      if (typeof mediaCache.invalidate === 'function') {
+        await Promise.resolve(mediaCache.invalidate(f.name)).catch(() => {});
+      }
+      published.push(f.name);
+    }
+    if (targetAlbum && published.length) {
+      await db.addToAlbum(targetAlbum.short, published);
+    }
+    if (typeof db.vaultEvent === 'function') {
+      await Promise.resolve(db.vaultEvent(req.vaultOwner, {
+        itemId: item.id,
+        type: 'publish',
+        data: { files: published, albumShort: targetAlbum ? targetAlbum.short : null },
+      })).catch(() => {});
+    }
+    const origin = vaultOrigin(process.env);
+    res.json({
+      ok: true,
+      files: published,
+      url: published.length ? `${origin}/files/${encodeURIComponent(published[0])}` : null,
+      albumShort: targetAlbum ? targetAlbum.short : null,
+      albumUrl: targetAlbum ? `${origin}/a/${encodeURIComponent(targetAlbum.short)}` : null,
+    });
+  }));
+
   /* -------------------------------- admin -------------------------------- */
 
   router.post('/admin/membership', requireVaultUser, jsonBody, wrap(async (req, res) => {

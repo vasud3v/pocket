@@ -1391,6 +1391,12 @@ async function vaultTakedownItem(id, reason) {
   await patch('vault_transfers', { item_id: `eq.${id}` }, { cancel_requested: true });
 }
 
+async function vaultSetFileVisibility(name, ownerHash, visibility) {
+  const next = visibility === 'public' ? 'public' : 'private';
+  await patch('files', { name: `eq.${name}`, owner_hash: `eq.${ownerHash}` }, { visibility: next });
+  return getFile(name);
+}
+
 module.exports = {
   getDb: () => null,
   closeDb: async () => {},
@@ -1422,5 +1428,6 @@ module.exports = {
   vaultFinalizeTransfer, vaultFailTransfer, vaultSoftDeleteItem, vaultRestoreItem, vaultTakedownItem,
   vaultGetTransferByIdempotency, vaultGetLiveTransferForItem, vaultStorageBytes, vaultActiveTransferCount,
   vaultEnqueueTransfer, vaultListItemsSince, vaultFilesForItemAll, vaultPurgeItem, vaultTrashItemsOlderThan,
+  vaultSetFileVisibility,
   adminQuery, adminCount, adminDelete, adminUpdate,
 };

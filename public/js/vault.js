@@ -1207,6 +1207,38 @@
       restoreBtn.addEventListener('click', function () { restoreItem(item, restoreBtn); });
       actions.appendChild(restoreBtn);
     } else {
+      if (item.status === 'ready' && item.files && item.files.length) {
+        var pubBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'To album' });
+        pubBtn.addEventListener('click', async function () {
+          try {
+            var dash = await fetch('/api/dashboard', { credentials: 'same-origin', headers: { Accept: 'application/json' } }).then(function (r) { return r.ok ? r.json() : null; });
+            var albums = (dash && Array.isArray(dash.albums)) ? dash.albums : [];
+            if (!albums.length) {
+              announce('Create an album first from the Albums page.', 'bad');
+              return;
+            }
+            var menu = albums.map(function (a, i) { return (i + 1) + '. ' + a.title + ' (' + a.short + ')'; }).join('\n');
+            var choice = window.prompt('This will make “' + item.title + '” PUBLIC and add it to an album.\n\n' + menu + '\n\nEnter number or short code:');
+            if (choice === null) return;
+            var raw = String(choice).trim();
+            var idx = /^\d+$/.test(raw) ? Number(raw) - 1 : -1;
+            var target = (idx >= 0 && albums[idx]) || albums.find(function (a) { return String(a.short).toLowerCase() === raw.toLowerCase(); });
+            if (!target) { announce('Album not found.', 'bad'); return; }
+            pubBtn.disabled = true;
+            var res = await api('/api/vault/items/' + encodeURIComponent(item.id) + '/publish', {
+              method: 'POST',
+              body: JSON.stringify({ albumShort: target.short }),
+            });
+            announce(res && res.albumUrl ? 'Published to “' + target.title + '”.' : 'Published to album.', 'good');
+            refreshAll();
+          } catch (err) {
+            announce((err && err.message) || 'Could not publish to album.', 'bad');
+          } finally {
+            pubBtn.disabled = false;
+          }
+        });
+        actions.appendChild(pubBtn);
+      }
       var trashBtn = el('button', { type: 'button', class: 'btn quiet small', attrs: { 'aria-label': 'Move ' + item.title + ' to trash' } }, [svgIcon('trash')]);
       trashBtn.addEventListener('click', function () { askDelete(item); });
       actions.appendChild(trashBtn);
