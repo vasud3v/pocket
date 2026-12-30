@@ -203,16 +203,69 @@ async function loadWebTorrent() {
   return cachedClient;
 }
 
+const BLOCKED_EXTS = new Set(['exe', 'scr', 'cpl', 'doc', 'docm', 'docx', 'jar', 'bat', 'cmd', 'msi', 'vbs', 'ps1', 'lnk']);
+const JUNK_EXTS = new Set(['nfo', 'url', 'sfv', 'md5', 'sha1', 'diz']);
+const JUNK_NAMES = new Set(['thumbs.db', '.ds_store', 'desktop.ini']);
+const SAMPLE_RE = /(?:^|[\s._\-\/\\])sample(?:[\s._\-]|$)/i;
+const PROMO_RE = /(?:^|[\s._\-\/\\])rarbg(?:[\s._\-]|$)|yify|yts\.mx/i;
+
+function isJunkOrBlockedFile(file, { hasLargeVideo = false } = {}) {
+  const rawName = String((file && file.name) || '');
+  const base = baseName(rawName).toLowerCase();
+  const ext = extensionOfName(base);
+  const size = Number((file && (file.length ?? file.size)) || 0);
+  if (!base || size <= 0) return true;
+  if (BLOCKED_EXTS.has(ext)) return true;
+  if (JUNK_EXTS.has(ext)) return true;
+  if (JUNK_NAMES.has(base)) return true;
+  if (PROMO_RE.test(base) && (ext === 'txt' || ext === 'mp4' || size < 5 * 1024 * 1024)) return true;
+  // Skip tiny sample video clips when a main video (>100 MiB) exists in the torrent.
+  if (hasLargeVideo && size < 25 * 1024 * 1024 && SAMPLE_RE.test(rawName)) return true;
+  return false;
+}
+
+function filterTorrentFiles(files) {
+  const list = Array.isArray(files) ? files.filter(f => f && Number(f.length ?? f.size) > 0) : [];
+  if (!list.length) return [];
+  const hasLargeVideo = list.some(f => {
+    const ext = extensionOfName(baseName(f.name));
+    const size = Number(f.length ?? f.size) || 0;
+    return size > 100 * 1024 * 1024 && ['mp4', 'mkv', 'avi', 'mov', 'webm', 'm4v', 'ts'].includes(ext);
+  });
+  const clean = list.filter(f => !isJunkOrBlockedFile(f, { hasLargeVideo }));
+  // Only fall back to non-blocked files if every file matched the junk filter
+  // (never silently pick blocked executables like .exe/.jar/.bat).
+  if (clean.length) return clean;
+  return list.filter(f => !BLOCKED_EXTS.has(extensionOfName(baseName(f.name))));
+}
+
+function deduplicateFilenames(files) {
+  const seen = new Map();
+  return files.map(f => {
+    const safe = sanitizeFilename(baseName(f.name || 'vault-file'));
+    const lower = safe.toLowerCase();
+    const count = (seen.get(lower) || 0) + 1;
+    seen.set(lower, count);
+    if (count === 1) return { file: f, filename: safe };
+    const dot = safe.lastIndexOf('.');
+    const stem = dot > 0 ? safe.slice(0, dot) : safe;
+    const ext = dot > 0 ? safe.slice(dot) : '';
+    return { file: f, filename: `${stem}-${count}${ext}` };
+  });
+}
+
 function pickFile(files, preferredName) {
-  if (files.length === 1) return files[0];
+  const eligible = filterTorrentFiles(files);
+  if (!eligible.length) return null;
+  if (eligible.length === 1) return eligible[0];
   if (preferredName) {
     const wanted = baseName(sanitizeFilename(String(preferredName), '')).toLowerCase();
     if (wanted) {
-      const match = files.find(f => baseName(f.name).toLowerCase() === wanted);
+      const match = eligible.find(f => baseName(f.name).toLowerCase() === wanted);
       if (match) return match;
     }
   }
-  return files.reduce((best, f) => (f.length > best.length ? f : best), files[0]);
+  return eligible.reduce((best, f) => (f.length > best.length ? f : best), eligible[0]);
 }
 
 async function openMagnetSource(options = {}) {
@@ -317,6 +370,10 @@ async function openMagnetSource(options = {}) {
   }
 
   const chosen = pickFile(files, preferredName);
+  if (!chosen) {
+    cleanup();
+    throw new VaultError('source_rejected', 'The torrent contains only blocked or unsupported files.');
+  }
   if (chosen.length > maxBytes) {
     cleanup();
     throw new VaultError('too_large', 'The file in this torrent is larger than the allowed size.');
@@ -523,6 +580,9 @@ module.exports = {
   torrentBufferToMagnet,
   isMagnetUrl,
   isTorrentUrl,
+  isJunkOrBlockedFile,
+  filterTorrentFiles,
+  deduplicateFilenames,
   mergeTrackers,
   loadLiveTrackers,
   magnetTitle,

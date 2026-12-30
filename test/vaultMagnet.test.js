@@ -201,6 +201,33 @@ test('torrentBufferToMagnet extracts info-hash, name, and trackers from bencoded
   assert.equal(torrentBufferToMagnet(Buffer.from('not a torrent')), null);
 });
 
+test('smart junk filter blocks dangerous extensions, skips samples/promo, and dedupes names', () => {
+  const { filterTorrentFiles, deduplicateFilenames } = require('../src/vault/magnet');
+  const files = [
+    { name: 'Season 1/Ep1/movie.mkv', length: 900 * 1024 * 1024 },
+    { name: 'Season 1/Ep1/sample.mkv', length: 12 * 1024 * 1024 },
+    { name: 'RARBG_DO_NOT_MIRROR.exe', length: 2 * 1024 * 1024 },
+    { name: 'RARBG.mp4', length: 1 * 1024 * 1024 },
+    { name: 'readme.nfo', length: 4096 },
+    { name: 'Thumbs.db', length: 8192 },
+    { name: 'Season 1/Ep1/cover.jpg', length: 250 * 1024 },
+    { name: 'Season 1/Ep2/cover.jpg', length: 260 * 1024 },
+  ];
+
+  const clean = filterTorrentFiles(files);
+  assert.deepEqual(
+    clean.map(f => f.name),
+    ['Season 1/Ep1/movie.mkv', 'Season 1/Ep1/cover.jpg', 'Season 1/Ep2/cover.jpg']
+  );
+
+  // Blocked executables alone must never pass filterTorrentFiles.
+  assert.deepEqual(filterTorrentFiles([{ name: 'setup.exe', length: 100000 }]), []);
+
+  // Nested duplicate basenames get collision suffixes.
+  const deduped = deduplicateFilenames(clean.slice(1));
+  assert.deepEqual(deduped.map(x => x.filename), ['cover.jpg', 'cover-2.jpg']);
+});
+
 test('worker uploads a magnet transfer and keeps the title from the link', async () => {
   const { db, queue } = freshEnv();
   db.createUser('alice', 'alice@example.com', 'x', 'owner-a');
