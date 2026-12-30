@@ -8,7 +8,7 @@
 const crypto = require('crypto');
 const os = require('os');
 const { openVaultSource, extensionOf } = require('./fetch');
-const { openMagnetSource, isMagnetUrl } = require('./magnet');
+const { openMagnetSource, isMagnetUrl, isTorrentUrl } = require('./magnet');
 const { createVaultUploader } = require('./upload');
 const { classifyError, VaultError } = require('./errors');
 const queue = require('./queue');
@@ -294,14 +294,56 @@ async function processTransfer(transfer, deps = {}) {
       allowedPorts: deps.allowedPorts,
     };
 
+const MAX_TORRENT_META_BYTES = 10 * 1024 * 1024;
+
+async function readTorrentBuffer(src) {
+  const chunks = [];
+  let total = 0;
+  if (src.mode === 'ranged') {
+    if (src.first && src.first.length) {
+      total += src.first.length;
+      if (total > MAX_TORRENT_META_BYTES) throw new VaultError('too_large', 'That .torrent file is too large.');
+      chunks.push(src.first);
+    }
+    while (total < src.totalSize) {
+      const end = Math.min(total + 1024 * 1024 - 1, src.totalSize - 1);
+      const buf = await src.fetchRange(total, end);
+      total += buf.length;
+      if (total > MAX_TORRENT_META_BYTES) throw new VaultError('too_large', 'That .torrent file is too large.');
+      chunks.push(buf);
+    }
+  } else if (src.stream) {
+    for await (const chunk of src.stream) {
+      total += chunk.length;
+      if (total > MAX_TORRENT_META_BYTES) throw new VaultError('too_large', 'That .torrent file is too large.');
+      chunks.push(chunk);
+    }
+  }
+  return Buffer.concat(chunks, total);
+}
+
     // Surface active state immediately (especially for slow servers / magnet
     // metadata lookups) instead of looking stuck on "Waiting".
     await beat({ state: 'fetching', bytesFetched: 0 });
     startCancelPoll();
-    const openSource = isMagnetUrl(transfer.source_url)
+    const isMagnet = isMagnetUrl(transfer.source_url);
+    const openSource = isMagnet
       ? (deps.openMagnet || openMagnetSource)
       : openVaultSource;
     source = await openSource(sourceOpts);
+    // Auto-handoff .torrent URLs / application/x-bittorrent responses to WebTorrent
+    // so Vault downloads the actual content instead of the tiny metadata file.
+    if (!isMagnet && source && (isTorrentUrl(transfer.source_url) || /^application\/x-bittorrent\b/i.test(String(source.mime || '')))) {
+      const metaSrc = source;
+      let torrentBuffer;
+      try {
+        torrentBuffer = await readTorrentBuffer(metaSrc);
+      } finally {
+        try { metaSrc.close(); } catch { /* ignore */ }
+      }
+      const openTorrent = deps.openMagnet || openMagnetSource;
+      source = await openTorrent({ ...sourceOpts, torrentBuffer });
+    }
     const knownTotal = Number(source && source.totalSize);
     if (Number.isFinite(knownTotal) && knownTotal > 0 && typeof db.vaultUpdateItem === 'function') {
       await Promise.resolve(db.vaultUpdateItem(transfer.item_id, transfer.owner_hash, { totalBytes: knownTotal })).catch(() => {});

@@ -156,6 +156,34 @@ test('magnet source fails cleanly on metadata timeout, abort, and stalled peers'
   assert.equal(state.destroyed, 1);
 });
 
+test('magnet parser supports v1 hex, v1 base32, v2 btmh, hybrid, trackers, and webseeds', () => {
+  const { parseMagnet, isTorrentUrl, mergeTrackers } = require('../src/vault/magnet');
+
+  // v1 base32
+  const b32 = parseMagnet('magnet:?xt=urn:btih:ORSXG5A3ON2XI4DPNFXGOZTPNVSXIY3P&dn=Clip');
+  assert.ok(b32 && b32.name === 'Clip' && b32.hash === 'orsxg5a3on2xi4dpnfxgoztpnvsxiy3p');
+
+  // v2 btmh
+  const v2Hash = 'a'.repeat(64);
+  const v2 = parseMagnet(`magnet:?xt=urn:btmh:1220${v2Hash}&dn=V2File`);
+  assert.ok(v2 && v2.xt === `urn:btmh:1220${v2Hash}` && v2.name === 'V2File');
+
+  // Hybrid v1 + v2 prefers v1 btih for widest peer support
+  const v1Hex = '0123456789abcdef0123456789abcdef01234567';
+  const hybrid = parseMagnet(`magnet:?xt=urn:btmh:1220${v2Hash}&xt=urn:btih:${v1Hex}&tr=udp%3A%2F%2Fcustom.tracker%3A6969%2Fannounce&ws=https%3A%2F%2Fcdn.example.com%2Ffile.mp4`);
+  assert.equal(hybrid.xt, `urn:btih:${v1Hex}`);
+  assert.equal(hybrid.allXt.length, 2);
+  assert.deepEqual(hybrid.trackers, ['udp://custom.tracker:6969/announce']);
+  assert.deepEqual(hybrid.webSeeds, ['https://cdn.example.com/file.mp4']);
+
+  const merged = mergeTrackers(hybrid.trackers, ['udp://custom.tracker:6969/announce', 'https://default.tracker/announce']);
+  assert.deepEqual(merged, ['udp://custom.tracker:6969/announce', 'https://default.tracker/announce']);
+
+  assert.equal(isTorrentUrl('https://example.com/downloads/movie.torrent'), true);
+  assert.equal(isTorrentUrl('https://example.com/downloads/movie.torrent?token=123'), true);
+  assert.equal(isTorrentUrl('https://example.com/downloads/movie.mp4'), false);
+});
+
 test('worker uploads a magnet transfer and keeps the title from the link', async () => {
   const { db, queue } = freshEnv();
   db.createUser('alice', 'alice@example.com', 'x', 'owner-a');

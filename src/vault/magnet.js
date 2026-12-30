@@ -54,8 +54,9 @@ function infoHashFromXt(xt) {
   return m ? m[1].toLowerCase() : null;
 }
 
-// Shape check for a magnet link. Accepts BitTorrent v1 (btih, hex or base32)
-// and v2 (btmh) hashes. Returns null when the link is not usable.
+// Shape check for a magnet link. Accepts BitTorrent v1 (btih, hex or base32),
+// v2 (btmh), and hybrid v1+v2 magnets. Extracts display name, embedded
+// trackers (`tr`), and WebSeeds (`ws`). Returns null when not usable.
 function parseMagnet(raw) {
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
@@ -64,13 +65,17 @@ function parseMagnet(raw) {
   try { parsed = new URL(value); } catch { return null; }
   if (parsed.protocol !== 'magnet:') return null;
   let xt = null;
+  const allXt = [];
   for (const item of parsed.searchParams.getAll('xt')) {
     const candidate = String(item || '').trim();
     if (/^urn:btih:([a-f0-9]{40}|[a-z2-7]{32})$/i.test(candidate)
       || /^urn:btih:([a-z0-9]{32,40})$/i.test(candidate)
       || /^urn:btmh:1220[a-f0-9]{64}$/i.test(candidate)) {
-      xt = candidate;
-      break;
+      allXt.push(candidate);
+      // Prefer v1 btih when both v1 and v2 are present for widest peer support.
+      if (!xt || (/^urn:btmh:/i.test(xt) && /^urn:btih:/i.test(candidate))) {
+        xt = candidate;
+      }
     }
   }
   if (!xt) return null;
@@ -80,7 +85,54 @@ function parseMagnet(raw) {
     const clean = String(dn).replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim();
     if (clean) name = clean.slice(0, 200);
   }
-  return { url: value, xt, hash: infoHashFromXt(xt), name };
+  const trackers = [];
+  const seenTr = new Set();
+  for (const tr of parsed.searchParams.getAll('tr')) {
+    const clean = String(tr || '').trim();
+    if (!clean || seenTr.has(clean)) continue;
+    if (/^(udp|https?|wss?):\/\//i.test(clean)) {
+      seenTr.add(clean);
+      trackers.push(clean);
+    }
+  }
+  const webSeeds = [];
+  const seenWs = new Set();
+  for (const ws of [...parsed.searchParams.getAll('ws'), ...parsed.searchParams.getAll('as')]) {
+    const clean = String(ws || '').trim();
+    if (!clean || seenWs.has(clean)) continue;
+    if (/^https?:\/\//i.test(clean)) {
+      seenWs.add(clean);
+      webSeeds.push(clean);
+    }
+  }
+  return { url: value, xt, allXt, hash: infoHashFromXt(xt), name, trackers, webSeeds };
+}
+
+function isTorrentUrl(raw) {
+  if (typeof raw !== 'string') return false;
+  const value = raw.trim();
+  if (!/^https?:\/\//i.test(value)) return false;
+  try {
+    const u = new URL(value);
+    return /\.torrent$/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function mergeTrackers(extra, defaults = DEFAULT_TRACKERS) {
+  const out = [];
+  const seen = new Set();
+  for (const list of [extra, defaults]) {
+    if (!Array.isArray(list)) continue;
+    for (const tr of list) {
+      const clean = String(tr || '').trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
 }
 
 function magnetTitle(raw) {
@@ -137,7 +189,9 @@ function pickFile(files, preferredName) {
 
 async function openMagnetSource(options = {}) {
   const {
-    url, maxBytes = Number.MAX_SAFE_INTEGER, signal,
+    url,
+    torrentBuffer = null,
+    maxBytes = Number.MAX_SAFE_INTEGER, signal,
     idleMs = envInt('VAULT_FETCH_IDLE_MS', 30000),
     totalMs = envInt('VAULT_FETCH_TOTAL_MS', 60 * 60 * 1000),
     metadataMs = envInt('VAULT_MAGNET_METADATA_MS', 60000),
@@ -146,15 +200,17 @@ async function openMagnetSource(options = {}) {
     trackers = null,
   } = options;
 
-  const parsed = parseMagnet(url);
-  if (!parsed) throw new VaultError('invalid_url', 'Enter a valid magnet link.');
+  const isBuffer = Buffer.isBuffer(torrentBuffer) && torrentBuffer.length > 0;
+  const parsed = isBuffer ? { url: null, name: null, trackers: [], webSeeds: [] } : parseMagnet(url);
+  if (!isBuffer && !parsed) throw new VaultError('invalid_url', 'Enter a valid magnet link.');
 
   const startedAt = Date.now();
   const remainingMs = () => Math.max(1, totalMs - (Date.now() - startedAt));
 
   const Client = InjectedClient || await loadWebTorrent();
   const client = new Client({
-    maxConns: envInt('VAULT_MAGNET_MAX_CONNS', 55),
+    maxConns: envInt('VAULT_MAGNET_MAX_CONNS', 80),
+    dht: true,
     utp: false,
   });
   client.on('error', () => { /* handled per transfer */ });
@@ -169,13 +225,15 @@ async function openMagnetSource(options = {}) {
   };
 
   try {
-    torrent = client.add(parsed.url, {
+    const addOpts = {
       deselect: true,
-      announce: trackers || DEFAULT_TRACKERS,
-    });
+      announce: mergeTrackers(parsed.trackers, trackers || DEFAULT_TRACKERS),
+    };
+    if (parsed.webSeeds && parsed.webSeeds.length) addOpts.urlList = parsed.webSeeds;
+    torrent = client.add(isBuffer ? torrentBuffer : parsed.url, addOpts);
   } catch (err) {
     cleanup();
-    throw new VaultError('invalid_url', 'Enter a valid magnet link.');
+    throw new VaultError('invalid_url', isBuffer ? 'That .torrent file is invalid.' : 'Enter a valid magnet link.');
   }
 
   try {
@@ -330,7 +388,10 @@ module.exports = {
   openMagnetSource,
   parseMagnet,
   isMagnetUrl,
+  isTorrentUrl,
+  mergeTrackers,
   magnetTitle,
   maskMagnet,
   mimeForName,
+  DEFAULT_TRACKERS,
 };
