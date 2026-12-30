@@ -5,6 +5,7 @@
 // source, upload in parallel multipart parts, then finalize the private file.
 // Also sweeps expired trash.
 
+const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
 const { openVaultSource, extensionOf } = require('./fetch');
@@ -441,10 +442,27 @@ async function readTorrentBuffer(src) {
   }
 }
 
+function hasEnoughDiskSpace(minFreeBytes) {
+  if (!(minFreeBytes > 0) || typeof fs.statfsSync !== 'function') return true;
+  try {
+    const stat = fs.statfsSync(os.tmpdir());
+    const free = Number(stat.bavail) * Number(stat.bsize);
+    return !Number.isFinite(free) || free >= minFreeBytes;
+  } catch {
+    return true;
+  }
+}
+
 async function runVaultWorkerOnce(deps = {}) {
   const db = deps.db || backend();
   const workerId = deps.workerId || process.env.VAULT_WORKER_ID || `hub-${os.hostname()}-${process.pid}-${crypto.randomBytes(2).toString('hex')}`;
   const leaseMs = deps.leaseMs || envInt('VAULT_LEASE_MS', 120000);
+  const minFreeBytes = deps.minFreeBytes !== undefined
+    ? Number(deps.minFreeBytes)
+    : envInt('VAULT_MIN_FREE_BYTES', 0);
+  if (minFreeBytes > 0 && !hasEnoughDiskSpace(minFreeBytes)) {
+    return { worked: false, skipped: 'low_disk' };
+  }
   const transfer = await db.vaultClaimTransfer(workerId, leaseMs);
   if (!transfer) return { worked: false };
   const result = await processTransfer(transfer, { ...deps, db, workerId, leaseMs });
@@ -456,11 +474,14 @@ function startVaultWorker(options = {}) {
   const pollMs = options.pollMs || envInt('VAULT_POLL_MS', 2000);
   const workerId = options.workerId || process.env.VAULT_WORKER_ID
     || `hub-${os.hostname()}-${process.pid}-${crypto.randomBytes(2).toString('hex')}`;
+  const sweepEnabled = options.sweepEnabled !== undefined
+    ? Boolean(options.sweepEnabled)
+    : process.env.VAULT_SWEEP_ENABLED !== '0';
+  const stopController = new AbortController();
   let stopped = false;
   let timer = null;
   let sweepTimer = null;
   const loops = [];
-  const active = new Set();
 
   async function sweep() {
     try {
@@ -478,9 +499,16 @@ function startVaultWorker(options = {}) {
   async function loop() {
     while (!stopped) {
       try {
-        const result = await runVaultWorkerOnce({ ...options, db: options.db || backend(), workerId });
+        const result = await runVaultWorkerOnce({
+          ...options,
+          db: options.db || backend(),
+          workerId,
+          signal: stopController.signal,
+        });
         if (result.worked) {
           console.log(`[vault] transfer ${result.transferId} ${result.status}${result.code ? ` (${result.code})` : ''}`);
+        } else if (result.skipped === 'low_disk') {
+          console.warn(`[vault] ${workerId}: skipping claim (low disk space)`);
         }
       } catch (err) {
         console.warn('[vault] worker tick failed:', err && err.message);
@@ -494,13 +522,16 @@ function startVaultWorker(options = {}) {
   }
 
   for (let i = 0; i < concurrency; i++) loops.push(loop());
-  sweep();
-  sweepTimer = setInterval(sweep, 60 * 60 * 1000);
-  if (sweepTimer.unref) sweepTimer.unref();
-  console.log(`[vault] worker started: slots=${concurrency} pollMs=${pollMs} id=${workerId}`);
+  if (sweepEnabled) {
+    sweep();
+    sweepTimer = setInterval(sweep, 60 * 60 * 1000);
+    if (sweepTimer.unref) sweepTimer.unref();
+  }
+  console.log(`[vault] worker started: slots=${concurrency} pollMs=${pollMs} sweep=${sweepEnabled ? 'on' : 'off'} id=${workerId}`);
 
   async function stop() {
     stopped = true;
+    stopController.abort();
     if (timer) clearTimeout(timer);
     if (sweepTimer) clearInterval(sweepTimer);
     await Promise.race([
@@ -508,9 +539,9 @@ function startVaultWorker(options = {}) {
       new Promise(resolve => { const t = setTimeout(resolve, 15000); if (t.unref) t.unref(); }),
     ]);
   }
-  return { stop, workerId, concurrency, pollMs };
+  return { stop, workerId, concurrency, pollMs, sweepEnabled };
 }
 
 module.exports = {
-  runVaultWorkerOnce, startVaultWorker, processTransfer, purgeExpiredTrash, purgeAccount,
+  runVaultWorkerOnce, startVaultWorker, processTransfer, purgeExpiredTrash, purgeAccount, hasEnoughDiskSpace,
 };
