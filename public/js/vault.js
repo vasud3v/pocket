@@ -1935,9 +1935,14 @@
       media = document.createElement('video');
       media.className = 'plyr-player';
       if (file && file.name) media.dataset.mwpFile = file.name;
-      if (file && file.mime) media.dataset.mime = file.mime;
-      if (file && (file.originalName || file.original_name)) {
-        media.dataset.originalName = file.originalName || file.original_name;
+      var readyPreview = file && (file.previewStatus === 'ready' || file.preview_status === 'ready');
+      if (readyPreview) {
+        media.dataset.mime = file.previewMime || file.preview_mime || 'video/mp4';
+      } else {
+        if (file && file.mime) media.dataset.mime = file.mime;
+        if (file && (file.originalName || file.original_name)) {
+          media.dataset.originalName = file.originalName || file.original_name;
+        }
       }
       media.setAttribute('playsinline', '');
       media.setAttribute('controls', '');

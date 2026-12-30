@@ -176,9 +176,25 @@ function registerVaultDelivery(app, options = {}) {
       if (!ctx) return;
       const { ticket, file, now } = ctx;
       const storage = options.storage || require('../storage').getStorage();
-      const headers = deliveryHeaders(file, ticket.kind === 'download' ? 'download' : 'stream');
+      const usePreview = ticket.kind === 'stream'
+        && req.query.original !== '1'
+        && file.preview_status === 'ready'
+        && Boolean(file.preview_key);
+      const deliveryFile = usePreview
+        ? {
+          ...file,
+          object_key: file.preview_key,
+          mime: file.preview_mime || 'video/mp4',
+          size: Number(file.preview_size) || Number(file.size) || 0,
+        }
+        : file;
+      const isRawTsStream = ticket.kind === 'stream'
+        && !usePreview
+        && (/\.(ts|mts|m2ts)$/i.test(String(deliveryFile.name || ''))
+          || /^video\/(mp2t|mpeg2-ts|ts)$/i.test(String(deliveryFile.mime || '')));
+      const headers = deliveryHeaders(deliveryFile, ticket.kind === 'download' ? 'download' : 'stream');
       const plan = await planForOwner(ticket.oid, ctx.db, now, cache);
-      const size = Number(file.size) || 0;
+      const size = Number(deliveryFile.size) || 0;
 
       if (req.method === 'HEAD') {
         if (!size) { sendEmpty(res, 503, { 'Cache-Control': 'private, no-store' }); return; }
@@ -203,11 +219,16 @@ function registerVaultDelivery(app, options = {}) {
       }
 
       const remaining = Math.floor((ticket.exp - now) / 1000);
+      // Proxy raw .ts streams (and explicit ?proxy=1) same-origin so mpegts.js
+      // fetch() never fails CORS on a cross-origin 307 redirect to Hugging Face.
       const redirectAllowed = env.VAULT_REDIRECT_DELIVERY !== '0'
-        && ticket.kind !== 'hls' && !(plan.deliveryBps > 0);
+        && ticket.kind !== 'hls'
+        && req.query.proxy !== '1'
+        && !isRawTsStream
+        && !(plan.deliveryBps > 0);
       if (redirectAllowed && typeof storage.vaultSignedUrl === 'function') {
         const expires = Math.max(1, Math.min(remaining, MAX_SIGNED_TTL_SECONDS));
-        const url = storage.vaultSignedUrl(file, {
+        const url = storage.vaultSignedUrl(deliveryFile, {
           expires,
           responseContentDisposition: headers['Content-Disposition'],
           responseContentType: headers['Content-Type'],
@@ -233,7 +254,7 @@ function registerVaultDelivery(app, options = {}) {
         sendEmpty(res, 503, { 'Cache-Control': 'private, no-store' });
         return;
       }
-      const signed = storage.vaultSignedRequest(file, {
+      const signed = storage.vaultSignedRequest(deliveryFile, {
         range: rangeHeader || undefined, method: req.method,
         responseContentDisposition: headers['Content-Disposition'],
         responseContentType: headers['Content-Type'],

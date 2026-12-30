@@ -548,12 +548,24 @@
   }
 
   function resolveMpegTsUrl(video) {
+    let raw = '';
     const attrSrc = video.getAttribute('src');
-    if (attrSrc && !attrSrc.startsWith('blob:')) return attrSrc;
-    const srcEl = video.querySelector('source[src]');
-    if (srcEl) return srcEl.getAttribute('src');
-    const propSrc = video.src || '';
-    return propSrc && !propSrc.startsWith('blob:') ? propSrc : '';
+    if (attrSrc && !attrSrc.startsWith('blob:')) raw = attrSrc;
+    else {
+      const srcEl = video.querySelector('source[src]');
+      if (srcEl) raw = srcEl.getAttribute('src') || '';
+      else {
+        const propSrc = video.src || '';
+        raw = propSrc && !propSrc.startsWith('blob:') ? propSrc : '';
+      }
+    }
+    if (!raw) return '';
+    // Force same-origin proxy on Vault ticket URLs so mpegts.js fetch() never
+    // hits a cross-origin CORS block from a 307 redirect to Hugging Face.
+    if (/\/vault\/media\//.test(raw) && !/[?&]proxy=1(?:&|$)/.test(raw)) {
+      raw += (raw.includes('?') ? '&' : '?') + 'proxy=1';
+    }
+    return raw;
   }
 
   function destroyMpegTsPlayer(video) {
