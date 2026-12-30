@@ -205,7 +205,12 @@ function register(app) {
       rows = rows.filter(row => wanted.includes(row.state));
     }
     const itemTotals = new Map();
-    const itemIds = [...new Set(rows.map(row => row && row.item_id).filter(Boolean))];
+    const ACTIVE_STATES = new Set(['queued', 'fetching', 'uploading', 'finalizing']);
+    const itemIds = [...new Set(
+      rows
+        .filter(row => row && ACTIVE_STATES.has(row.state) && row.item_id)
+        .map(row => row.item_id)
+    )];
     await Promise.all(itemIds.map(async (itemId) => {
       try {
         const item = await db.vaultGetItem(itemId, req.vaultOwner, { includeDeleted: true });

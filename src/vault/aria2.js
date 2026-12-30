@@ -81,8 +81,9 @@ function buildAria2Args({ target, dir, trackers, maxConns = 80, dhtFilePath = nu
   ];
   const dhtPath = dhtFilePath || process.env.VAULT_DHT_PATH || '';
   if (dhtPath) {
-    try { fs.mkdirSync(path.dirname(dhtPath), { recursive: true }); } catch { /* ignore */ }
-    args.push(`--dht-file-path=${dhtPath}`);
+    const dhtDir = path.dirname(dhtPath);
+    try { fs.mkdirSync(dhtDir, { recursive: true }); } catch { /* ignore */ }
+    if (fs.existsSync(dhtDir)) args.push(`--dht-file-path=${dhtPath}`);
   }
   if (Array.isArray(trackers) && trackers.length) {
     args.push(`--bt-tracker=${trackers.join(',')}`);
@@ -100,6 +101,7 @@ async function openAria2Source(options = {}) {
     totalMs = Number(process.env.VAULT_FETCH_TOTAL_MS) || 60 * 60 * 1000,
     preferredName = null,
     trackers = null,
+    onBytes = null,
   } = options;
 
   const isBuffer = Buffer.isBuffer(torrentBuffer) && torrentBuffer.length > 0;
@@ -139,14 +141,26 @@ async function openAria2Source(options = {}) {
     await new Promise((resolve, reject) => {
       let settled = false;
       let stderrTail = '';
+      let progressTimer = null;
       const finish = (err) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (progressTimer) clearInterval(progressTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
         if (err) reject(err);
         else resolve();
       };
+      if (typeof onBytes === 'function') {
+        progressTimer = setInterval(() => {
+          if (settled) return;
+          const cur = pickLargest(walkFiles(workDir), preferredName);
+          if (cur && cur.size > 0) {
+            try { onBytes(cur.size); } catch { /* ignore */ }
+          }
+        }, 1000);
+        if (progressTimer.unref) progressTimer.unref();
+      }
       const onAbort = () => {
         if (proc && proc.exitCode === null) { try { proc.kill('SIGKILL'); } catch { /* ignore */ } }
         finish(new VaultError('cancelled', 'Transfer cancelled.', { retryable: false }));

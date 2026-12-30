@@ -315,6 +315,7 @@ async function processTransfer(transfer, deps = {}) {
       resolve: deps.resolve,
       allowPrivate: deps.allowPrivate,
       allowedPorts: deps.allowedPorts,
+      onBytes,
     };
 
 const MAX_TORRENT_META_BYTES = 10 * 1024 * 1024;
@@ -533,8 +534,8 @@ function startVaultWorker(options = {}) {
     while (!stopped) {
       if (claimDelayMs > 0) {
         await new Promise(resolve => {
-          const t = setTimeout(resolve, claimDelayMs);
-          if (t.unref) t.unref();
+          timer = setTimeout(resolve, claimDelayMs);
+          if (timer.unref) timer.unref();
         });
         if (stopped) break;
       }
