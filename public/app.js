@@ -1369,7 +1369,7 @@
   }
 
   function renderAlbums() {
-    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>Albums</h1><p>Group files you own into one shareable page. Anyone with its link can view it.</p></div><a class="button button-quiet" href="/user/index.php">My files</a></section><section class="library-card"><div class="library-head"><div><h2>Your albums</h2><p>Each album has a title, an optional note, and selected files.</p></div><button class="button button-dark button-small" id="new-album" aria-expanded="false" aria-controls="album-form-wrap">${icon('album', true)} New album</button></div><div class="bulk-bar" id="album-bulk-bar" role="region" aria-label="Bulk album actions" hidden><label class="bulk-check"><input type="checkbox" id="album-select-all"><span>Select all</span></label><span class="bulk-count" id="album-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="album-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="album-bulk-delete" type="button" disabled>Delete selected</button></div><div class="album-grid" id="album-grid" aria-live="polite"><div class="loading-state" role="status">Loading your albums…</div></div></section><section class="library-card album-form-card" id="album-form-wrap" hidden><div class="library-head"><div><h2 id="album-form-title">Create an album</h2><p>Give it a title, then upload new files and/or select existing files from your library.</p></div></div><form class="album-form" id="album-form"><div class="field-group"><label class="field-label" for="album-title">Album title</label><input class="field" id="album-title" name="title" maxlength="200" required></div><div class="field-group"><label class="field-label" for="album-desc">Description <span class="muted">(optional)</span></label><textarea class="field field-textarea" id="album-desc" name="desc" maxlength="2000" rows="3"></textarea><small class="field-hint">Up to 2,000 characters.</small></div><div class="field-group"><label class="field-label" for="album-upload-input">Upload new files <span class="muted">(optional)</span></label><input class="field" id="album-upload-input" type="file" multiple><small class="field-hint" id="album-upload-status">Selected files will be uploaded and added directly to this album.</small></div><fieldset id="album-files" class="album-file-picker" tabindex="-1" aria-describedby="album-error"><legend class="field-label">Or choose existing files</legend><div class="loading-state" role="status">Loading your files…</div></fieldset><div id="album-error" class="auth-error" role="alert" aria-live="polite"></div><div class="album-form-actions"><button class="button button-dark" type="submit">Create album ${icon('arrow', true)}</button><button class="button button-quiet" id="cancel-album" type="button">Cancel</button></div></form></section>`;
+    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>Albums</h1><p>Group files you own into one shareable page. Anyone with its link can view it.</p></div><a class="button button-quiet" href="/user/index.php">My files</a></section><section class="library-card"><div class="library-head"><div><h2>Your albums</h2><p>Each album has a title, an optional note, and selected files.</p></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input class="search-box" id="albums-list-search" type="search" placeholder="Search albums…" autocomplete="off" aria-label="Search albums"><button class="button button-dark button-small" id="new-album" aria-expanded="false" aria-controls="album-form-wrap">${icon('album', true)} New album</button></div></div><div class="bulk-bar" id="album-bulk-bar" role="region" aria-label="Bulk album actions" hidden><label class="bulk-check"><input type="checkbox" id="album-select-all"><span>Select all</span></label><span class="bulk-count" id="album-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="album-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="album-bulk-delete" type="button" disabled>Delete selected</button></div><div class="album-grid" id="album-grid" aria-live="polite"><div class="loading-state" role="status">Loading your albums…</div></div></section><section class="library-card album-form-card" id="album-form-wrap" hidden><div class="library-head"><div><h2 id="album-form-title">Create an album</h2><p>Give it a title, then upload new files and/or select existing files from your library.</p></div></div><form class="album-form" id="album-form"><div class="field-group"><label class="field-label" for="album-title">Album title</label><input class="field" id="album-title" name="title" maxlength="200" required></div><div class="field-group"><label class="field-label" for="album-desc">Description <span class="muted">(optional)</span></label><textarea class="field field-textarea" id="album-desc" name="desc" maxlength="2000" rows="3"></textarea><small class="field-hint">Up to 2,000 characters.</small></div><div class="field-group"><label class="field-label" for="album-upload-input">Upload new files <span class="muted">(optional)</span></label><input class="field" id="album-upload-input" type="file" multiple><small class="field-hint" id="album-upload-status">Selected files will be uploaded and added directly to this album.</small></div><fieldset id="album-files" class="album-file-picker" tabindex="-1" aria-describedby="album-error"><legend class="field-label">Or choose existing files</legend><div class="loading-state" role="status">Loading your files…</div></fieldset><div id="album-error" class="auth-error" role="alert" aria-live="polite"></div><div class="album-form-actions"><button class="button button-dark" type="submit">Create album ${icon('arrow', true)}</button><button class="button button-quiet" id="cancel-album" type="button">Cancel</button></div></form></section>`;
     return shell('albums', content, 'Albums');
   }
 
@@ -2433,9 +2433,23 @@
       const newAlbumButton = $('#new-album');
       const wrap = $('#album-form-wrap');
       const fieldset = $('#album-files');
+      const albumsSearchInput = $('#albums-list-search');
       const fillFieldset = () => {
         fieldset.dataset.loaded = 'true';
-        fieldset.innerHTML = data.files.length ? data.files.map(file => `<label class="album-file-option"><input type="checkbox" name="files" value="${esc(file.name)}"><span>${esc(file.originalName || file.name)} <small>${fileSize(file.size)}</small></span></label>`).join('') : '<p class="option-note">You do not have any files to add yet. Upload a file while signed in, then return here.</p>';
+        if (!data.files.length) {
+          fieldset.innerHTML = '<legend class="field-label">Or choose existing files</legend><p class="option-note">You do not have any files to add yet. Upload a file while signed in, then return here.</p>';
+          return;
+        }
+        fieldset.innerHTML = `<legend class="field-label">Or choose existing files</legend><input class="search-box" id="album-picker-search" type="search" placeholder="Search files to add…" autocomplete="off" aria-label="Search files to add" style="width:100%;margin-bottom:8px;">` + data.files.map(file => `<label class="album-file-option" data-picker-label="${esc(`${file.originalName || file.name} ${file.name}`.toLowerCase())}"><input type="checkbox" name="files" value="${esc(file.name)}"><span>${esc(file.originalName || file.name)} <small>${fileSize(file.size)}</small></span></label>`).join('');
+        const pSearch = $('#album-picker-search');
+        if (pSearch) {
+          pSearch.addEventListener('input', () => {
+            const q = pSearch.value.trim().toLowerCase();
+            fieldset.querySelectorAll('.album-file-option').forEach(opt => {
+              opt.hidden = Boolean(q && !(opt.dataset.pickerLabel || '').includes(q));
+            });
+          });
+        }
       };
       function openAlbumForm() {
         wrap.hidden = false;
@@ -2445,8 +2459,17 @@
         if (!fieldset.dataset.loaded) fillFieldset();
       }
       const showAlbums = () => {
+        const q = albumsSearchInput ? albumsSearchInput.value.trim().toLowerCase() : '';
         if (data.albums.length) {
-          grid.innerHTML = data.albums.map(album => `<article class="album-card"><label class="album-select" title="Select album (Shift-click for a range)"><input type="checkbox" data-select-album value="${esc(album.short)}" aria-label="Select album ${esc(album.title)}"></label><span class="album-icon">${icon('album')}</span><h3>${esc(album.title)}</h3><p>${esc(album.description || 'A collection of your files.')}</p><div class="album-url"><a href="/a/${esc(album.short)}">/a/${esc(album.short)}</a><span class="album-actions"><button class="icon-button" type="button" data-copy="${esc(location.origin)}/a/${esc(album.short)}" aria-label="Copy album link">${icon('copy', true)}</button><button class="icon-button" type="button" data-delete-album="${esc(album.short)}" aria-label="Delete album ${esc(album.title)}">${icon('trash', true)}</button></span></div></article>`).join('');
+          const visible = q
+            ? data.albums.filter(a => `${a.title || ''} ${a.description || ''} ${a.short || ''}`.toLowerCase().includes(q))
+            : data.albums;
+          if (!visible.length) {
+            grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1"><h3>No albums match “${esc(q)}”.</h3><p>Try a different name or short code.</p></div>`;
+            syncAlbumBulkBar();
+            return;
+          }
+          grid.innerHTML = visible.map(album => `<article class="album-card"><label class="album-select" title="Select album (Shift-click for a range)"><input type="checkbox" data-select-album value="${esc(album.short)}" aria-label="Select album ${esc(album.title)}"></label><span class="album-icon">${icon('album')}</span><h3>${esc(album.title)}</h3><p>${esc(album.description || 'A collection of your files.')}</p><div class="album-url"><a href="/a/${esc(album.short)}">/a/${esc(album.short)}</a><span class="album-actions"><button class="icon-button" type="button" data-copy="${esc(location.origin)}/a/${esc(album.short)}" aria-label="Copy album link">${icon('copy', true)}</button><button class="icon-button" type="button" data-delete-album="${esc(album.short)}" aria-label="Delete album ${esc(album.title)}">${icon('trash', true)}</button></span></div></article>`).join('');
           syncAlbumBulkBar();
           return;
         }
@@ -2456,6 +2479,7 @@
         grid.querySelector('[data-create-album]')?.addEventListener('click', openAlbumForm);
         syncAlbumBulkBar();
       };
+      if (albumsSearchInput) albumsSearchInput.addEventListener('input', showAlbums);
       const syncAfterDelete = async removedShorts => {
         try {
           const fresh = await getDashboard();
