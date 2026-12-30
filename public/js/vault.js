@@ -304,6 +304,9 @@
     var code = error && error.code ? error.code : 'unknown';
     var status = error && error.status ? error.status : 0;
 
+    if (code === 'storage_rejected') {
+      return 'Storage denied the upload — the bucket may be full or read-only.';
+    }
     if (code === 'auth_required' || status === 401) {
       return category === 'form'
         ? 'Your session has expired. Sign in again in another tab, then retry.'
@@ -1262,7 +1265,9 @@
     var dateStr = isTrash ? formatDateTime(item.deletedAt) : formatDate(item.createdAt);
     if (dateStr) metaParts.push((isTrash ? 'Trashed ' : 'Added ') + dateStr);
 
-    var status = el('span', { class: 'status ' + item.status, text: statusLabel(item.status) });
+    var hasSavedFiles = Boolean(file && file.name);
+    var displayStatus = (item.status === 'failed' && hasSavedFiles) ? 'partial' : item.status;
+    var status = el('span', { class: 'status ' + displayStatus, text: statusLabel(displayStatus) });
     var metaChildren = [];
     metaParts.forEach(function (text, i) {
       if (i > 0) metaChildren.push(el('span', { class: 'sep', text: '·', attrs: { 'aria-hidden': 'true' } }));
@@ -1274,10 +1279,10 @@
     var policyNote = null;
     if (item.status === 'takedown') {
       policyNote = el('p', { class: 'item-meta', text: 'This item was removed and can no longer be played or downloaded.' });
-    } else if (item.status === 'failed') {
+    } else if (item.status === 'failed' && !hasSavedFiles) {
       policyNote = el('p', { class: 'item-meta', text: 'The download did not finish, so there is no file to play.' });
-    } else if (item.status === 'partial') {
-      policyNote = el('p', { class: 'item-meta', text: 'Only part of this file was saved. What is here can still be played or downloaded.' });
+    } else if (item.status === 'partial' || (item.status === 'failed' && hasSavedFiles)) {
+      policyNote = el('p', { class: 'item-meta', text: 'Only part of this item was saved. Saved files can still be played or downloaded.' });
     }
 
     var main = el('div', { class: 'item-main' }, [
@@ -1287,7 +1292,7 @@
     ]);
 
     var actions = el('div', { class: 'item-actions' });
-    var canUseFile = Boolean(file && file.name) && !isTrash && item.status !== 'takedown' && item.status !== 'failed';
+    var canUseFile = hasSavedFiles && !isTrash && item.status !== 'takedown';
     var subList = null;
     if (canUseFile && hasMulti) {
       subList = el('ul', { class: 'item-subfiles', attrs: { hidden: '' } });

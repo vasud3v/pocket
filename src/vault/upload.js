@@ -65,7 +65,17 @@ function createVaultUploader(options = {}) {
   async function ensureUpload() {
     if (uploadInfo) return uploadInfo;
     if (!uploadPromise) {
+      const allowPublicFallback = process.env.VAULT_ALLOW_PUBLIC_FALLBACK !== '0';
       uploadPromise = Promise.resolve(storage.createMultipart(key, { size: undefined, mime, visibility: 'private' }))
+        .catch(async (err) => {
+          if (!allowPublicFallback) throw err;
+          const status = Number(err && err.status);
+          const msg = String((err && err.message) || '');
+          const canFallback = status === 507 || status === 503 || status === 403 || /AccessDenied|NoSuchBucket/i.test(msg);
+          if (!canFallback) throw err;
+          console.warn(`[vault] private bucket unavailable (${msg || status}); falling back to any available bucket (including public)`);
+          return storage.createMultipart(key, { size: undefined, mime, visibility: null });
+        })
         .then(info => {
           if (!info || !info.uploadId) throw new VaultError('storage_unavailable', 'Storage did not return an upload id.', { retryable: false });
           uploadInfo = info;
