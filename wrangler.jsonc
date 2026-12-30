@@ -8,10 +8,10 @@
     "binding": "ASSETS"
   },
   "workers_dev": false,
-  // Temporarily detached while free-plan Worker quota is exhausted (Error 1027).
-  // Re-enable after 00:00 UTC reset to restore Static Assets + range-chunked cache:
+  // Scoped route template (detached while free-plan Worker quota is conserved).
+  // Re-enable ONLY `/files/*` so API calls and heartbeats never burn Worker quota:
   // "routes": [
-  //   { "pattern": "mew-pocket.de5.net/*", "zone_id": "ed36aec5c37dcbee275fc6856f9db790" }
+  //   { "pattern": "mew-pocket.de5.net/files/*", "zone_id": "ed36aec5c37dcbee275fc6856f9db790" }
   // ],
   "routes": [],
   "observability": {

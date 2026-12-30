@@ -59,6 +59,40 @@
   var pendingSeq = 0;
   var transferRows = {};
   var transferSamples = {}; // id -> { bytes, at, bps }
+  var DISMISSED_KEY = 'mewpocket.vault.dismissed';
+
+  function readDismissed() {
+    try {
+      var parsed = JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
+  }
+
+  function dismissTransfer(id) {
+    if (!id) return;
+    var list = readDismissed();
+    if (list.indexOf(id) < 0) list.push(id);
+    if (list.length > 200) list = list.slice(list.length - 200);
+    try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ }
+    renderTransfers();
+  }
+
+  function retryTransfer(t) {
+    var urlInput = $('urlInput');
+    var nameInput = $('nameInput');
+    if (urlInput && t && t.sourceUrl && !/…$/.test(t.sourceUrl)) urlInput.value = t.sourceUrl;
+    if (nameInput && t && t.requestedName) nameInput.value = t.requestedName;
+    if (urlInput) {
+      urlInput.focus();
+      urlInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    showToast(
+      t && t.sourceUrl && /…$/.test(t.sourceUrl)
+        ? 'Paste the full link to retry this transfer.'
+        : 'Link loaded — click Add to vault to retry.',
+      'good'
+    );
+  }
   var confirmAction = null;
   var searchTimer = null;
 
@@ -646,13 +680,29 @@
       cancelBtn.disabled = t.cancelRequested;
       cancelBtn.addEventListener('click', function () { cancelTransfer(t, cancelBtn); });
       actions.appendChild(cancelBtn);
+
+      var retryBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'Retry' });
+      retryBtn.hidden = t.state !== 'failed';
+      retryBtn.addEventListener('click', function () { retryTransfer(t); });
+      actions.appendChild(retryBtn);
+
+      var dismissBtn = el('button', { type: 'button', class: 'btn quiet small', text: 'Dismiss' });
+      dismissBtn.hidden = t.state !== 'failed';
+      dismissBtn.addEventListener('click', function () { dismissTransfer(t.id); });
+      actions.appendChild(dismissBtn);
     }
 
     var refs = {
       row: row, nameEl: nameEl, stateEl: stateEl, bar: bar, meter: meter,
-      metaLeft: metaLeft, metaRight: metaRight, actions: actions, pending: Boolean(pending), cancelBtn: null
+      metaLeft: metaLeft, metaRight: metaRight, actions: actions, pending: Boolean(pending),
+      cancelBtn: null, retryBtn: null, dismissBtn: null
     };
-    if (!pending) refs.cancelBtn = actions.querySelector('button');
+    if (!pending) {
+      var btns = actions.querySelectorAll('button');
+      refs.cancelBtn = btns[0] || null;
+      refs.retryBtn = btns[1] || null;
+      refs.dismissBtn = btns[2] || null;
+    }
     return refs;
   }
 
@@ -749,9 +799,11 @@
     Object.keys(pendingTransfers).forEach(function (key) {
       rows.push({ t: pendingTransfers[key], pending: true, key: key });
     });
+    var dismissed = readDismissed();
     state.transfers.forEach(function (t) {
       // Terminal transfers that are done or cancelled do not need to stay on screen.
       if (!isActiveTransfer(t) && t.state !== 'failed') return;
+      if (t.state === 'failed' && dismissed.indexOf(t.id) >= 0) return;
       rows.push({ t: t, pending: false, key: t.id });
     });
 
@@ -782,6 +834,12 @@
       refs.stateEl.textContent = entry.pending ? 'Starting' : transferStateLabel(entry.t);
       if (!entry.pending && refs.cancelBtn) {
         refs.cancelBtn.hidden = !isActiveTransfer(entry.t);
+      }
+      if (!entry.pending && refs.retryBtn) {
+        refs.retryBtn.hidden = entry.t.state !== 'failed';
+      }
+      if (!entry.pending && refs.dismissBtn) {
+        refs.dismissBtn.hidden = entry.t.state !== 'failed';
       }
       paintTransferRow(refs, entry.t, entry.pending);
     });
