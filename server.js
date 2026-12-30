@@ -1440,7 +1440,7 @@ ${row.storage === 'hf' ? `<link rel="preconnect" href="https://huggingface.co" c
 body{margin:0;min-height:100vh;padding:24px 16px;display:flex;align-items:center;justify-content:center;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(1100px 640px at 50% -12%,#2b1c34 0%,#171120 52%,#0b0810 100%)}
 main{width:min(1040px,100%);margin:0 auto}
 figure{margin:0}
-.plyr{--plyr-color-main:#f472b6;background:#050308}
+.plyr{background:#050308}
 .watch-image{display:block;max-width:100%;max-height:82vh;margin:0 auto;border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.5)}
 figcaption{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 4px 0}
 figcaption .name{font-size:14.5px;font-weight:650;line-height:1.35;word-break:break-all;color:rgba(255,255,255,.95)}
@@ -1457,8 +1457,8 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track{height:6px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
-<link rel="stylesheet" href="/timeline.css?v=mewpocket-10">
-<link rel="stylesheet" href="/player.css?v=mewpocket-14">
+<link rel="stylesheet" href="/timeline.css?v=mewpocket-11">
+<link rel="stylesheet" href="/player.css?v=mewpocket-15">
 </head>
 <body class="watch-page">
 <main>
@@ -1470,7 +1470,8 @@ ${media}
 </main>
 <script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
-<script src="/timeline.js?v=mewpocket-13" defer></script>
+<script src="/timeline.js?v=mewpocket-14" defer></script>
+<script src="/player-init.js?v=12" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){
@@ -1565,17 +1566,9 @@ if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js',{scop
 document.addEventListener('DOMContentLoaded',function(){
   if(window.MewPlayer){
     window.MewPlayer.scan(document);
-  }else{
-    if(window.Plyr)document.querySelectorAll('video.plyr-player').forEach(function(v){
-      // Same control bar as the dashboard player and the album cards. Keep it in
-      // sync with CONTROLS in public/player-init.js.
-      try{new Plyr(v,{controls:['play-large','play','rewind','fast-forward','current-time','duration','mute','volume','settings','fullscreen','progress'],speed:{selected:1,options:[0.5,0.75,1,1.25,1.5,2]},seekTime:10,iconUrl:'/vendor/plyr-lucide.svg?v=2',keyboard:{global:false},tooltips:{controls:true,seek:true},invertTime:false});}catch(e){}
-    });
-    if(window.MewTimeline)document.querySelectorAll('video.plyr-player').forEach(function(v){try{window.MewTimeline.attach(v);}catch(e){}});
   }
 });
 </script>
-<script src="/player-init.js?v=12" defer></script>
 </body>
 </html>`;
   res.setHeader('X-Content-Type-Options', 'nosniff');

@@ -822,6 +822,23 @@
   box-shadow: none;
 }
 
+/* Keep the "Most replayed" mountain clearly visible above the 16px rail
+   instead of crushed into an 8px slice inside it. */
+.mwp-tl__heat {
+  top: auto;
+  bottom: 50%;
+  height: 32px;
+  pointer-events: none;
+}
+
+.mwp-tl__heat-tag {
+  bottom: calc(50% + 36px);
+}
+
+.plyr--hide-controls .mwp-tl__heat {
+  opacity: 0;
+}
+
 .mwp-tl__hover {
   height: 16px;
   margin: -8px 0 0 -1px;

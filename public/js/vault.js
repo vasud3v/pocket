@@ -1905,19 +1905,19 @@
     if (!stage) return;
     if (player.media) {
       try {
-        if (window.MewTimeline && typeof window.MewTimeline.detach === 'function') {
-          window.MewTimeline.detach(player.media);
+        if (window.MewPlayer && typeof window.MewPlayer.destroy === 'function') {
+          window.MewPlayer.destroy(player.media);
+        } else {
+          if (window.MewTimeline && typeof window.MewTimeline.detach === 'function') {
+            window.MewTimeline.detach(player.media);
+          }
+          if (player.media.plyr && typeof player.media.plyr.destroy === 'function') {
+            player.media.plyr.destroy();
+          }
+          player.media.pause();
+          player.media.removeAttribute('src');
+          player.media.load();
         }
-      } catch (e) { /* noop */ }
-      try {
-        if (player.media.plyr && typeof player.media.plyr.destroy === 'function') {
-          player.media.plyr.destroy();
-        }
-      } catch (e) { /* noop */ }
-      try {
-        player.media.pause();
-        player.media.removeAttribute('src');
-        player.media.load();
       } catch (e) { /* noop */ }
       player.media = null;
     }
@@ -2053,11 +2053,12 @@
 
       $('playerStage').replaceChildren(media);
       media.src = ticket.url;
-      if (player.mediaKind === 'video' && window.MewPlayer && typeof window.MewPlayer.scan === 'function') {
-        try { window.MewPlayer.scan($('playerStage')); } catch (e) { /* keep native controls */ }
-      }
-      if (player.mediaKind === 'video' && window.MewTimeline && typeof window.MewTimeline.attach === 'function') {
-        try { window.MewTimeline.attach(media); } catch (e) { /* optional */ }
+      if (player.mediaKind === 'video') {
+        if (window.MewPlayer && typeof window.MewPlayer.scan === 'function') {
+          try { window.MewPlayer.scan($('playerStage')); } catch (e) { /* keep native controls */ }
+        } else if (window.MewTimeline && typeof window.MewTimeline.attach === 'function') {
+          try { window.MewTimeline.attach(media); } catch (e) { /* optional */ }
+        }
       }
       try { media.load(); } catch (e) { /* noop */ }
 

@@ -484,6 +484,20 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
 }
 .player-stage .plyr { width: 100%; max-height: min(68vh, 640px); }
 .player-stage video, .player-stage audio { display: block; width: 100%; max-height: min(66vh, 620px); background: var(--vault-stage); }
+.player-stage .plyr:fullscreen,
+.player-stage .plyr--fullscreen-fallback {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  background: #000;
+}
+.player-stage .plyr:fullscreen video,
+.player-stage .plyr--fullscreen-fallback video {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: contain;
+}
 .player-stage audio { padding: 28px 22px; }
 .player-wait { margin: 0; padding: 70px 20px; color: #e9e1ec; font-size: 13.5px; text-align: center; }
 .player-foot { padding: 14px 20px 18px; }
