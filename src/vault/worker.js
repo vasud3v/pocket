@@ -531,6 +531,13 @@ function startVaultWorker(options = {}) {
 
   async function loop() {
     while (!stopped) {
+      if (claimDelayMs > 0) {
+        await new Promise(resolve => {
+          const t = setTimeout(resolve, claimDelayMs);
+          if (t.unref) t.unref();
+        });
+        if (stopped) break;
+      }
       try {
         const result = await runVaultWorkerOnce({
           ...options,
