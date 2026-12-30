@@ -108,6 +108,10 @@ jobs:
         COMPOSE_FILE: docker-compose.yml:docker-compose.logs.yml:docker-compose.redis.yml
         DOCKER_SOCKET_LOCATION: /var/run/docker.sock
       if: matrix.leg.role == 'supabase'
+    - name: Stamp static asset versions
+      if: matrix.leg.role == 'supabase'
+      shell: bash
+      run: node scripts/stamp-assets.js
     - name: Deploy edge Worker (Cloudflare)
       if: matrix.leg.role == 'supabase'
       shell: bash
@@ -115,6 +119,8 @@ jobs:
         HAS_TOKEN: ${{ secrets.HUB_CLOUDFLARE_API_TOKEN != '' }}
         CLOUDFLARE_API_TOKEN: ${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}
         CLOUDFLARE_ACCOUNT_ID: 1e7a665cee7bac18ddef71d622ba5654
+        HUB_CLOUDFLARE_FIREWALL_TOKEN: ${{ secrets.HUB_CLOUDFLARE_FIREWALL_TOKEN }}
+        CLOUDFLARE_ZONE_ID: ${{ vars.HUB_CLOUDFLARE_ZONE_ID }}
       run: |
         if [ "$HAS_TOKEN" != "true" ]; then
           echo "::notice::HUB_CLOUDFLARE_API_TOKEN secret is not set — skipping the Worker deploy."
@@ -123,9 +129,22 @@ jobs:
         set +e
         npx -y wrangler@4.177.0 deploy 2>&1 | tee deploy.log
         status=${PIPESTATUS[0]}
+        if [ "$status" -ne 0 ]; then
+          echo "::warning::Worker deploy failed with status $status — retrying once."
+          sleep 3
+          npx -y wrangler@4.177.0 deploy 2>&1 | tee deploy.log
+          status=${PIPESTATUS[0]}
+        fi
         rm -f deploy.log
-        if [ "$status" -eq 0 ]; then exit 0; fi
-        echo "::notice::Cloudflare Worker deploy exited with status $status — continuing fleet session."
+        if [ "$status" -ne 0 ]; then
+          echo "::error::Cloudflare Worker deploy failed with status $status — continuing fleet session so the origin stays up."
+          exit 0
+        fi
+        node scripts/purge-cdn.js || true
+        if node scripts/verify-deploy.js; then
+          exit 0
+        fi
+        echo "::error::Live site did not serve the freshly deployed assets — check the Worker deploy and cache."
         exit 0
     - name: "\U0001F511 Expose GitHub Actions cache runtime credentials"
       uses: 'actions/github-script@v9'
@@ -1023,12 +1042,18 @@ jobs:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
       if: matrix.leg.role == 'hub'
+    - name: Stamp static asset versions
+      if: matrix.leg.role == 'hub'
+      shell: pwsh
+      run: node scripts/stamp-assets.js
     - name: Deploy frontend Worker to Cloudflare (optional)
       shell: pwsh
       if: matrix.leg.role == 'hub'
       env:
         CLOUDFLARE_API_TOKEN: '${{ secrets.HUB_CLOUDFLARE_API_TOKEN }}'
         CLOUDFLARE_ACCOUNT_ID: '1e7a665cee7bac18ddef71d622ba5654'
+        HUB_CLOUDFLARE_FIREWALL_TOKEN: ${{ secrets.HUB_CLOUDFLARE_FIREWALL_TOKEN }}
+        CLOUDFLARE_ZONE_ID: ${{ vars.HUB_CLOUDFLARE_ZONE_ID }}
       run: |
         if (-not $env:CLOUDFLARE_API_TOKEN) {
           Write-Host "::notice::HUB_CLOUDFLARE_API_TOKEN is not set - skipping frontend Worker deploy."
@@ -1039,6 +1064,11 @@ jobs:
         $lines | ForEach-Object { Write-Host $_ }
         if ($LASTEXITCODE -eq 0) {
           Write-Host "Frontend Worker deployed successfully."
+          node scripts/purge-cdn.js
+          node scripts/verify-deploy.js
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Live site did not serve the freshly deployed assets - check the Worker deploy and cache."
+          }
           exit 0
         }
         $text = ($lines -join "`n")

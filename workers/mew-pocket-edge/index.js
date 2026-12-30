@@ -95,14 +95,25 @@ const CACHE_TTL_SECONDS = 60;
 // year instead of revalidating on every visit (max-age=0 must-revalidate
 // added a round trip to every repeat page view). sw.js is excluded: a
 // service worker must revalidate to pick up deploys.
-const IMMUTABLE_ASSET_TYPES = /\.(?:css|mjs|js|svg|png|jpg|jpeg|webp|avif|gif|ico|woff2?|ttf|otf)$/i;
+const IMMUTABLE_ASSET_TYPES = /\.(?:css|mjs|js|json|wasm|svg|png|jpg|jpeg|webp|avif|gif|ico|woff2?|ttf|otf)$/i;
+function withCacheControl(response, value) {
+  const headers = new Headers(response.headers);
+  headers.set('Cache-Control', value);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
 function withAssetCacheHeaders(request, url, response) {
   if (response.status !== 200 || !['GET', 'HEAD'].includes(request.method)) return response;
-  if (url.pathname === '/sw.js' || url.pathname === '/index.html') return response;
-  if (!url.searchParams.has('v') || !IMMUTABLE_ASSET_TYPES.test(url.pathname)) return response;
-  const headers = new Headers(response.headers);
-  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-  return new Response(response.body, { status: response.status, headers });
+  const name = url.pathname;
+  // HTML shells and the service worker must always revalidate so a deploy is
+  // visible immediately. Only content-hashed ?v= assets may be immutable;
+  // unversioned assets revalidate too instead of sitting in a 4-hour CDN cache.
+  if (name === '/sw.js' || name === '/index.html' || name.endsWith('.html')) {
+    return withCacheControl(response, 'no-cache, no-transform');
+  }
+  if (IMMUTABLE_ASSET_TYPES.test(name) && url.searchParams.has('v')) {
+    return withCacheControl(response, 'public, max-age=31536000, immutable');
+  }
+  return withCacheControl(response, 'no-cache, no-transform');
 }
 const PROXY_RETRIES = 1;
 const RETRY_DELAY_MS = 250;
@@ -637,7 +648,7 @@ export default {
     // icons; serve the real mark instead of a 404.
     if (path === '/favicon.ico') {
       const icon = await env.ASSETS.fetch(new URL('/assets/mewpocket-512.png', url.origin));
-      if (icon.status === 200) return icon;
+      if (icon.status === 200) return withCacheControl(icon, 'no-cache, no-transform');
     }
 
     // The bare account entry was lost in the migration; send it to sign-in
@@ -648,7 +659,8 @@ export default {
 
     if (isPagePath(path) && ['GET', 'HEAD'].includes(request.method)) {
       // Serve the SPA shell for the browser pages; app.js renders the page.
-      return withOneTimeCacheReset(request, await env.ASSETS.fetch(new URL('/index.html', url.origin)));
+      const pageShell = await env.ASSETS.fetch(new URL('/index.html', url.origin));
+      return withOneTimeCacheReset(request, withCacheControl(pageShell, 'no-cache, no-transform'));
     }
 
     const asset = await env.ASSETS.fetch(request);
@@ -662,9 +674,11 @@ export default {
     // asset layer and never spend Workers request quota.
     const shell = await env.ASSETS.fetch(new URL('/index.html', url.origin));
     if (shell.status !== 200) return asset;
+    const shellHeaders = new Headers(shell.headers);
+    shellHeaders.set('Cache-Control', 'no-cache, no-transform');
     return withOneTimeCacheReset(request, new Response(request.method === 'HEAD' ? null : shell.body, {
       status: asset.status,
-      headers: shell.headers,
+      headers: shellHeaders,
     }));
   },
 };

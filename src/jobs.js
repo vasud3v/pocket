@@ -23,7 +23,14 @@ const JOURNAL_SWEEP_MS = 60 * 1000;
 const JOURNAL_AFTER_MS = 60 * 1000;
 
 let started = false;
+let onFileCommitted = null;
 let active = 0;
+
+// Called after a job records a new file so the HTTP layer can drop its short
+// dashboard/album list caches instead of serving a pre-upload snapshot.
+function setOnFileCommitted(fn) {
+  onFileCommitted = typeof fn === 'function' ? fn : null;
+}
 let pumping = false;
 let pollTimer = null;
 let journalTimer = null;
@@ -106,6 +113,7 @@ async function processJob(job) {
       botId: file && file.bot_id,
       channelId: file && file.channel_id,
     });
+    try { onFileCommitted && onFileCommitted(); } catch { /* cache clearing is best-effort */ }
   } catch (err) {
     console.error(`job ${job.job_id} failed:`, err.message);
     const updated = err.terminal
@@ -166,6 +174,7 @@ async function reconcileJournal({ force = false } = {}) {
       const meta = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
       await db.recordFile(meta);
       await db.resolveJournal(row.id);
+      try { onFileCommitted && onFileCommitted(); } catch { /* cache clearing is best-effort */ }
     } catch (err) {
       console.error(`journal ${row.id} replay failed:`, err.message);
     }
@@ -246,4 +255,4 @@ function stop() {
   tempTimer = null;
 }
 
-module.exports = { enqueue, publicJob, start, stop, reconcileJournal };
+module.exports = { enqueue, publicJob, start, stop, reconcileJournal, setOnFileCommitted };

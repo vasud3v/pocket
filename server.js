@@ -108,6 +108,35 @@ if (process.env.TRUST_PROXY === '1') {
 
 app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
+// Mutating album/file requests used to leave the dashboard and album L1
+// caches untouched, so a page reload right after an upload or album change
+// served the old file list for up to 15 seconds. Drop both caches once any
+// successful mutation finishes; reads stay fast and writes stay fresh.
+const MUTATING_API_REQTYPES = new Set([
+  'fileupload', 'urlupload', 'deletefiles',
+  'createalbum', 'editalbum', 'addtoalbum', 'removefromalbum', 'deletealbum', 'deletealbums',
+]);
+app.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  const pathname = req.path || '';
+  const isApiPhp = pathname === '/user/api.php' || pathname === '/litterbox/api.php';
+  const isMutatingArea = pathname.startsWith('/api/admin')
+    || pathname.startsWith('/api/vault')
+    || pathname.startsWith('/api/uploads')
+    || pathname === '/api/hf/uploads'
+    || pathname.startsWith('/api/hf/uploads/');
+  if (!isApiPhp && !isMutatingArea) return next();
+  res.once('finish', () => {
+    if (res.statusCode < 200 || res.statusCode >= 300) return;
+    if (isApiPhp) {
+      const reqtype = String(req.body && req.body.reqtype || '').trim();
+      if (!MUTATING_API_REQTYPES.has(reqtype)) return;
+    }
+    invalidateDerivedCaches();
+  });
+  next();
+});
+
 // Coarse per-IP throttle for the upload endpoints.
 const uploadHits = new Map();
 function makeThrottle({ windowMs, max, name }) {
@@ -260,17 +289,15 @@ app.use(express.static(path.join(__dirname, 'public'), {
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       return;
     }
-    // Versioned assets (?v=...) are immutable — cache globally for 1 year.
+    // Versioned assets (?v=...) are immutable only because the deploy script
+    // stamps ?v from each file's content hash (scripts/stamp-assets.js).
     if (hasVersion) {
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       return;
     }
-    // Unversioned entry scripts revalidate quickly.
-    if (name === 'app.js' || name === 'timeline.js' || name === 'timeline.css' || name === 'player.css' || name === 'player-init.js' || name === 'upload-queue.js' || name === 'batch-ui.js') {
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      return;
-    }
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    // Unversioned assets always revalidate; a deploy is never hidden behind a
+    // stale browser/edge cache entry.
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
   },
 }));
 
@@ -1067,6 +1094,10 @@ app.get('/api/jobs/:id', asyncRoute(async (req, res) => {
 // of re-running sequential Supabase round-trips every click.
 const dashboardCache = new Map();
 const DASHBOARD_CACHE_TTL_MS = 10 * 1000;
+function invalidateDerivedCaches() {
+  dashboardCache.clear();
+  albumCache.clear();
+}
 const DASHBOARD_CACHE_MAX = 200;
 
 function readDashboardCache(key) {
@@ -1138,6 +1169,9 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
 const albumCache = new Map();
 const ALBUM_CACHE_TTL_MS = 15 * 1000;
 const ALBUM_CACHE_MAX = 200;
+// Background upload jobs finish after their HTTP request returned, so hook
+// their completion into the same cache invalidation as synchronous writes.
+jobs.setOnFileCommitted(() => invalidateDerivedCaches());
 
 app.get('/api/albums/:short', asyncRoute(async (req, res) => {
   const short = String(req.params.short || '');
@@ -1146,7 +1180,7 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
   if (req.query.fresh !== '1') {
     const hit = albumCache.get(cacheKey);
     if (hit && hit.expiresAt > Date.now()) {
-      res.setHeader('Cache-Control', 'private, max-age=10, stale-while-revalidate=30');
+      res.setHeader('Cache-Control', 'private, no-cache');
       res.setHeader('X-Mew-Cache', 'hit');
       return res.json(hit.payload);
     }
@@ -1183,7 +1217,7 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
   while (albumCache.size > ALBUM_CACHE_MAX) {
     albumCache.delete(albumCache.keys().next().value);
   }
-  res.setHeader('Cache-Control', 'private, max-age=10, stale-while-revalidate=30');
+  res.setHeader('Cache-Control', 'private, no-cache');
   res.setHeader('X-Mew-Cache', 'miss');
   res.json(payload);
 }));
@@ -1983,9 +2017,12 @@ app.get(browserPages, (req, res) => {
   setPageCsp(res);
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
-app.get('/ops', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ops.html')));
+app.get('/ops', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.sendFile(path.join(__dirname, 'public', 'ops.html'));
+});
 app.get('/status', (req, res) => {
-  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.sendFile(path.join(__dirname, 'public', 'status.html'));
 });
 

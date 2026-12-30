@@ -576,6 +576,24 @@ test('album lifecycle with ownership protection', async () => {
   assert.equal((await postApi([['reqtype', 'deletealbum'], ['userhash', userhash], ['short', short]])).status, 404);
 });
 
+test('album mutations invalidate the cached album payload immediately', async () => {
+  const first = await uploadFile([['reqtype', 'fileupload'], ['userhash', userhash]], 'cache-one.txt', 'one');
+  const n1 = first.text.trim().split('/').pop();
+  const created = await postApi([['reqtype', 'createalbum'], ['userhash', userhash], ['title', 'Cache Album'], ['desc', ''], ['files', n1]]);
+  const short = created.text.trim().split('/').pop();
+  const before = await fetch(`${BASE}/api/albums/${short}`).then(response => response.json());
+  assert.equal(before.files.length, 1);
+  // Prime the L1 hit path, then add a second file through the API.
+  const primed = await fetch(`${BASE}/api/albums/${short}`);
+  assert.equal(primed.headers.get('x-mew-cache'), 'hit');
+  const second = await uploadFile([['reqtype', 'fileupload'], ['userhash', userhash]], 'cache-two.txt', 'two');
+  const n2 = second.text.trim().split('/').pop();
+  const added = await postApi([['reqtype', 'addtoalbum'], ['userhash', userhash], ['short', short], ['files', n2]]);
+  assert.equal(added.status, 200, added.text);
+  const after = await fetch(`${BASE}/api/albums/${short}`).then(response => response.json());
+  assert.equal(after.files.length, 2, 'album cache must be dropped after addtoalbum');
+});
+
 test('deletefiles removes several files in one request', async () => {
   const one = await uploadFile([['reqtype', 'fileupload'], ['userhash', userhash]], 'batch-one.txt', 'one');
   const two = await uploadFile([['reqtype', 'fileupload'], ['userhash', userhash]], 'batch-two.txt', 'two');

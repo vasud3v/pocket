@@ -2622,11 +2622,29 @@
       if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: 0% (${f.name})`);
       const useLarge = LARGE_UPLOADS && f.size > MAX_FILE_BYTES;
       activeUploadCount += 1;
-      let result;
+      let url;
       try {
-        result = useLarge
-          ? await largeUpload(f, { userhash, onProgress: reportProgress })
-          : await chunkedUpload(f, { userhash, onProgress: reportProgress });
+        if (useLarge) {
+          url = await largeUpload(f, { userhash, onProgress: reportProgress });
+        } else {
+          const sha256 = await sha256File(f);
+          const existing = findSession(f);
+          const { session, job } = await chunkedUpload(f, {
+            userhash, sha256, session: existing, onProgress: reportProgress,
+          });
+          if (session.url) {
+            url = session.url;
+            clearSession(f);
+          } else {
+            saveSession(f, session);
+            if (job && job.status_url) {
+              url = await pollJob(job.status_url, state => {
+                if (onStatus) onStatus(`Uploading ${i + 1}/${list.length}: ${state === 'uploading' ? 'finishing' : 'processing'} (${f.name})`);
+              });
+            }
+            clearSession(f);
+          }
+        }
       } catch (err) {
         if (err && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
           clearSession(f);
@@ -2636,8 +2654,11 @@
         updateTrayItem(trayId, null);
         activeUploadCount = Math.max(0, activeUploadCount - 1);
       }
-      const raw = String((result && (result.url || result.name)) || result || '').trim();
-      const name = raw.split('/').pop().split('?')[0];
+      const raw = String(url || '').trim();
+      if (!raw) throw new Error('The upload did not return a file link. Please try again.');
+      let name = '';
+      try { name = new URL(raw, location.origin).pathname.split('/').pop(); }
+      catch { name = raw.split('/').pop().split('?')[0]; }
       if (name) uploadedNames.push(name);
     }
     return uploadedNames;
@@ -3264,7 +3285,7 @@
     syncRenderedTheme();
 
     try {
-      const response = await fetch(`/api/albums/${encodeURIComponent(short)}`);
+      const response = await fetch(`/api/albums/${encodeURIComponent(short)}`, { cache: 'no-store' });
       if (!response.ok) {
         const body = (await response.text()).trim();
         throw new Error(response.status === 404

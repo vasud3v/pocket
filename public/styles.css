@@ -3343,7 +3343,7 @@ html[data-theme="light"] {
   position: absolute;
   width: clamp(230px, 34vw, 520px);
   aspect-ratio: 8 / 3;
-  background: url("/assets/day-cloud.svg") center / contain no-repeat;
+  background: url("/assets/day-cloud.svg?v=e4f1ab7414ff") center / contain no-repeat;
   will-change: transform;
   animation: light-cloud-drift 64s ease-in-out infinite alternate;
   animation-play-state: paused;
@@ -3387,7 +3387,7 @@ html[data-theme="light"] {
   z-index: 1;
   width: 12px;
   height: 16px;
-  background: url("/assets/sakura-petal.svg") center / contain no-repeat;
+  background: url("/assets/sakura-petal.svg?v=df3f5bad5485") center / contain no-repeat;
   transform-origin: 50% 12%;
   opacity: 0;
   animation: light-petal-fall 29s linear infinite;
@@ -3466,7 +3466,7 @@ html[data-theme="light"] {
   font-style: normal;
   font-weight: 700;
   font-display: swap;
-  src: url("/assets/fonts/nunito-latin-700.woff2") format("woff2");
+  src: url("/assets/fonts/nunito-latin-700.woff2?v=fa89300b9bbb") format("woff2");
 }
 .catbox-home { min-height:100vh; min-height:100dvh; background:transparent; color:var(--foreground); text-align:center; }
 .catbox-home .classic-main { width:100%; max-width:none; gap:0; }
