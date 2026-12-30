@@ -103,10 +103,12 @@ function parseRenditions(row) {
   }
 }
 
-// H.264 renditions that carry a ready HLS variant, highest first.
+// H.264 renditions that carry a ready HLS variant (HF or Discord), highest first.
 function variantsFromRow(row) {
   return parseRenditions(row)
-    .filter(r => r && Number(r.height) > 0 && !r.codec && r.hls && r.hls.playlist && r.hls.key)
+    .filter(r => r && Number(r.height) > 0 && !r.codec && r.hls && (
+      r.hls.provider === 'discord' || (r.hls.playlist && r.hls.key)
+    ))
     .sort((a, b) => Number(b.height) - Number(a.height));
 }
 
@@ -116,7 +118,12 @@ function hasHls(row) {
 
 // Route path (relative) of the master playlist, or null when the file has none.
 function masterPathFor(row) {
-  return hasHls(row) ? `/api/hls/${encodeURIComponent(row.name)}/master.m3u8` : null;
+  const variants = variantsFromRow(row);
+  if (!variants.length) return null;
+  if (variants.some(r => r.hls && r.hls.provider === 'discord')) {
+    return `/api/hls/${encodeURIComponent(row.name)}/discord/master.m3u8`;
+  }
+  return `/api/hls/${encodeURIComponent(row.name)}/master.m3u8`;
 }
 
 function sendMaster(res, row) {

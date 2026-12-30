@@ -931,6 +931,7 @@ function jobAccess(job) {
       fetchSource: job.fetchSource,
       fetchObject: job.fetchObject || (async (entry, dest) => download(account, (entry && entry.key) || key, dest)),
       putObject: job.putObject,
+      removeObject: typeof job.removeObject === 'function' ? job.removeObject : null,
     };
   }
   return {
@@ -941,6 +942,9 @@ function jobAccess(job) {
       size: await uploadFile(account, objectKey, mime, localPath),
       url: account.publicUrl(objectKey),
     }),
+    removeObject: account && typeof account.remove === 'function'
+      ? async objectKey => account.remove(objectKey)
+      : null,
   };
 }
 
@@ -1199,10 +1203,39 @@ async function deriveOnce(job) {
         console.warn(`[derivative] av1 for ${job.name || key} failed: ${err.message}`);
       }
     }
-    // Adaptive streaming: package the H.264 ladder into HLS variants once
-    // there is more than one rung to switch between.
+    // Adaptive streaming: package the H.264 ladder into Discord HLS segments
+    // when enabled (uploads all qualities to Discord, verifies every segment,
+    // then optionally deletes temporary HF copies so Discord handles streaming).
+    // Falls back to HF HLS when Discord HLS is disabled or unavailable.
     const hlsCandidates = renditions.filter(r => !r.codec && Number(r.height) > 0);
-    if (hlsCandidates.length > 1 && typeof job.fetchSource !== 'function' && job.name) {
+    let discordHlsVerified = false;
+    if (hlsCandidates.length > 0 && job.name && process.env.DISCORD_HLS_ENABLED !== '0') {
+      try {
+        const dRes = await require('./hlsDiscordPackager').packageAndUploadToDiscord({
+          fileName: job.name,
+          renditions: hlsCandidates,
+          locals,
+          dir,
+          probe,
+        });
+        if (dRes && dRes.verified) {
+          discordHlsVerified = true;
+          console.log(`[derivative] ${job.name} uploaded to Discord HLS (${dRes.qualities.map(q => `${q.quality}p:${q.count}`).join(', ')})`);
+          if (process.env.HF_DROP_AFTER_DISCORD !== '0' && typeof access.removeObject === 'function') {
+            for (const r of hlsCandidates) {
+              try {
+                await access.removeObject(r.key);
+              } catch (rmErr) {
+                console.warn(`[derivative] HF cleanup skipped for ${r.key}: ${rmErr.message}`);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(`[derivative] discord-hls for ${job.name || key} failed (keeping HF copy): ${err.message}`);
+      }
+    }
+    if (!discordHlsVerified && hlsCandidates.length > 1 && typeof job.fetchSource !== 'function' && job.name) {
       try {
         let addedSize = 0;
         const putObject = async (objectKey, mime, localPath, options) => {
