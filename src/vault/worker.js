@@ -12,6 +12,7 @@ const os = require('os');
 const { openVaultSource, extensionOf } = require('./fetch');
 const { openMagnetSource, isMagnetUrl, isTorrentUrl } = require('./magnet');
 const { openAria2Source, hasAria2 } = require('./aria2');
+const { shouldAttemptLocalRepair, repairVideoFile } = require('./repair');
 
 let activeWorkerStats = {
   enabled: false,
@@ -489,10 +490,17 @@ async function readTorrentBuffer(src) {
         ? (await db.vaultFilesForItemAll(transfer.item_id, transfer.owner_hash).catch(() => []))
         : [];
       const existingByKey = new Map();
+      const existingByName = new Map();
       for (const row of Array.isArray(existingRows) ? existingRows : []) {
         if (!row || row.deleted_at || row.status !== 'ready') continue;
-        const k = `${String(row.original_name || '').toLowerCase()}::${Number(row.size) || 0}`;
+        const lowerName = String(row.original_name || '').toLowerCase();
+        const k = `${lowerName}::${Number(row.size) || 0}`;
         existingByKey.set(k, row);
+        // Remuxed/repaired files change size (.ts -> .mp4), so allow matching
+        // by original_name when the saved row is already a playable MP4.
+        if (lowerName && String(row.mime || '').toLowerCase() === 'video/mp4') {
+          existingByName.set(lowerName, row);
+        }
       }
 
       const pendingIndices = [];
@@ -502,8 +510,9 @@ async function readTorrentBuffer(src) {
       for (let i = 0; i < source.files.length; i++) {
         const entry = source.files[i];
         const originalName = entry.filename || `file-${i + 1}`;
-        const k = `${String(originalName).toLowerCase()}::${Number(entry.size) || 0}`;
-        const found = existingByKey.get(k);
+        const lowerName = String(originalName).toLowerCase();
+        const k = `${lowerName}::${Number(entry.size) || 0}`;
+        const found = existingByKey.get(k) || (shouldAttemptLocalRepair(originalName, entry.mime) ? existingByName.get(lowerName) : null);
         if (found) {
           cumulativeBytes += Number(found.size) || Number(entry.size) || 0;
           lastCompletedFile = found;
@@ -579,11 +588,132 @@ async function readTorrentBuffer(src) {
           lastFileErr = new VaultError('too_large', 'Remaining files exceed the allowed size for this plan.', { retryable: false });
           continue;
         }
-        const ext = extensionOf(originalName);
-        const fileName = await uniqueFileName(db, ext);
         const fileId = crypto.randomUUID();
-        const objectKey = `vault/${transfer.owner_hash}/${transfer.item_id}/${fileId}${ext}`;
-        const mime = entry.mime || 'application/octet-stream';
+        let ext = extensionOf(originalName);
+        let fileName = await uniqueFileName(db, ext);
+        let objectKey = `vault/${transfer.owner_hash}/${transfer.item_id}/${fileId}${ext}`;
+        let mime = entry.mime || 'application/octet-stream';
+
+        // Single-pass local repair for non-browser containers (.ts, .mkv, .avi,
+        // .mov, etc.): download to D:\catbox_vault once -> remux/repair to MP4
+        // locally -> upload ONLY the fixed playable MP4 -> delete temp files.
+        if (process.env.VAULT_REPAIR_VIDEOS !== '0' && shouldAttemptLocalRepair(originalName, mime) && Number(entry.size) > 0) {
+          const rawTmp = path.join(vaultTempDir(), `vault-raw-${crypto.randomBytes(6).toString('hex')}${ext}`);
+          const fixedTmp = path.join(vaultTempDir(), `vault-fix-${crypto.randomBytes(6).toString('hex')}.mp4`);
+          let uploadPath = rawTmp;
+          let ws = null;
+          let rawSize = 0;
+          try {
+            const entryStream = entry.createStream(effectiveSignal);
+            ws = fs.createWriteStream(rawTmp);
+            for await (const chunk of entryStream) {
+              rawSize += chunk.length;
+              if (rawSize > remainingBudget) throw new VaultError('too_large', 'File exceeds plan limit.', { retryable: false });
+              if (!ws.write(chunk)) await new Promise(r => ws.once('drain', r));
+              onBytes(cumulativeBytes + rawSize);
+            }
+            await new Promise((resolve, reject) => ws.end((e) => (e ? reject(e) : resolve())));
+            ws = null;
+            currentStatusNote = () => `File ${i + 1} of ${source.files.length} · ${originalName} · Fixing video for web playback…`;
+            await beat({ state: 'uploading', bytesFetched: cumulativeBytes + rawSize, statusNote: currentStatusNote() });
+            const stats = getVaultWorkerStats();
+            const rep = await repairVideoFile({
+              inputPath: rawTmp,
+              outputPath: fixedTmp,
+              freeDiskBytes: stats.freeDiskBytes,
+              fileSize: rawSize,
+              signal: effectiveSignal,
+            });
+            if (rep && rep.repaired) {
+              uploadPath = fixedTmp;
+              ext = '.mp4';
+              mime = 'video/mp4';
+              fileName = await uniqueFileName(db, ext);
+              objectKey = `vault/${transfer.owner_hash}/${transfer.item_id}/${fileId}${ext}`;
+              console.log(`[vault] repaired ${originalName} via ${rep.mode} (${rawSize} -> ${rep.size} bytes)`);
+            } else {
+              console.warn(`[vault] repair skipped for ${originalName}: ${rep && rep.reason}`);
+            }
+            const upSize = fs.statSync(uploadPath).size;
+            let savedOnDiscord = false;
+            if (allowDiscordSmall && upSize > 0 && upSize <= discordMaxBytes) {
+              try {
+                const stored = await rawStorage.upload({
+                  filePath: uploadPath, originalName, mime, size: upSize, name: fileName,
+                });
+                cumulativeBytes += upSize;
+                await db.recordFile({
+                  name: fileName, ownerHash: transfer.owner_hash, originalName, mime, size: upSize,
+                  storage: 'discord', botId: stored.botId || stored.bot_id || null,
+                  channelId: stored.channelId || stored.channel_id || null,
+                  messageId: stored.messageId || stored.message_id || null,
+                  attachmentId: stored.attachmentId || stored.attachment_id || null,
+                  cdnUrl: stored.cdnUrl || stored.cdn_url || null,
+                  cdnExpiresAt: stored.cdnExpiresAt || stored.cdn_expires_at || null,
+                  status: 'ready', visibility: 'private', vaultItemId: transfer.item_id,
+                });
+                lastCompletedFile = { name: fileName, original_name: originalName, mime, size: upSize, object_key: null, account_id: null };
+                savedOnDiscord = true;
+              } catch (de) {
+                console.warn(`[vault] Discord upload failed for repaired ${originalName} (${de && de.message}); falling back to HF`);
+              }
+            }
+            if (!savedOnDiscord) {
+              await db.vaultCreateTransferFile({
+                id: fileId, transferId, itemId: transfer.item_id, fileName,
+                originalName, mime, size: 0, objectKey, state: 'pending',
+              });
+              const repUploader = createVaultUploader({
+                ownerHash: transfer.owner_hash, itemId: transfer.item_id, fileId,
+                mime, ext, objectKey, storage, partSize,
+                concurrency: partConcurrency, signal: effectiveSignal, putImpl: deps.putImpl,
+              });
+              repUploader.setLimit(Math.max(1, remainingBudget));
+              let repResult;
+              try {
+                repResult = await pumpStream(
+                  { stream: fs.createReadStream(uploadPath), totalSize: upSize },
+                  repUploader,
+                  () => {},
+                );
+              } catch (ue) {
+                await repUploader.abort().catch(() => {});
+                throw ue;
+              }
+              const finalSize = repResult.size || upSize;
+              cumulativeBytes += finalSize;
+              await db.recordFile({
+                name: fileName, ownerHash: transfer.owner_hash, originalName, mime, size: finalSize,
+                storage: 'hf', accountId: repResult.accountId || null,
+                objectKey: repResult.key || objectKey, status: 'ready',
+                visibility: 'private', vaultItemId: transfer.item_id,
+              });
+              lastCompletedFile = {
+                name: fileName, original_name: originalName, mime, size: finalSize,
+                object_key: repResult.key || objectKey, account_id: repResult.accountId || null,
+              };
+            }
+            onBytes(cumulativeBytes);
+            continue;
+          } catch (err) {
+            if (effectiveSignal.aborted || (err && (err.code === 'cancelled' || err.code === 'lease_lost'))) {
+              currentStatusNote = null;
+              throw err;
+            }
+            const isSkippable = !err || ['source_unavailable', 'empty_file', 'integrity_error', 'storage_unavailable'].includes(err.code);
+            if (!isSkippable) { currentStatusNote = null; throw err; }
+            console.warn(`[vault] skipping repaired file ${i + 1}/${source.files.length} (${originalName}): ${err && err.message}`);
+            skippedFiles.push(originalName);
+            expectedTotalBytes = Math.max(cumulativeBytes, expectedTotalBytes - (Number(entry.size) || 0));
+            lastFileErr = err;
+            continue;
+          } finally {
+            if (ws) { try { ws.destroy(); } catch { /* ignore */ } }
+            try { fs.rmSync(rawTmp, { force: true, maxRetries: 5, retryDelay: 250 }); } catch { /* ignore */ }
+            try { fs.rmSync(fixedTmp, { force: true, maxRetries: 5, retryDelay: 250 }); } catch { /* ignore */ }
+            try { if (typeof entry.cleanupFile === 'function') entry.cleanupFile(); } catch { /* ignore */ }
+          }
+        }
 
         // Route small files (<= 20 MiB) to Discord first to preserve HF quota.
         const preferDiscord = allowDiscordSmall && Number(entry.size) > 0 && Number(entry.size) <= discordMaxBytes;
