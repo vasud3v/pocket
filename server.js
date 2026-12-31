@@ -1782,6 +1782,17 @@ function isPublicFileRow(row) {
   return true;
 }
 
+// Bytes may live in a Discord attachment (cdn_url) or a Hugging Face object
+// (object_key / preview_key). Vault files stored on HF never get a cdn_url,
+// so gating on cdn_url alone made every shared Vault video answer 503
+// "still being uploaded" even though its bytes were ready.
+function hasFileBytes(row) {
+  if (!row) return false;
+  if (row.cdn_url) return true;
+  if (row.storage === 'hf' && (row.object_key || row.preview_key)) return true;
+  return Boolean(row.original_dropped && row.preview_key);
+}
+
 async function serveFile(req, res) {
   const name = String(req.params.name || '');
   // Errors must never be pinned at the edge: a 404 cached while a preview was
@@ -1801,7 +1812,7 @@ async function serveFile(req, res) {
     mediaCache.invalidate(name).catch(() => {});
     return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
   }
-  if (!row.cdn_url && !row.original_dropped) {
+  if (!hasFileBytes(row)) {
     mediaCache.invalidate(name).catch(() => {});
     return res.status(503).type('text/plain').send('This file is still being uploaded. Try again shortly.');
   }
@@ -1823,7 +1834,7 @@ async function serveFile(req, res) {
     return sendWatchPage(req, res, row);
   }
 
-  if (!row.cdn_url) {
+  if (!hasFileBytes(row)) {
     mediaCache.invalidate(name).catch(() => {});
     return res.status(503).type('text/plain').send('This file is still being uploaded. Try again shortly.');
   }
