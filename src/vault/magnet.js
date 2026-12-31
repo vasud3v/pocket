@@ -205,8 +205,9 @@ async function fetchMetadataCacheTorrent(infoHash, signal) {
       });
       if (!res.ok) continue;
       const buf = Buffer.from(await res.arrayBuffer());
-      // Valid bencoded torrent dict starts with 'd' and stays well under 10 MiB.
-      if (buf.length > 64 && buf.length <= 10 * 1024 * 1024 && buf[0] === 0x64) {
+      // Valid bencoded torrent dict starts with 'd', contains the '4:info'
+      // dictionary key, and stays well under 10 MiB.
+      if (buf.length > 64 && buf.length <= 10 * 1024 * 1024 && buf[0] === 0x64 && buf.includes('4:info')) {
         return buf;
       }
     } catch { /* try next cache */ }
@@ -433,8 +434,17 @@ async function openMagnetSource(options = {}) {
             if (old) {
               old.removeListener('ready', onReady);
               old.removeListener('error', onError);
-              try { old.destroy({ destroyStore: true }); } catch { /* ignore */ }
+              await new Promise((resDestroy) => {
+                try {
+                  old.destroy({ destroyStore: true }, () => resDestroy());
+                } catch {
+                  resDestroy();
+                }
+                const t = setTimeout(resDestroy, 1500);
+                if (t.unref) t.unref();
+              });
             }
+            if (settled) return;
             const nextOpts = {
               deselect: true,
               announce: mergeTrackers(trackers || DEFAULT_TRACKERS, parsed.trackers),
@@ -445,7 +455,7 @@ async function openMagnetSource(options = {}) {
             activeTorrent.once('ready', onReady);
             activeTorrent.once('error', onError);
             if (activeTorrent.ready) finish(null);
-          } catch { /* keep waiting on original magnet */ }
+          } catch { /* keep waiting on original error/timeout path */ }
         }, 12000);
         if (cacheTimer.unref) cacheTimer.unref();
       }
