@@ -13,6 +13,7 @@
 
 const fs = require('fs');
 const fsp = fs.promises;
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { config } = require('./config');
@@ -239,10 +240,10 @@ async function packageAndUploadToDiscord({
     ? await loadExisting(fileName)
     : (sb ? await loadExistingSegments(sb, fileName) : []);
   const verified = expected.length > 0 && expected.every(({ quality, count }) => (
-    hlsDiscord.verifySegmentsReady(
-      allRows.filter(row => Number(row.quality) === quality),
-      count,
-    ).ok
+    hlsDiscord.verifySegmentsReady({
+      expectedCount: count,
+      uploadedSegments: allRows.filter(row => Number(row.quality) === quality),
+    }).ok
   ));
 
   return {
@@ -254,8 +255,133 @@ async function packageAndUploadToDiscord({
   };
 }
 
+/* -------------------- lazy upgrade for existing videos -------------------- */
+
+// Files converted before the Discord HLS pipeline existed have ready H.264
+// renditions on Hugging Face but no `discord_hls_segments` rows. Their watch
+// page triggers this one-time background job: download the renditions, upload
+// every segment to Discord, verify, then record the Discord variant on the
+// row so the next load plays from Discord. Hugging Face copies are kept.
+
+const VIDEO_EXT = /^(mp4|m4v|webm|mov|mkv|ts)$/i;
+const queued = [];
+const queuedNames = new Set();
+const failedNames = new Set();
+const MAX_QUEUE = 2;
+let working = false;
+
+function parseRenditions(row) {
+  if (!row) return [];
+  if (Array.isArray(row.preview_renditions)) return row.preview_renditions;
+  if (typeof row.preview_renditions !== 'string' || !row.preview_renditions) return [];
+  try {
+    const list = JSON.parse(row.preview_renditions);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function h264Renditions(row) {
+  return parseRenditions(row).filter(r => (
+    r && !r.codec && Number(r.height) > 0 && r.key
+    && (!r.mime || String(r.mime).toLowerCase().startsWith('video/'))
+  ));
+}
+
+function eligibleForDiscordHls(row) {
+  if (process.env.DISCORD_HLS_ENABLED === '0') return false;
+  if (!row || row.storage !== 'hf' || row.preview_status !== 'ready') return false;
+  if (!row.preview_key || !row.account_id) return false;
+  const mime = String(row.mime || '').toLowerCase();
+  const ext = String(row.name || '').split('.').pop().toLowerCase();
+  if (!mime.startsWith('video/') && !VIDEO_EXT.test(ext)) return false;
+  const list = parseRenditions(row);
+  if (list.some(r => r && r.hls && r.hls.provider === 'discord')) return false;
+  return h264Renditions(row).length > 0;
+}
+
+async function packageRow(row) {
+  const storage = require('./storage').getStorage();
+  const pool = storage.hfPool ? storage.hfPool() : null;
+  const account = pool && pool.get(row.account_id);
+  if (!account) return { ok: false, reason: 'no-account' };
+  const derivatives = require('./derivative');
+  const db = require('./dbAdapter');
+  const candidates = h264Renditions(row);
+  if (!candidates.length) return { ok: false, reason: 'no-renditions' };
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-dhls-job-'));
+  try {
+    const locals = new Map();
+    for (const r of candidates) {
+      const local = path.join(dir, `r-${Number(r.height)}.mp4`);
+      await derivatives.download(account, r.key, local);
+      locals.set(r.key, local);
+    }
+    const primary = candidates.find(r => r.key === row.preview_key) || candidates[0];
+    const probe = await derivatives.probeMedia(locals.get(primary.key)).catch(() => null) || {};
+    const res = await packageAndUploadToDiscord({
+      fileName: row.name,
+      renditions: candidates,
+      locals,
+      dir,
+      probe,
+    });
+    if (!res || !res.verified) return { ok: false, reason: (res && res.reason) || 'not-verified' };
+    const fresh = await db.getFile(row.name);
+    if (!fresh || fresh.preview_status !== 'ready') return { ok: false, reason: 'stale-row' };
+    const byKey = new Map(candidates.filter(r => r.hls).map(r => [r.key, r.hls]));
+    if (!byKey.size) return { ok: false, reason: 'no-variants' };
+    const merged = parseRenditions(fresh).map(r => (r && byKey.has(r.key) ? { ...r, hls: byKey.get(r.key) } : r));
+    await db.setFilePreview(row.name, { previewRenditions: merged });
+    await require('./mediaCache').invalidate(row.name);
+    console.log(`[discord-hls] ${row.name} uploaded (${res.qualities.map(q => `${q.quality}p:${q.count}`).join(', ')})`);
+    return res;
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function drainQueue() {
+  if (working) return;
+  working = true;
+  try {
+    while (queued.length) {
+      const row = queued.shift();
+      queuedNames.delete(row.name);
+      try {
+        const res = await packageRow(row);
+        if (!res || !res.ok) {
+          if (failedNames.size >= 500) failedNames.delete(failedNames.values().next().value);
+          failedNames.add(row.name);
+          console.warn(`[discord-hls] ${row.name} not packaged: ${(res && res.reason) || 'failed'}`);
+        }
+      } catch (err) {
+        if (failedNames.size >= 500) failedNames.delete(failedNames.values().next().value);
+        failedNames.add(row.name);
+        console.warn(`[discord-hls] ${row.name} packaging failed: ${err.message}`);
+      }
+    }
+  } finally {
+    working = false;
+  }
+}
+
+function maybePackageRow(row) {
+  if (!eligibleForDiscordHls(row)) return false;
+  if (queuedNames.has(row.name) || failedNames.has(row.name)) return false;
+  if (queued.length >= MAX_QUEUE) return false;
+  queuedNames.add(row.name);
+  queued.push(row);
+  Promise.resolve().then(drainQueue);
+  return true;
+}
+
 module.exports = {
   packageAndUploadToDiscord,
   segmentUnderLimit,
+  packageRow,
+  maybePackageRow,
+  eligibleForDiscordHls,
   MAX_SEGMENT_BYTES,
 };

@@ -1580,7 +1580,13 @@ function sendWatchPage(req, res, row) {
   const hlsMaster = kind === 'video' ? hls.masterPathFor(row) : null;
   // Files converted before HLS existed get a one-time background remux the
   // first time their watch page opens; the next load plays adaptively.
-  if (kind === 'video' && !hlsMaster) { try { hls.maybePackageRow(row); } catch { /* background */ } }
+  if (kind === 'video') {
+    // Videos converted before Discord HLS existed get a one-time background
+    // upload to Discord on first view; later loads play from Discord segments.
+    let discordQueued = false;
+    try { discordQueued = require('./src/hlsDiscordPackager').maybePackageRow(row); } catch { /* background */ }
+    if (!hlsMaster && !discordQueued) { try { hls.maybePackageRow(row); } catch { /* background */ } }
+  }
   const hlsAttrs = hlsMaster
     ? ` data-hls="${escHtml(hlsMaster)}" data-mwp-file="${escHtml(row.name)}"`
     : '';
