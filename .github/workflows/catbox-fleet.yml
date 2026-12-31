@@ -1129,7 +1129,7 @@ jobs:
         VAULT_PART_CONCURRENCY: '16'
         VAULT_TEMP_DIR: 'D:\\catbox_vault'
         VAULT_DHT_PATH: 'D:\\catbox_dht\\dht.dat'
-        VAULT_TORRENT_ENGINE: 'webtorrent'
+        VAULT_TORRENT_ENGINE: 'auto'
         VAULT_URL_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |
         # Install aria2c (fast C++ torrent/magnet engine); falls back to WebTorrent if unavailable.
@@ -1748,7 +1748,7 @@ jobs:
         VAULT_PART_CONCURRENCY: '16'
         VAULT_TEMP_DIR: 'D:\\catbox_vault'
         VAULT_DHT_PATH: 'D:\\catbox_dht\\dht.dat'
-        VAULT_TORRENT_ENGINE: 'webtorrent'
+        VAULT_TORRENT_ENGINE: 'auto'
         VAULT_URL_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
         HF_BACKUP_ENABLED: '1'
         BACKUP_CHANNEL_ID: '${{ secrets.HUB_BACKUP_CHANNEL_ID }}'
