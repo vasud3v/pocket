@@ -18,6 +18,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { config } = require('./config');
 const hlsDiscord = require('./hlsDiscord');
+const store = require('./discordHlsStore');
 
 const SEGMENT_DURATIONS = [10, 5, 3];
 const MAX_SEGMENT_BYTES = 18 * 1024 * 1024; // safe margin below Discord 20 MiB cap
@@ -63,58 +64,6 @@ function runFfmpegSegment(inputPath, outDir, segSeconds, timeoutMs = 5 * 60 * 10
       else reject(new Error(`ffmpeg HLS segmenting exited ${code}: ${stderr.slice(-300)}`));
     });
   });
-}
-
-function supabaseConfig() {
-  const url = String(process.env.SUPABASE_URL || config.supabaseUrl || '').replace(/\/+$/, '');
-  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || config.supabaseServiceKey || '');
-  return url && key ? { url, key } : null;
-}
-
-async function saveSegmentRow(sb, row) {
-  const res = await fetch(`${sb.url}/rest/v1/discord_hls_segments`, {
-    method: 'POST',
-    headers: {
-      apikey: sb.key,
-      Authorization: `Bearer ${sb.key}`,
-      'Content-Type': 'application/json',
-      Prefer: 'resolution=merge-duplicates',
-    },
-    body: JSON.stringify({
-      file_name: row.file_name,
-      quality: Number(row.quality),
-      seg_index: Number(row.seg_index),
-      duration_sec: Number(row.duration_sec) || 0,
-      size_bytes: Number(row.size_bytes) || 0,
-      bot_id: String(row.bot_id),
-      channel_id: String(row.channel_id),
-      message_id: String(row.message_id),
-      attachment_id: row.attachment_id ? String(row.attachment_id) : null,
-      cdn_url: row.cdn_url || null,
-      cdn_expires_at: row.cdn_expires_at || null,
-    }),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`discord_hls_segments upsert failed (${res.status}): ${text.slice(0, 200)}`);
-  }
-}
-
-async function loadExistingSegments(sb, fileName) {
-  const out = [];
-  const pageSize = 1000;
-  for (let offset = 0; offset < 20_000; offset += pageSize) {
-    const res = await fetch(
-      `${sb.url}/rest/v1/discord_hls_segments?file_name=eq.${encodeURIComponent(fileName)}&order=quality.desc,seg_index.asc&limit=${pageSize}&offset=${offset}`,
-      { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}` } },
-    );
-    if (!res.ok) return out;
-    const rows = await res.json();
-    if (!Array.isArray(rows) || !rows.length) break;
-    out.push(...rows);
-    if (rows.length < pageSize) break;
-  }
-  return out;
 }
 
 function getDiscordStorage() {
@@ -173,16 +122,12 @@ async function packageAndUploadToDiscord({
   const candidates = (renditions || []).filter(r => r && !r.codec && Number(r.height) > 0 && locals && locals.has(r.key));
   if (!fileName || !candidates.length) return { ok: false, verified: false, reason: 'no-renditions' };
 
-  const sb = saveSegment ? null : supabaseConfig();
-  if (!saveSegment && !sb) return { ok: false, verified: false, reason: 'no-supabase' };
-
   const discord = discordStorage || getDiscordStorage();
   if (!discord) return { ok: false, verified: false, reason: 'no-discord' };
 
-  const saveFn = saveSegment || (row => saveSegmentRow(sb, row));
-  const existing = loadExisting
-    ? await loadExisting(fileName)
-    : (sb ? await loadExistingSegments(sb, fileName) : []);
+  const saveFn = saveSegment || (row => store.saveDiscordHlsSegment(row));
+  const loadFn = loadExisting || (name => store.listDiscordHlsSegments(name));
+  const existing = await loadFn(fileName);
 
   const expected = [];
   const uploadedByQuality = [];
@@ -236,9 +181,7 @@ async function packageAndUploadToDiscord({
     uploadedByQuality.push({ quality, count: saved.length });
   }
 
-  const allRows = loadExisting
-    ? await loadExisting(fileName)
-    : (sb ? await loadExistingSegments(sb, fileName) : []);
+  const allRows = await loadFn(fileName);
   const verified = expected.length > 0 && expected.every(({ quality, count }) => (
     hlsDiscord.verifySegmentsReady({
       expectedCount: count,

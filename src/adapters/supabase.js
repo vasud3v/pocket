@@ -121,6 +121,57 @@ const patch = (table, params, row) => request('PATCH', table, { query: q(params)
 const remove = (table, params) => request('DELETE', table, { query: q(params), prefer: 'return=representation' });
 const first = async (table, params) => (await select(table, params))[0] || null;
 
+// Discord-backed HLS segment rows. Reads and writes use request() so the
+// production curl transport applies on GitHub runners.
+async function listDiscordHlsSegments(fileName, { quality = null, limit = 1000, offset = 0 } = {}) {
+  const boundedLimit = Math.max(1, Math.min(1000, Number(limit) || 1000));
+  const boundedOffset = Math.max(0, Number(offset) || 0);
+  const filters = [`file_name=eq.${encodeURIComponent(fileName)}`];
+  if (quality != null) filters.push(`quality=eq.${Number(quality)}`);
+  return rawSelect(
+    'discord_hls_segments',
+    `${filters.join('&')}&order=quality.desc,seg_index.asc&limit=${boundedLimit}&offset=${boundedOffset}`,
+  );
+}
+
+async function saveDiscordHlsSegment(row) {
+  await request('POST', 'discord_hls_segments', {
+    body: {
+      file_name: row.file_name,
+      quality: Number(row.quality),
+      seg_index: Number(row.seg_index),
+      duration_sec: Number(row.duration_sec) || 0,
+      size_bytes: Number(row.size_bytes) || 0,
+      bot_id: String(row.bot_id),
+      channel_id: String(row.channel_id),
+      message_id: String(row.message_id),
+      attachment_id: row.attachment_id ? String(row.attachment_id) : null,
+      cdn_url: row.cdn_url || null,
+      cdn_expires_at: row.cdn_expires_at || null,
+      created_at: Number(row.created_at) || Date.now(),
+    },
+    prefer: 'resolution=merge-duplicates',
+  });
+  return [];
+}
+
+async function getDiscordHlsSegment(fileName, quality, segIndex) {
+  return first('discord_hls_segments', {
+    file_name: `eq.${fileName}`,
+    quality: `eq.${Number(quality)}`,
+    seg_index: `eq.${Number(segIndex)}`,
+    limit: 1,
+  });
+}
+
+async function updateDiscordHlsSegment(id, row) {
+  const body = {};
+  if (row.cdn_url !== undefined) body.cdn_url = row.cdn_url || null;
+  if (row.cdn_expires_at !== undefined) body.cdn_expires_at = row.cdn_expires_at || null;
+  if (!Object.keys(body).length) return null;
+  return patch('discord_hls_segments', { id: `eq.${id}` }, body);
+}
+
 function aliveFilter(now = Date.now()) {
   // PostgREST OR syntax; encoded once by q() via a raw marker below.
   return `or=(expires_at.is.null,expires_at.gt.${now})`;
@@ -1636,6 +1687,7 @@ module.exports = {
   createApiToken, apiTokensByUser, findApiTokenByHash, touchApiToken, deleteApiToken, deleteApiTokensForUser,
   recordFile, getFile, filesByOwner, filesByOwnerPage, libraryStats, usageByOwner, deleteFilesOwnedBy, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
+  listDiscordHlsSegments, saveDiscordHlsSegment, getDiscordHlsSegment, updateDiscordHlsSegment,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,

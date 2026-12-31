@@ -666,26 +666,10 @@ app.get('/api/hls/:name/:variant', asyncRoute(async (req, res) => {
 // Discord-backed HLS multi-quality endpoints (reads public.discord_hls_segments
 // when DISCORD_HLS_ENABLED=1 and redirects segments directly to Discord CDN).
 const hlsDiscord = require('./src/hlsDiscord');
+const discordHlsStore = require('./src/discordHlsStore');
 
 async function loadDiscordHlsSegments(fileName, quality = null) {
-  const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
-  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
-  if (!url || !key) return [];
-  const qFilter = quality != null ? `&quality=eq.${Number(quality)}` : '';
-  const all = [];
-  const pageSize = 1000;
-  for (let offset = 0; offset < 50000; offset += pageSize) {
-    const r = await fetch(
-      `${url}/rest/v1/discord_hls_segments?file_name=eq.${encodeURIComponent(fileName)}${qFilter}&order=quality.desc,seg_index.asc&limit=${pageSize}&offset=${offset}`,
-      { headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
-    );
-    if (!r.ok) break;
-    const page = await r.json();
-    if (!Array.isArray(page) || !page.length) break;
-    all.push(...page);
-    if (page.length < pageSize) break;
-  }
-  return all;
+  return discordHlsStore.listDiscordHlsSegments(fileName, quality);
 }
 
 async function ensurePublicDiscordHlsFile(name, res) {
@@ -744,15 +728,7 @@ app.get('/api/hls/:name/discord/:quality/:seg.ts', asyncRoute(async (req, res) =
     return res.status(404).type('text/plain').send('Not found.');
   }
   if (!(await ensurePublicDiscordHlsFile(name, res))) return;
-  const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
-  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
-  if (!url || !key) return res.status(503).type('text/plain').send('Unavailable.');
-  const r = await fetch(
-    `${url}/rest/v1/discord_hls_segments?file_name=eq.${encodeURIComponent(name)}&quality=eq.${quality}&seg_index=eq.${segIndex}&limit=1`,
-    { headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
-  );
-  if (!r.ok) return res.status(404).type('text/plain').send('Not found.');
-  const [seg] = await r.json();
+  const seg = await discordHlsStore.getDiscordHlsSegment(name, quality, segIndex);
   if (!seg) return res.status(404).type('text/plain').send('Not found.');
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   const resolved = await hlsDiscord.resolveSegmentUrl(seg, {
@@ -774,12 +750,7 @@ app.get('/api/hls/:name/discord/:quality/:seg.ts', asyncRoute(async (req, res) =
       return null;
     },
     persistUrl: async (s, freshUrl, exp) => {
-      await fetch(`${url}/rest/v1/discord_hls_segments?id=eq.${encodeURIComponent(s.id)}`, {
-        method: 'PATCH',
-        headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cdn_url: freshUrl, cdn_expires_at: exp }),
-        signal: AbortSignal.timeout(5000),
-      });
+      await discordHlsStore.updateDiscordHlsSegment(s.id, { cdn_url: freshUrl, cdn_expires_at: exp });
     },
   });
   if (!resolved) return res.status(502).type('text/plain').send('Segment unavailable.');

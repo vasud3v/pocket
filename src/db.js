@@ -124,6 +124,22 @@ function getDb() {
       updated_at    INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_conversion_state ON conversion_jobs(state, lease_until);
+    CREATE TABLE IF NOT EXISTS discord_hls_segments (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_name      TEXT NOT NULL,
+      quality        INTEGER NOT NULL,
+      seg_index      INTEGER NOT NULL,
+      duration_sec   REAL NOT NULL DEFAULT 0,
+      size_bytes     INTEGER NOT NULL DEFAULT 0,
+      bot_id         TEXT NOT NULL,
+      channel_id     TEXT NOT NULL,
+      message_id     TEXT NOT NULL,
+      attachment_id  TEXT,
+      cdn_url        TEXT,
+      cdn_expires_at INTEGER,
+      created_at     INTEGER NOT NULL,
+      UNIQUE (file_name, quality, seg_index)
+    );
     CREATE TABLE IF NOT EXISTS nodes (
       node_id        TEXT PRIMARY KEY,
       hostname       TEXT NOT NULL,
@@ -1288,6 +1304,59 @@ function unwrapJson(value) {
   return cur && typeof cur === 'object' ? cur : null;
 }
 
+function listDiscordHlsSegments(fileName, { quality = null, limit = 1000, offset = 0 } = {}) {
+  const args = [fileName];
+  let where = 'file_name = ?';
+  if (quality != null) { where += ' AND quality = ?'; args.push(Number(quality)); }
+  args.push(Math.max(1, Math.min(1000, Number(limit) || 1000)), Math.max(0, Number(offset) || 0));
+  return getDb().prepare(
+    `SELECT * FROM discord_hls_segments WHERE ${where} ORDER BY quality DESC, seg_index ASC LIMIT ? OFFSET ?`,
+  ).all(...args);
+}
+
+function saveDiscordHlsSegment(row) {
+  getDb().prepare(`
+    INSERT INTO discord_hls_segments (
+      file_name, quality, seg_index, duration_sec, size_bytes, bot_id,
+      channel_id, message_id, attachment_id, cdn_url, cdn_expires_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(file_name, quality, seg_index) DO UPDATE SET
+      duration_sec = excluded.duration_sec,
+      size_bytes = excluded.size_bytes,
+      bot_id = excluded.bot_id,
+      channel_id = excluded.channel_id,
+      message_id = excluded.message_id,
+      attachment_id = excluded.attachment_id,
+      cdn_url = excluded.cdn_url,
+      cdn_expires_at = excluded.cdn_expires_at
+  `).run(
+    row.file_name, Number(row.quality), Number(row.seg_index),
+    Number(row.duration_sec) || 0, Number(row.size_bytes) || 0,
+    String(row.bot_id), String(row.channel_id), String(row.message_id),
+    row.attachment_id ? String(row.attachment_id) : null,
+    row.cdn_url || null, row.cdn_expires_at || null,
+    Number(row.created_at) || Date.now(),
+  );
+  return [];
+}
+
+function getDiscordHlsSegment(fileName, quality, segIndex) {
+  return getDb().prepare(
+    'SELECT * FROM discord_hls_segments WHERE file_name = ? AND quality = ? AND seg_index = ? LIMIT 1',
+  ).get(fileName, Number(quality), Number(segIndex)) || null;
+}
+
+function updateDiscordHlsSegment(id, row) {
+  const sets = [];
+  const values = [];
+  if (row.cdn_url !== undefined) { sets.push('cdn_url = ?'); values.push(row.cdn_url || null); }
+  if (row.cdn_expires_at !== undefined) { sets.push('cdn_expires_at = ?'); values.push(row.cdn_expires_at || null); }
+  if (!sets.length) return null;
+  values.push(id);
+  getDb().prepare(`UPDATE discord_hls_segments SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+  return true;
+}
+
 function enqueueConversion({ name, plan, size }) {
   const now = Date.now();
   const normalizedPlan = unwrapJson(plan);
@@ -2036,6 +2105,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   recordFile, getFile, filesByOwner, filesByOwnerPage, libraryStats, usageByOwner, deleteFilesOwnedBy,
   expiredFiles, deleteFileRows, purgeExpiredFiles, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
+  listDiscordHlsSegments, saveDiscordHlsSegment, getDiscordHlsSegment, updateDiscordHlsSegment,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,
