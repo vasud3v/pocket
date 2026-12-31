@@ -17,6 +17,7 @@ const { VaultError } = require('./errors');
 const { parseMagnet, isMagnetUrl, maskMagnet, torrentBufferToMagnet } = require('./magnet');
 const { randomName } = require('../util');
 const { config } = require('../config');
+const { mediaConnectSrc } = require('../csp');
 
 function backend() { return require('../dbAdapter'); }
 
@@ -862,7 +863,7 @@ document.addEventListener('DOMContentLoaded',function(){
 </body>
 </html>`;
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
+    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src ${mediaConnectSrc().join(' ')}; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
     res.setHeader('Cache-Control', 'private, no-store');
     return res.status(200).type('text/html; charset=utf-8').send(html);
   }));

@@ -28,4 +28,26 @@ function uploadOrigins(accounts) {
   return [...origins];
 }
 
-module.exports = { bucketEndpoint, uploadOrigins, DEFAULT_ENDPOINT_SUFFIX };
+// Media CDNs that a player's fetch()/XHR can be redirected to when it asks a
+// same-origin URL (/files/..., /vault/media/..., /api/hls/...) for video
+// segments. hls.js and mpegts.js fetch segments with XHR, so the redirect
+// target must be allowed in connect-src or the browser blocks every segment
+// and the adaptive stream never starts.
+const MEDIA_ORIGINS = [
+  'https://huggingface.co',
+  'https://*.hf.co',            // mewpocket.s3.hf.co, us.aws.cdn.hf.co, cas-bridge.xethub.hf.co
+  'https://cdn.discordapp.com',
+  'https://media.discordapp.net',
+];
+
+function mediaOrigins() {
+  return [...MEDIA_ORIGINS];
+}
+
+// connect-src values for a page that plays video: its own origin, the direct
+// upload bucket origins and the media delivery CDNs.
+function mediaConnectSrc(accounts) {
+  return ["'self'", ...uploadOrigins(accounts), ...mediaOrigins()];
+}
+
+module.exports = { bucketEndpoint, uploadOrigins, mediaOrigins, mediaConnectSrc, DEFAULT_ENDPOINT_SUFFIX };

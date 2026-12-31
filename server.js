@@ -39,7 +39,7 @@ const storyboard = require('./src/storyboard');
 const heatmap = require('./src/heatmap');
 const apiTokens = require('./src/apiTokens');
 const hls = require('./src/hls');
-const { uploadOrigins } = require('./src/csp');
+const { uploadOrigins, mediaConnectSrc } = require('./src/csp');
 // Registers the Discord-storage conversion queuer at boot; without it the hub's
 // recovery sweep has no queuer for files that spokes stored (see
 // derivative.resumePending).
@@ -79,7 +79,7 @@ const PAGE_CSP = [
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: https:",
   "font-src 'self' data:",
-  `connect-src ${["'self'", ...uploadOrigins(largeUploadAccounts)].join(' ')}`,
+  `connect-src ${mediaConnectSrc(largeUploadAccounts).join(' ')}`,
   "frame-src 'self' https://challenges.cloudflare.com",
   "worker-src 'self' blob:",
   "object-src 'none'",
@@ -1766,7 +1766,7 @@ document.addEventListener('DOMContentLoaded',function(){
 </body>
 </html>`;
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${scriptNonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${scriptNonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src ${mediaConnectSrc(largeUploadAccounts).join(' ')}; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`);
   res.setHeader('Cache-Control', 'private, no-store');
   return res.status(200).type('text/html; charset=utf-8').send(html);
 }
