@@ -561,7 +561,7 @@ jobs:
         DOCKER_SOCKET_LOCATION: /var/run/docker.sock
     - name: Verify the archive reached the Actions cache
       id: cache-verify
-      if: always() && matrix.leg.role == 'supabase'
+      if: always() && !cancelled() && matrix.leg.role == 'supabase'
       env:
         SUPABASE_DIR: ./supabase
         BACKUP_FILE: ./supabase/supabase-state.tar.zst
@@ -574,7 +574,7 @@ jobs:
         KEY="supabase-db-live-${{ github.run_id }}-${{ github.run_attempt }}-final"
         # size_in_bytes is the compressed size of the stored entry, not the raw
         # file size, so only existence and non-emptiness are asserted here.
-        for attempt in $(seq 1 18); do
+        for attempt in $(seq 1 6); do
           SIZE=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/actions/caches?key=${KEY}" \
@@ -583,8 +583,8 @@ jobs:
             echo "cache entry verified: ${KEY} (${SIZE} bytes stored)"
             exit 0
           fi
-          echo "  cache entry not visible yet (attempt ${attempt}/18) - retrying in 10s"
-          sleep 10
+          echo "  cache entry not visible yet (attempt ${attempt}/6) - retrying in 5s"
+          sleep 5
         done
         echo "::error::state archive was NOT found in the Actions cache as '${KEY}' - this session's data would be lost on the next run"
         exit 1
