@@ -1364,7 +1364,7 @@
   }
 
   function renderLibrary() {
-    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>My files</h1><p>Files uploaded while you were signed in. Signed-out uploads do not appear here.</p></div><button class="button button-primary" type="button" data-open-library-upload aria-expanded="false" aria-controls="library-upload-panel">${icon('upload', true)} Upload a file</button></section><section class="library-upload-panel" id="library-upload-panel" aria-labelledby="library-upload-title" hidden><div class="library-upload-heading"><div><span class="eyebrow">ADD TO YOUR LIBRARY</span><h2 id="library-upload-title">Upload a file</h2><p>Files uploaded here are saved to your account. Up to ${formatBytes(MAX_UPLOAD_BYTES)} per file.</p></div><button class="button button-quiet button-small" id="library-upload-close" type="button">Close</button></div><label class="library-upload-dropzone" id="library-upload-dropzone" for="library-file-input"><input class="library-upload-input" id="library-file-input" type="file" multiple aria-describedby="library-upload-hint"><span class="library-upload-prompt">${icon('upload', true)} Choose a file or drop it here</span><span class="field-hint" id="library-upload-hint">The file will be added to your account library.</span><span class="library-upload-filename" id="library-upload-filename"></span></label><div class="upload-status" id="library-upload-status" role="status" aria-live="polite"></div><div class="progress-track" id="library-upload-progress" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" hidden><span id="library-upload-progress-bar"></span></div><div id="library-upload-result"></div></section><section class="metric-row" id="metrics"><div class="metric-card"><div class="metric-label">Files</div><div class="metric-value" id="file-count">—</div><div class="metric-foot" id="file-storage">Available in your library</div></div><div class="metric-card"><div class="metric-label">Albums</div><div class="metric-value" id="album-count">—</div><div class="metric-foot"><a href="/user/albums.php">View albums</a></div></div><div class="metric-card"><div class="metric-label">Sharing reminder</div><div class="metric-value metric-note">${icon('shield', true)} Link access</div><div class="metric-foot">Anyone with a link can open that file</div></div></section><section class="library-card"><div class="library-head"><div><h2>Your uploads</h2><p>Search, open, copy, or remove a file you own.</p></div><label class="search-label" for="file-search">Find a file<input class="search-box" id="file-search" type="search" placeholder="Search filenames" autocomplete="off"></label></div><div class="bulk-bar" id="file-bulk-bar" role="region" aria-label="Bulk file actions" hidden><label class="bulk-check"><input type="checkbox" id="file-select-all"><span>Select all</span></label><span class="bulk-count" id="file-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="file-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="file-bulk-delete" type="button" disabled>Delete selected</button></div><div class="table-labels" id="file-table-head" hidden><span class="select-cell" aria-hidden="true"></span><span>File</span><span>Size</span><span>Added</span><span class="actions-label">Actions</span></div><div class="file-list" id="file-list" aria-live="polite"><div class="loading-state" role="status">Loading your files…</div></div><p class="search-empty" id="file-search-empty" hidden>No files match that search. Try another filename.</p></section>`;
+    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>My files</h1><p>Files uploaded while you were signed in. Signed-out uploads do not appear here.</p></div><button class="button button-primary" type="button" data-open-library-upload aria-expanded="false" aria-controls="library-upload-panel">${icon('upload', true)} Upload a file</button></section><section class="library-upload-panel" id="library-upload-panel" aria-labelledby="library-upload-title" hidden><div class="library-upload-heading"><div><span class="eyebrow">ADD TO YOUR LIBRARY</span><h2 id="library-upload-title">Upload a file</h2><p>Files uploaded here are saved to your account. Up to ${formatBytes(MAX_UPLOAD_BYTES)} per file.</p></div><button class="button button-quiet button-small" id="library-upload-close" type="button">Close</button></div><label class="library-upload-dropzone" id="library-upload-dropzone" for="library-file-input"><input class="library-upload-input" id="library-file-input" type="file" multiple aria-describedby="library-upload-hint"><span class="library-upload-prompt">${icon('upload', true)} Choose a file or drop it here</span><span class="field-hint" id="library-upload-hint">The file will be added to your account library.</span><span class="library-upload-filename" id="library-upload-filename"></span></label><div class="upload-status" id="library-upload-status" role="status" aria-live="polite"></div><div class="progress-track" id="library-upload-progress" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" hidden><span id="library-upload-progress-bar"></span></div><div id="library-upload-result"></div></section><section class="metric-row" id="metrics"><div class="metric-card"><div class="metric-label">Files</div><div class="metric-value" id="file-count">—</div><div class="metric-foot" id="file-storage">Available in your library</div></div><div class="metric-card"><div class="metric-label">Albums</div><div class="metric-value" id="album-count">—</div><div class="metric-foot"><a href="/user/albums.php">View albums</a></div></div><div class="metric-card"><div class="metric-label">Sharing reminder</div><div class="metric-value metric-note">${icon('shield', true)} Link access</div><div class="metric-foot">Anyone with a link can open that file</div></div></section><section class="library-card"><div class="library-head"><div><h2>Your uploads</h2><p>Search, open, copy, or remove a file you own.</p></div><label class="search-label" for="file-search">Find a file<input class="search-box" id="file-search" type="search" placeholder="Search filenames" autocomplete="off"></label></div><div class="bulk-bar" id="file-bulk-bar" role="region" aria-label="Bulk file actions" hidden><label class="bulk-check"><input type="checkbox" id="file-select-all"><span>Select all</span></label><span class="bulk-count" id="file-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="file-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="file-bulk-delete" type="button" disabled>Delete selected</button></div><div class="table-labels" id="file-table-head" hidden><span class="select-cell" aria-hidden="true"></span><span>File</span><span>Size</span><span>Added</span><span class="actions-label">Actions</span></div><div class="file-list" id="file-list" aria-live="polite"><div class="loading-state" role="status">Loading your files…</div></div><p class="search-empty" id="file-search-empty" hidden>No files match that search. Try another filename.</p><div class="file-more-wrap" id="file-more-wrap" hidden><button class="button button-quiet button-small" type="button" id="file-load-more">Load more files</button><span class="muted" id="file-more-note"></span></div></section>`;
     return shell('library', content);
   }
 
@@ -1446,8 +1446,8 @@
     // URL. Both are the same object; only the query differs.
     const url = esc((kind === 'video' ? (file && (file.streamUrl || file.url)) : (file && file.url)) || '');
     if (!url) return '';
-    if (kind === 'image') return `<img class="previewimg" src="${url}" alt="${esc(file.originalName || file.name || '')}" loading="lazy">`;
-    if (kind === 'video') return `<video class="previewimg" src="${url}" preload="metadata"${controls ? ' controls' : ' muted playsinline'}></video>`;
+    if (kind === 'image') return `<img class="previewimg" src="${url}" alt="${esc(file.originalName || file.name || '')}" loading="lazy" decoding="async">`;
+    if (kind === 'video') return `<video class="previewimg" data-lazy-video="${url}" preload="none"${controls ? ' controls' : ' muted playsinline'}></video>`;
     return '';
   }
   function formatDuration(sec) {
@@ -1617,7 +1617,7 @@
         if (autoPrefetched >= AUTO_PREFETCH_LIMIT || slowConnection()) return;
         if (prefetchTarget(entry.target)) autoPrefetched += 1;
       });
-    }, { rootMargin: '200px 0px' });
+    }, { rootMargin: '400px 0px' });
     observeMediaTargets(document);
     // Lists re-render as filters and uploads change; watch for new cards.
     let scanQueued = false;
@@ -1744,14 +1744,20 @@
       ? ' Note: QuickTime/HEIC files may not play inline in Discord or Chrome — MP4/JPG embeds best.'
       : '';
   }
-  async function getDashboard() {
+  async function getDashboard(params = {}) {
     // A fresh visitor has no userhash cookie; skip the guaranteed 401 and
     // send them straight to sign-in instead of logging a console error.
     if (!getCookie('userhash')) {
       location.assign('/user/login.php');
       throw new Error('Please sign in.');
     }
-    const response = await fetch('/api/dashboard', { cache: 'no-store' });
+    const query = new URLSearchParams();
+    if (params.limit) query.set('limit', String(params.limit));
+    if (params.offset) query.set('offset', String(params.offset));
+    if (params.q) query.set('q', String(params.q));
+    if (params.fresh) query.set('fresh', '1');
+    const url = '/api/dashboard' + (query.toString() ? `?${query.toString()}` : '');
+    const response = await fetch(url, { cache: 'no-store' });
     if (response.status === 401) { location.assign('/user/login.php'); throw new Error('Please sign in.'); }
     if (!response.ok) {
       const body = (await response.text()).trim();
@@ -1808,28 +1814,90 @@
   // The library keeps its own copy of the rows, so a status can be refreshed in
   // place instead of re-rendering the list under the pointer.
   let processingPoll = 0;
+  let libraryData = null;
+  const LIBRARY_PAGE_SIZE = 60;
+  let rowMediaObserver = null;
+
+  function updateFileMore() {
+    const wrap = $('#file-more-wrap');
+    if (!wrap) return;
+    const loaded = libraryData && Array.isArray(libraryData.files) ? libraryData.files.length : 0;
+    const filtering = Boolean(String(($('#file-search') && $('#file-search').value) || '').trim());
+    const total = libraryData && libraryData.pagination ? Number(libraryData.pagination.total) || 0 : loaded;
+    const hasMore = Boolean(libraryData && libraryData.pagination && libraryData.pagination.hasMore);
+    wrap.hidden = !hasMore && (filtering || total <= loaded);
+    const btn = $('#file-load-more');
+    if (btn) { btn.hidden = !hasMore; btn.disabled = !hasMore; }
+    const note = $('#file-more-note');
+    if (note) note.textContent = !filtering && loaded && total > loaded ? `Showing ${loaded} of ${total.toLocaleString()} files` : (filtering && loaded ? `${loaded} matching file${loaded === 1 ? '' : 's'} loaded` : '');
+  }
+
+  function hydrateRowVideos(root) {
+    if (rowMediaObserver) { try { rowMediaObserver.disconnect(); } catch { /* ignore */ } rowMediaObserver = null; }
+    const nodes = root ? root.querySelectorAll('video[data-lazy-video]') : [];
+    if (!nodes.length) return;
+    const load = video => {
+      if (!video || video.dataset.lazyLoaded === '1') return;
+      video.dataset.lazyLoaded = '1';
+      video.src = video.dataset.lazyVideo;
+      video.preload = 'metadata';
+    };
+    if (!('IntersectionObserver' in window)) { nodes.forEach(load); return; }
+    rowMediaObserver = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (!entry.isIntersecting) return;
+        rowMediaObserver.unobserve(entry.target);
+        load(entry.target);
+      });
+    }, { rootMargin: '120px 0px' });
+    nodes.forEach(node => rowMediaObserver.observe(node));
+  }
 
   // A finished conversion changes the bytes behind the URL, so the list is
   // rebuilt once instead of leaving a stale thumbnail in place.
   function updateLibraryMetrics(data) {
     const files = (data && Array.isArray(data.files)) ? data.files : [];
+    const stats = data && data.stats ? data.stats : null;
+    const totalFiles = stats && Number.isFinite(Number(stats.files)) ? Number(stats.files) : files.length;
     const fileCount = $('#file-count');
-    if (fileCount) fileCount.textContent = files.length;
+    if (fileCount) fileCount.textContent = String(totalFiles);
     const fileStorage = $('#file-storage');
     if (fileStorage) {
-      const totalBytes = files.reduce((sum, f) => sum + (Number(f && f.size) || 0), 0);
-      fileStorage.textContent = files.length ? `${formatBytes(totalBytes)} stored in your library` : 'Available in your library';
+      const totalBytes = stats && Number.isFinite(Number(stats.bytes))
+        ? Number(stats.bytes)
+        : files.reduce((sum, f) => sum + (Number(f && f.size) || 0), 0);
+      fileStorage.textContent = totalFiles ? `${formatBytes(totalBytes)} stored in your library` : 'Available in your library';
     }
     const albumCount = $('#album-count');
     if (albumCount) albumCount.textContent = (data && Array.isArray(data.albums)) ? data.albums.length : 0;
   }
 
+  let libraryRefreshTimer = 0;
+  function scheduleLibraryRefresh(delay = 800) {
+    if (libraryRefreshTimer) clearTimeout(libraryRefreshTimer);
+    libraryRefreshTimer = setTimeout(() => {
+      libraryRefreshTimer = 0;
+      refreshLibrary().catch(() => {});
+    }, delay);
+  }
+
   async function refreshLibrary() {
-    const data = await getDashboard();
-    updateLibraryMetrics(data);
-    renderFileList(data.files);
     const query = $('#file-search');
-    if (query && query.value.trim()) query.dispatchEvent(new Event('input'));
+    const q = query ? query.value.trim() : '';
+    const current = libraryData && Array.isArray(libraryData.files) ? libraryData.files.length : 0;
+    const limit = Math.min(200, Math.max(LIBRARY_PAGE_SIZE, current));
+    const fresh = await getDashboard({ limit, offset: 0, q });
+    if (libraryData) {
+      libraryData.files = fresh.files || [];
+      libraryData.stats = fresh.stats || libraryData.stats;
+      libraryData.pagination = fresh.pagination || libraryData.pagination;
+      libraryData.albums = fresh.albums || libraryData.albums;
+      libraryData.user = fresh.user || libraryData.user;
+    } else {
+      libraryData = fresh;
+    }
+    updateLibraryMetrics(libraryData);
+    renderFileList(libraryData.files);
   }
 
   function startProcessingPoll(files) {
@@ -1871,15 +1939,34 @@
 
   function fileRow(file) {
     const originalName = file.originalName || file.name;
-    return `<article class="file-row" data-file-name="${esc(originalName.toLowerCase())}"><label class="row-select" title="Select file (Shift-click for a range)"><input type="checkbox" data-select-file value="${esc(file.name)}" aria-label="Select ${esc(originalName)}"></label><div class="file-main">${mediaPreview(file) ? `<span class="file-thumb"${mediaKind(file) === 'video' ? ` data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}"` : ''}>${mediaPreview(file)}</span>` : `<span class="file-type">${icon(fileKind(file))}</span>`}<div class="file-labels"><div class="file-name" title="${esc(originalName)}">${esc(originalName)}</div><div class="file-sub">${esc(file.name)}</div>${processingChip(file)}</div></div><span class="file-size">${fileSize(file.size)}</span><span class="file-date">${dateShort(file.uploadedAt)}</span><div class="row-actions">${mediaKind(file) === 'video' ? `<button class="icon-button" type="button" data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}">${icon('play', true)}</button>` : ''}<button class="icon-button" type="button" data-copy="${esc(file.url)}" aria-label="Copy link for ${esc(originalName)}">${icon('copy', true)}</button><button class="icon-button" type="button" data-move-album="${esc(file.name)}" title="Move to album" aria-label="Move ${esc(originalName)} to album">${icon('folder', true)}</button><a class="icon-button" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(originalName)}">${icon('external', true)}</a><button class="icon-button" type="button" data-delete="${esc(file.name)}" aria-label="Delete ${esc(originalName)}">${icon('trash', true)}</button></div></article>`;
+    const preview = mediaPreview(file);
+    const kind = mediaKind(file);
+    return `<article class="file-row" data-file-name="${esc(`${originalName} ${file.name}`.toLowerCase())}"><label class="row-select" title="Select file (Shift-click for a range)"><input type="checkbox" data-select-file value="${esc(file.name)}" aria-label="Select ${esc(originalName)}"></label><div class="file-main">${preview ? `<span class="file-thumb"${kind === 'video' ? ` data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}"` : ''}>${preview}</span>` : `<span class="file-type">${icon(fileKind(file))}</span>`}<div class="file-labels"><div class="file-name" title="${esc(originalName)}">${esc(originalName)}</div><div class="file-sub">${esc(file.name)}</div>${processingChip(file)}</div></div><span class="file-size">${fileSize(file.size)}</span><span class="file-date">${dateShort(file.uploadedAt)}</span><div class="row-actions">${kind === 'video' ? `<button class="icon-button" type="button" data-play="${esc(file.streamUrl || file.url)}" data-title="${esc(originalName)}" data-hls="${esc(file.hlsUrl || '')}" aria-label="Play ${esc(originalName)}">${icon('play', true)}</button>` : ''}<button class="icon-button" type="button" data-copy="${esc(file.url)}" aria-label="Copy link for ${esc(originalName)}">${icon('copy', true)}</button><button class="icon-button" type="button" data-move-album="${esc(file.name)}" title="Move to album" aria-label="Move ${esc(originalName)} to album">${icon('folder', true)}</button><a class="icon-button" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(originalName)}">${icon('external', true)}</a><button class="icon-button" type="button" data-delete="${esc(file.name)}" aria-label="Delete ${esc(originalName)}">${icon('trash', true)}</button></div></article>`;
   }
-  function renderFileList(files) {
+  function renderFileList(files, { append = false } = {}) {
     const target = $('#file-list');
-    $('#file-table-head').hidden = !files.length;
-    if (!files.length) {
-      target.innerHTML = `<div class="empty-state"><span class="upload-glyph">${icon('folder')}</span><h3>Your library is ready when you are.</h3><p>Uploads you make while signed in will appear here. Keep this little space for the files you want to find again.</p><button class="button button-quiet button-small" type="button" data-open-library-upload aria-expanded="false" aria-controls="library-upload-panel">Upload your first file ${icon('arrow', true)}</button></div>`;
-    } else target.innerHTML = files.map(fileRow).join('');
-    startProcessingPoll(files);
+    if (!target) return;
+    const activeQ = String(($('#file-search') && $('#file-search').value) || '').trim();
+    const totalFiles = libraryData && libraryData.stats
+      ? Number(libraryData.stats.files) || 0
+      : files.length;
+    $('#file-table-head').hidden = !files.length && !append;
+    if (!append) {
+      if (!totalFiles && !activeQ) {
+        target.innerHTML = `<div class="empty-state"><span class="upload-glyph">${icon('folder')}</span><h3>Your library is ready when you are.</h3><p>Uploads you make while signed in will appear here. Keep this little space for the files you want to find again.</p><button class="button button-quiet button-small" type="button" data-open-library-upload aria-expanded="false" aria-controls="library-upload-panel">Upload your first file ${icon('arrow', true)}</button></div>`;
+      } else if (!files.length) {
+        target.innerHTML = '';
+      } else {
+        target.innerHTML = files.map(fileRow).join('');
+      }
+    } else if (files.length) {
+      target.insertAdjacentHTML('beforeend', files.map(fileRow).join(''));
+    }
+    const searchEmpty = $('#file-search-empty');
+    if (searchEmpty) searchEmpty.hidden = !(activeQ && !target.querySelector('.file-row'));
+    hydrateRowVideos(target);
+    updateFileMore();
+    startProcessingPoll(libraryData && Array.isArray(libraryData.files) ? libraryData.files : files);
     syncFileBulkBar();
   }
   // Shared multi-select state for the file list and the album grid. Hidden
@@ -1988,7 +2075,8 @@
   async function initLibrary() {
     signOut($('[data-logout]'));
     try {
-      const data = await getDashboard();
+      const data = await getDashboard({ limit: LIBRARY_PAGE_SIZE });
+      libraryData = data;
       $('[data-username]').textContent = data.user.username;
       $('[data-avatar]').textContent = data.user.username.slice(0, 1).toUpperCase();
       updateLibraryMetrics(data);
@@ -1996,15 +2084,71 @@
       const applySearch = () => {
         const query = $('#file-search').value.trim().toLowerCase();
         let visible = 0;
-        $$('.file-row').forEach(row => { row.hidden = !row.dataset.fileName.includes(query); if (!row.hidden) visible++; });
-        $('#file-search-empty').hidden = !data.files.length || !query || visible > 0;
+        $$('.file-row').forEach(row => { row.hidden = Boolean(query) && !row.dataset.fileName.includes(query); if (!row.hidden) visible++; });
+        const totalFiles = data.stats ? Number(data.stats.files) || 0 : data.files.length;
+        $('#file-search-empty').hidden = !(query && totalFiles && visible === 0) && !(query && !data.files.length);
         syncFileBulkBar();
       };
-      $('#file-search').oninput = applySearch;
+      let searchSeq = 0;
+      let librarySearchTimer = 0;
+      const loadLibrary = async ({ append = false } = {}) => {
+        const query = $('#file-search').value.trim();
+        const offset = append ? (data.pagination ? Number(data.pagination.nextOffset) || data.files.length : data.files.length) : 0;
+        const fresh = await getDashboard({ limit: LIBRARY_PAGE_SIZE, offset, q: query });
+        if (append) {
+          const seen = new Set(data.files.map(f => f.name));
+          const next = (fresh.files || []).filter(f => !seen.has(f.name));
+          data.files = data.files.concat(next);
+          data.stats = fresh.stats || data.stats;
+          data.pagination = fresh.pagination || data.pagination;
+          data.albums = fresh.albums || data.albums;
+          updateLibraryMetrics(data);
+          renderFileList(next, { append: true });
+        } else {
+          data.files = fresh.files || [];
+          data.stats = fresh.stats || data.stats;
+          data.pagination = fresh.pagination || data.pagination;
+          data.albums = fresh.albums || data.albums;
+          data.user = fresh.user || data.user;
+          updateLibraryMetrics(data);
+          renderFileList(data.files);
+        }
+        applySearch();
+      };
+      $('#file-search').oninput = () => {
+        clearTimeout(librarySearchTimer);
+        librarySearchTimer = setTimeout(async () => {
+          const seq = (searchSeq += 1);
+          try {
+            await loadLibrary({ append: false });
+          } catch (error) {
+            if (seq === searchSeq) toast(messageForError(error, 'Could not search your files. Try again.'), 'error');
+          }
+        }, 280);
+      };
+      const loadMoreBtn = $('#file-load-more');
+      if (loadMoreBtn) loadMoreBtn.addEventListener('click', async () => {
+        loadMoreBtn.disabled = true;
+        const oldLabel = loadMoreBtn.textContent;
+        loadMoreBtn.textContent = 'Loading…';
+        try {
+          await loadLibrary({ append: true });
+        } catch (error) {
+          toast(messageForError(error, 'Could not load more files. Try again.'), 'error');
+        } finally {
+          if (loadMoreBtn.isConnected) { loadMoreBtn.textContent = oldLabel; loadMoreBtn.disabled = false; }
+        }
+      });
       const fileListEl = $('#file-list');
       fileListEl.addEventListener('mouseover', event => {
         const v = event.target.closest('.file-thumb video');
-        if (v) v.play().catch(() => {});
+        if (!v) return;
+        if (v.dataset.lazyVideo && !v.dataset.lazyLoaded) {
+          v.dataset.lazyLoaded = '1';
+          v.src = v.dataset.lazyVideo;
+          v.preload = 'metadata';
+        }
+        v.play().catch(() => {});
       });
       fileListEl.addEventListener('mouseout', event => {
         const v = event.target.closest('.file-thumb video');
@@ -2056,8 +2200,21 @@
           const message = await result.text();
           if (!result.ok) { toast(friendlyServerMessage(message, result) || 'The selected files could not be deleted. Try again.', 'error'); return; }
           const removed = new Set(names);
-          data.files = data.files.filter(item => !removed.has(item.name));
-          $('#file-count').textContent = data.files.length;
+          let removedBytes = 0;
+          data.files = data.files.filter(item => {
+            if (!removed.has(item.name)) return true;
+            removedBytes += Number(item.size) || 0;
+            return false;
+          });
+          if (data.stats) {
+            data.stats.files = Math.max(0, (Number(data.stats.files) || 0) - removed.size);
+            data.stats.bytes = Math.max(0, (Number(data.stats.bytes) || 0) - removedBytes);
+          }
+          if (data.pagination) {
+            data.pagination.total = Math.max(0, (Number(data.pagination.total) || 0) - removed.size);
+            data.pagination.nextOffset = Math.max(0, (Number(data.pagination.nextOffset) || data.files.length) - removed.size);
+          }
+          updateLibraryMetrics(data);
           renderFileList(data.files);
           applySearch();
           toast(`Deleted ${names.length} file${names.length === 1 ? '' : 's'}.`);
@@ -2177,8 +2334,18 @@
             const result = await fetch('/user/api.php', { method: 'POST', body });
             const message = await result.text();
             if (!result.ok) { toast(friendlyServerMessage(message, result) || 'The file could not be deleted. Try again.', 'error'); return; }
-            data.files = data.files.filter(item => item.name !== remove.dataset.delete);
-            $('#file-count').textContent = data.files.length;
+            const removedName = remove.dataset.delete;
+            const removedFile = data.files.find(item => item.name === removedName);
+            data.files = data.files.filter(item => item.name !== removedName);
+            if (data.stats) {
+              data.stats.files = Math.max(0, (Number(data.stats.files) || 0) - 1);
+              data.stats.bytes = Math.max(0, (Number(data.stats.bytes) || 0) - (Number(removedFile && removedFile.size) || 0));
+            }
+            if (data.pagination) {
+              data.pagination.total = Math.max(0, (Number(data.pagination.total) || 0) - 1);
+              data.pagination.nextOffset = Math.max(0, (Number(data.pagination.nextOffset) || data.files.length) - 1);
+            }
+            updateLibraryMetrics(data);
             renderFileList(data.files); applySearch();
             toast('File deleted. Its link no longer works.');
           } catch (error) { toast(messageForError(error, 'The file could not be deleted. Try again.'), 'error'); }
@@ -2308,7 +2475,15 @@
           meter.finish();
           const name = new URL(url, location.origin).pathname.split('/').pop();
           data.files.unshift({ name, originalName: file.name, mime: file.type || 'application/octet-stream', size: file.size, uploadedAt: Date.now(), url });
-          $('#file-count').textContent = data.files.length;
+          if (data.stats) {
+            data.stats.files = (Number(data.stats.files) || 0) + 1;
+            data.stats.bytes = (Number(data.stats.bytes) || 0) + (Number(file.size) || 0);
+          }
+          if (data.pagination) {
+            data.pagination.total = (Number(data.pagination.total) || 0) + 1;
+            data.pagination.nextOffset = (Number(data.pagination.nextOffset) || data.files.length - 1) + 1;
+          }
+          updateLibraryMetrics(data);
           renderFileList(data.files);
           applySearch();
           status.textContent = 'Upload complete. Your file is now in My files.' + embedHint(file);
@@ -2335,8 +2510,9 @@
         result.querySelector('[data-cancel-upload]')?.remove();
         // The row was added from the upload response, which cannot know whether
         // a conversion will follow. Re-reading the library brings the status
-        // with it, so the card says "Converting 12%" instead of nothing.
-        refreshLibrary().catch(() => {});
+        // with it, so the card says "Converting 12%" instead of nothing. Debounce
+        // it so a queue of uploads does not trigger one full refresh per file.
+        scheduleLibraryRefresh(900);
       }
     }
 
@@ -2392,7 +2568,15 @@
           return { name, originalName: i.label, mime: 'application/octet-stream', size: i.total, uploadedAt: Date.now(), url: i.url };
         });
         data.files.unshift(...fresh);
-        $('#file-count').textContent = data.files.length;
+        if (data.stats) {
+          data.stats.files = (Number(data.stats.files) || 0) + fresh.length;
+          data.stats.bytes = (Number(data.stats.bytes) || 0) + fresh.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+        }
+        if (data.pagination) {
+          data.pagination.total = (Number(data.pagination.total) || 0) + fresh.length;
+          data.pagination.nextOffset = (Number(data.pagination.nextOffset) || data.files.length - fresh.length) + fresh.length;
+        }
+        updateLibraryMetrics(data);
         renderFileList(data.files);
         applySearch();
         const s = q.stats;
@@ -2440,20 +2624,43 @@
       const wrap = $('#album-form-wrap');
       const fieldset = $('#album-files');
       const albumsSearchInput = $('#albums-list-search');
+      const pickerSelected = new Set();
+      const pickerOptionHtml = file => `<label class="album-file-option" data-picker-label="${esc(`${file.originalName || file.name} ${file.name}`.toLowerCase())}"><input type="checkbox" name="files" value="${esc(file.name)}"${pickerSelected.has(file.name) ? ' checked' : ''}><span>${esc(file.originalName || file.name)} <small>${fileSize(file.size)}</small></span></label>`;
       const fillFieldset = () => {
         fieldset.dataset.loaded = 'true';
-        if (!data.files.length) {
+        const totalFiles = data.stats ? Number(data.stats.files) || 0 : data.files.length;
+        if (!totalFiles && !data.files.length) {
           fieldset.innerHTML = '<legend class="field-label">Or choose existing files</legend><p class="option-note">You do not have any files to add yet. Upload a file while signed in, then return here.</p>';
           return;
         }
-        fieldset.innerHTML = `<legend class="field-label">Or choose existing files</legend><input class="search-box" id="album-picker-search" type="search" placeholder="Search files to add…" autocomplete="off" aria-label="Search files to add" style="width:100%;margin-bottom:8px;">` + data.files.map(file => `<label class="album-file-option" data-picker-label="${esc(`${file.originalName || file.name} ${file.name}`.toLowerCase())}"><input type="checkbox" name="files" value="${esc(file.name)}"><span>${esc(file.originalName || file.name)} <small>${fileSize(file.size)}</small></span></label>`).join('');
+        fieldset.innerHTML = `<legend class="field-label">Or choose existing files</legend><input class="search-box" id="album-picker-search" type="search" placeholder="Search all your files…" autocomplete="off" aria-label="Search files to add" style="width:100%;margin-bottom:8px;"><div id="album-picker-results">${data.files.map(pickerOptionHtml).join('')}</div><p class="option-note" id="album-picker-note">Showing recent files; type to search older uploads.</p>`;
+        const results = $('#album-picker-results');
         const pSearch = $('#album-picker-search');
-        if (pSearch) {
+        fieldset.onchange = event => {
+          const box = event.target.closest('input[name="files"]');
+          if (!box) return;
+          if (box.checked) pickerSelected.add(box.value);
+          else pickerSelected.delete(box.value);
+        };
+        let pickerTimer = 0;
+        let pickerSeq = 0;
+        if (pSearch && results) {
           pSearch.addEventListener('input', () => {
-            const q = pSearch.value.trim().toLowerCase();
-            fieldset.querySelectorAll('.album-file-option').forEach(opt => {
-              opt.hidden = Boolean(q && !(opt.dataset.pickerLabel || '').includes(q));
-            });
+            clearTimeout(pickerTimer);
+            pickerTimer = setTimeout(async () => {
+              const seq = (pickerSeq += 1);
+              const q = pSearch.value.trim();
+              try {
+                const fresh = await getDashboard({ limit: 100, offset: 0, q });
+                if (seq !== pickerSeq || !results.isConnected) return;
+                const files = Array.isArray(fresh.files) ? fresh.files : [];
+                results.innerHTML = files.length ? files.map(pickerOptionHtml).join('') : '<p class="option-note">No files match that search.</p>';
+                const note = $('#album-picker-note');
+                if (note) note.textContent = q ? `${files.length} matching file${files.length === 1 ? '' : 's'}` : 'Showing recent files; type to search older uploads.';
+              } catch {
+                if (seq === pickerSeq && results.isConnected) results.innerHTML = '<p class="option-note">Could not search files. Try again.</p>';
+              }
+            }, 260);
           });
         }
       };
@@ -2479,8 +2686,9 @@
           syncAlbumBulkBar();
           return;
         }
-        grid.innerHTML = data.files.length
-          ? `<div class="empty-state" style="grid-column:1/-1"><span class="upload-glyph">${icon('album')}</span><h3>Your files are ready.</h3><p>You have ${data.files.length} file${data.files.length === 1 ? '' : 's'} in your library. Group them into an album to get one shareable link.</p><button class="button button-dark button-small" type="button" data-create-album>Create your first album</button></div>`
+        const totalFiles = data.stats ? Number(data.stats.files) || 0 : data.files.length;
+        grid.innerHTML = totalFiles
+          ? `<div class="empty-state" style="grid-column:1/-1"><span class="upload-glyph">${icon('album')}</span><h3>Your files are ready.</h3><p>You have ${totalFiles} file${totalFiles === 1 ? '' : 's'} in your library. Group them into an album to get one shareable link.</p><button class="button button-dark button-small" type="button" data-create-album>Create your first album</button></div>`
           : `<div class="empty-state" style="grid-column:1/-1"><span class="upload-glyph">${icon('album')}</span><h3>No albums yet.</h3><p>Upload a file while signed in, then come back here to group it into an album.</p><a class="button button-dark button-small" href="/user/index.php#library-upload-panel">Upload a file</a></div>`;
         grid.querySelector('[data-create-album]')?.addEventListener('click', openAlbumForm);
         syncAlbumBulkBar();
@@ -2563,11 +2771,12 @@
         } finally { if (deleteButton.isConnected) deleteButton.disabled = false; }
       };
       newAlbumButton.onclick = openAlbumForm;
-      $('#cancel-album').onclick = () => { $('#album-form').reset(); $('#album-error').textContent = ''; $('#album-form-wrap').hidden = true; newAlbumButton.setAttribute('aria-expanded', 'false'); newAlbumButton.focus(); };
+      $('#cancel-album').onclick = () => { $('#album-form').reset(); pickerSelected.clear(); $('#album-error').textContent = ''; $('#album-form-wrap').hidden = true; newAlbumButton.setAttribute('aria-expanded', 'false'); newAlbumButton.focus(); };
       $('#album-form').onsubmit = async event => {
         event.preventDefault(); const form = event.currentTarget;
         if (!form.reportValidity() || form.dataset.submitting === 'true') return;
-        const selected = [...form.querySelectorAll('[name="files"]:checked')].map(input => input.value);
+        const selected = Array.from(pickerSelected);
+        form.querySelectorAll('[name="files"]:checked').forEach(input => { if (!selected.includes(input.value)) selected.push(input.value); });
         const newFiles = Array.from($('#album-upload-input')?.files || []);
         if (!selected.length && !newFiles.length) { $('#album-error').textContent = 'Upload at least one file or choose existing files for your album.'; $('#album-files').focus(); return; }
         const button = form.querySelector('button[type="submit"]');
@@ -3306,6 +3515,9 @@
       let lightboxOpener = null;
       let lightboxName = null;
 
+      const ALBUM_RENDER_STEP = 48;
+      let albumRenderLimit = ALBUM_RENDER_STEP;
+      const resetGalleryPaging = () => { albumRenderLimit = ALBUM_RENDER_STEP; };
       const countByKind = () => {
         const counts = { all: data.files.length, video: 0, image: 0, file: 0, totalBytes: 0 };
         for (const f of data.files) {
@@ -3380,7 +3592,7 @@
           // service worker; nothing here fetches media on its own.
           const thumbSrc = `/api/storyboard/${encodeURIComponent(file.name)}/sheet.jpg?i=0`;
           const prefetchAttrs = `data-prefetch="${esc(file.streamUrl || file.url)}"${file.hlsUrl ? ` data-prefetch-hls="${esc(file.hlsUrl)}"` : ''}`;
-          stageMarkup = `<div class="album-item-stage is-video">${selectControl}<span class="album-item-badge" data-duration-badge>${esc(knownDur ? formatDuration(knownDur) : ext)}</span><a class="album-item-video-link" href="${esc(watchHref)}" ${prefetchAttrs} aria-label="Play ${esc(file.originalName)}"><span class="album-item-thumb" data-video-thumb="${esc(file.name || '')}" style="background-image:url('${esc(thumbSrc)}')"></span><span class="album-item-play" aria-hidden="true">${icon('play', true)}</span></a></div>`;
+          stageMarkup = `<div class="album-item-stage is-video">${selectControl}<span class="album-item-badge" data-duration-badge>${esc(knownDur ? formatDuration(knownDur) : ext)}</span><a class="album-item-video-link" href="${esc(watchHref)}" ${prefetchAttrs} aria-label="Play ${esc(file.originalName)}"><span class="album-item-thumb" data-video-thumb="${esc(file.name || '')}" ></span><span class="album-item-play" aria-hidden="true">${icon('play', true)}</span></a></div>`;
         } else if (kind === 'image') {
           stageMarkup = `<div class="album-item-stage is-image">${selectControl}${badgeMarkup}<button class="album-item-preview" type="button" data-preview-file="${esc(file.name)}" aria-label="Preview ${esc(file.originalName)}"><img class="album-item-img" src="${esc(file.url)}" alt="${esc(file.originalName)}" loading="lazy"><span class="album-item-expand" aria-hidden="true">${icon('expand', true)}</span></button></div>`;
         } else {
@@ -3689,7 +3901,37 @@
         } else if (!list.length) {
           albumView.innerHTML = renderEmptyState(true);
         } else {
-          albumView.innerHTML = list.map(renderAlbumFileCard).join('');
+          // A big album can have 500 cards; render a small window and let the
+          // sentinel/button load more. This keeps one huge DOM and a storm of
+          // image/video requests from happening all at once.
+          const shown = list.slice(0, albumRenderLimit);
+          albumView.innerHTML = shown.map(renderAlbumFileCard).join('');
+          const remaining = list.length - shown.length;
+          if (remaining > 0) {
+            const more = document.createElement('div');
+            more.className = 'album-more-wrap';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'button button-quiet button-small';
+            btn.textContent = 'Show more (' + remaining.toLocaleString() + ' hidden)';
+            btn.addEventListener('click', event => {
+              event.preventDefault();
+              albumRenderLimit += ALBUM_RENDER_STEP;
+              renderGallery();
+            });
+            more.appendChild(btn);
+            albumView.appendChild(more);
+            if ('IntersectionObserver' in window) {
+              const observer = new IntersectionObserver(entries => {
+                if (entries.some(entry => entry.isIntersecting)) {
+                  try { observer.disconnect(); } catch { /* ignore */ }
+                  albumRenderLimit += ALBUM_RENDER_STEP;
+                  renderGallery();
+                }
+              }, { rootMargin: '280px 0px' });
+              observer.observe(more);
+            }
+          }
           if (checkedSet.size) {
             $$('#album-view [data-select-album-file]').forEach(box => {
               if (checkedSet.has(box.value)) box.checked = true;
@@ -3726,6 +3968,7 @@
         if (!freshRes.ok) return;
         const fresh = await freshRes.json();
         data.files = Array.isArray(fresh.files) ? fresh.files : [];
+        resetGalleryPaging();
         updateSummaryAndFilters();
         renderGallery();
       };
@@ -3853,6 +4096,7 @@
           const next = pill.dataset.filterType;
           if (next === activeType) return;
           activeType = next;
+          resetGalleryPaging();
           updateSummaryAndFilters();
           renderGallery();
         });
@@ -3863,6 +4107,7 @@
           clearTimeout(searchTimer);
           searchTimer = setTimeout(() => {
             activeQuery = searchInput.value;
+            resetGalleryPaging();
             renderGallery();
           }, 120);
         });
@@ -3870,6 +4115,7 @@
       if (sortSelect) {
         sortSelect.addEventListener('change', () => {
           activeSort = sortSelect.value;
+          resetGalleryPaging();
           renderGallery();
         });
       }
@@ -3906,6 +4152,7 @@
           activeType = 'all';
           activeQuery = '';
           if (searchInput) searchInput.value = '';
+          resetGalleryPaging();
           updateSummaryAndFilters();
           renderGallery();
           return;

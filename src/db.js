@@ -666,6 +666,40 @@ function filesByOwner(ownerHash) {
   ).all(ownerHash, Date.now());
 }
 
+// One page of the public library with server-side search, so a account with
+// thousands of uploads never serializes its whole file table into one payload.
+function filesByOwnerPage(ownerHash, { limit = 60, offset = 0, q = '' } = {}) {
+  const lim = Math.max(1, Math.min(250, Number(limit) || 60));
+  const off = Math.max(0, Number(offset) || 0);
+  const query = String(q || '').trim().slice(0, 120);
+  const params = [ownerHash, Date.now()];
+  let where = "owner_hash = ? AND vault_item_id IS NULL AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)";
+  if (query) {
+    const like = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
+    where += " AND (original_name LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')";
+    params.push(like, like);
+  }
+  params.push(lim + 1, off);
+  return getDb().prepare(
+    `SELECT name, original_name, mime, size, uploaded_at, preview_status, preview_key, preview_mime,
+            preview_url, preview_renditions, storage, expires_at, status
+       FROM files
+      WHERE ${where}
+      ORDER BY uploaded_at DESC, name ASC
+      LIMIT ? OFFSET ?`
+  ).all(...params);
+}
+
+function libraryStats(ownerHash) {
+  const row = getDb().prepare(
+    `SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes
+       FROM files
+      WHERE owner_hash = ? AND vault_item_id IS NULL AND deleted_at IS NULL
+        AND (expires_at IS NULL OR expires_at > ?)`
+  ).get(ownerHash, Date.now());
+  return { files: Number(row && row.files) || 0, bytes: Number(row && row.bytes) || 0 };
+}
+
 // Per-owner live file count and byte total for the admin Users table.
 function usageByOwner(ownerHashes) {
   const hashes = [...new Set((ownerHashes || []).filter(Boolean).map(String))];
@@ -895,6 +929,21 @@ function albumCount(short) {
 
 function albumsByOwner(ownerHash) {
   return getDb().prepare('SELECT * FROM albums WHERE owner_hash = ? ORDER BY created_at DESC').all(ownerHash);
+}
+
+// All album file counts for an owner in one query instead of one round-trip
+// per album (an account with dozens of albums paid dozens of sequential calls).
+function albumCountsByOwner(ownerHash) {
+  const rows = getDb().prepare(
+    `SELECT a.short AS short, COUNT(af.file_name) AS count
+       FROM albums a
+       LEFT JOIN album_files af ON af.album_short = a.short
+      WHERE a.owner_hash = ?
+      GROUP BY a.short`
+  ).all(ownerHash);
+  const out = {};
+  for (const row of rows) out[row.short] = Number(row.count) || 0;
+  return out;
 }
 
 /* ---------------- messages ---------------- */
@@ -1595,6 +1644,19 @@ function vaultItemFiles(itemId, ownerHash) {
   `).all(itemId, ownerHash);
 }
 
+// Batch file lookup for a page of vault items (avoids one query per item).
+function vaultItemFilesForItems(ownerHash, itemIds) {
+  const ids = [...new Set((itemIds || []).filter(Boolean))];
+  if (!ids.length) return [];
+  const placeholders = ids.map(() => '?').join(',');
+  return getDb().prepare(`
+    SELECT f.vault_item_id, f.name, f.original_name, f.mime, f.size, f.status, f.visibility, f.album_shared
+      FROM files f
+     WHERE f.owner_hash = ? AND f.vault_item_id IN (${placeholders}) AND f.deleted_at IS NULL
+     ORDER BY f.uploaded_at ASC, f.name ASC
+  `).all(ownerHash, ...ids);
+}
+
 function vaultFinalizeTransfer({ transferId, worker = null, fileName, ownerHash, originalName, mime, size, objectKey, accountId, sha256 = null }) {
   const d = getDb();
   d.exec('BEGIN IMMEDIATE');
@@ -1971,7 +2033,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   createUser, findUserByName, findUserByEmail, findUserByHash, findUserById, setUserRole, setPassword,
   createSession, getSession, destroySession,
   createApiToken, apiTokensByUser, findApiTokenByHash, touchApiToken, deleteApiToken, deleteApiTokensForUser,
-  recordFile, getFile, filesByOwner, usageByOwner, deleteFilesOwnedBy,
+  recordFile, getFile, filesByOwner, filesByOwnerPage, libraryStats, usageByOwner, deleteFilesOwnedBy,
   expiredFiles, deleteFileRows, purgeExpiredFiles, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
   getHeatmap, saveHeatmap,
@@ -1979,7 +2041,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,
   saveConversionCheckpoint, getConversion, dueConversions, deleteConversion,
   createAlbum, getAlbum, deleteAlbum, setAlbumMeta, setAlbumOwner, albumFileNames, albumFiles,
-  setAlbumFiles, addToAlbum, removeFromAlbum, albumCount, albumsByOwner,
+  setAlbumFiles, addToAlbum, removeFromAlbum, albumCount, albumsByOwner, albumCountsByOwner,
   albumLinksForFiles, refreshAlbumShared,
   addMessage,
   createJob, getJob, claimJob, finishJob, failJob, staleJobs, requeueJob, activeStagedPaths,
@@ -1989,6 +2051,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   adminQuery, adminCount, adminDelete, adminUpdate,
   vaultPlans, vaultMembership, vaultSetMembership, vaultCreateItem, vaultGetItem,
   vaultGetItemLiveBySource, vaultListItems, vaultUpdateItem, vaultCreateTransfer, vaultGetTransfer,
+  vaultItemFilesForItems,
   vaultGetTransferById, vaultListTransfers, vaultClaimTransfer, vaultHeartbeatTransfer, vaultRetryTransfer,
   vaultCancelTransfer, vaultCreateTransferFile, vaultGetTransferFile, vaultListTransferFiles,
   vaultUsage, vaultReserveUsage, vaultEvent, vaultEvents, vaultItemFiles,

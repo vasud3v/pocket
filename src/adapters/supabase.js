@@ -335,6 +335,52 @@ async function filesByOwner(ownerHash) {
   );
 }
 
+// One page of public library files with optional server-side search. Returns
+// at most limit+1 rows so the caller can tell whether another page exists.
+async function filesByOwnerPage(ownerHash, { limit = 60, offset = 0, q = '' } = {}) {
+  const lim = Math.max(1, Math.min(250, Number(limit) || 60));
+  const off = Math.max(0, Number(offset) || 0);
+  const query = String(q || '').trim().slice(0, 120);
+  const now = Date.now();
+  const params = {
+    owner_hash: `eq.${ownerHash}`,
+    vault_item_id: 'is.null',
+    deleted_at: 'is.null',
+    select: 'name,original_name,mime,size,uploaded_at,preview_status,preview_key,preview_mime,preview_url,preview_renditions,storage,expires_at,status',
+    order: 'uploaded_at.desc,name.asc',
+    limit: String(lim + 1),
+    offset: String(off),
+  };
+  if (query) {
+    const like = `*${escapeLike(query)}*`;
+    params.and = `(or(expires_at.is.null,expires_at.gt.${now}),or(original_name.ilike.${like},name.ilike.${like}))`;
+  } else {
+    params.or = `(expires_at.is.null,expires_at.gt.${now})`;
+  }
+  return select('files', params);
+}
+
+async function libraryStats(ownerHash) {
+  try {
+    const result = await rpc('library_stats', { p_owner_hash: ownerHash });
+    const row = Array.isArray(result) ? result[0] : result;
+    return {
+      files: Number(row && (row.file_count ?? row.files)) || 0,
+      bytes: Number(row && (row.total_bytes ?? row.bytes)) || 0,
+    };
+  } catch (err) {
+    // Older databases without migration 020: fall back to paging size columns.
+    if (!/Could not find|PGRST202|does not exist|404/i.test(String(err && err.message || ''))) throw err;
+    const rows = await rawSelectAll(
+      'files',
+      `owner_hash=eq.${encodeURIComponent(ownerHash)}&vault_item_id=is.null&deleted_at=is.null&${aliveFilter()}&select=size&order=name.asc`
+    );
+    let bytes = 0;
+    for (const row of rows) bytes += Number(row.size) || 0;
+    return { files: rows.length, bytes };
+  }
+}
+
 // Per-owner live file count and byte total for the admin Users table.
 async function usageByOwner(ownerHashes) {
   const hashes = [...new Set((ownerHashes || []).filter(Boolean).map(String))];
@@ -777,6 +823,31 @@ const albumsByOwner = ownerHash => rawSelectAll(
   'albums',
   `owner_hash=eq.${encodeURIComponent(ownerHash)}&order=created_at.desc,short.asc`
 );
+
+async function albumCountsByOwner(ownerHash) {
+  try {
+    const result = await rpc('album_file_counts', { p_owner_hash: ownerHash });
+    const rows = Array.isArray(result) ? result : [];
+    const out = {};
+    for (const row of rows) out[row.short] = Number(row.file_count) || 0;
+    return out;
+  } catch (err) {
+    if (!/Could not find|PGRST202|does not exist|404/i.test(String(err && err.message || ''))) throw err;
+    const albums = await select('albums', { owner_hash: `eq.${ownerHash}`, select: 'short' });
+    const shorts = (albums || []).map(a => a.short).filter(Boolean);
+    const out = {};
+    for (const short of shorts) out[short] = 0;
+    if (!shorts.length) return out;
+    const links = await rawSelectAll(
+      'album_files',
+      `album_short=${inFilter(shorts)}&select=album_short&order=file_name.asc`
+    );
+    for (const link of links) {
+      if (link && out[link.album_short] !== undefined) out[link.album_short] += 1;
+    }
+    return out;
+  }
+}
 
 /* ---------------- messages ---------------- */
 
@@ -1327,14 +1398,22 @@ async function vaultEvents(itemId, limit = 100) {
 }
 
 async function vaultItemFiles(itemId, ownerHash) {
-  const item = await vaultGetItem(itemId, ownerHash, { includeDeleted: true });
-  if (!item) return [];
   return select('files', {
     select: 'name,original_name,mime,size,status,visibility,album_shared',
+    owner_hash: `eq.${ownerHash}`,
     vault_item_id: `eq.${itemId}`,
     deleted_at: 'is.null',
     order: 'uploaded_at.asc',
   });
+}
+
+async function vaultItemFilesForItems(ownerHash, itemIds) {
+  const ids = [...new Set((itemIds || []).filter(Boolean))];
+  if (!ids.length) return [];
+  return rawSelectAll(
+    'files',
+    `owner_hash=eq.${encodeURIComponent(ownerHash)}&vault_item_id=${inFilter(ids)}&deleted_at=is.null&select=vault_item_id,name,original_name,mime,size,status,visibility,album_shared&order=uploaded_at.asc,name.asc`
+  );
 }
 
 async function vaultFinalizeTransfer({
@@ -1555,7 +1634,7 @@ module.exports = {
   createUser, findUserByName, findUserByEmail, findUserByHash, findUserById, setUserRole, setPassword,
   createSession, getSession, destroySession,
   createApiToken, apiTokensByUser, findApiTokenByHash, touchApiToken, deleteApiToken, deleteApiTokensForUser,
-  recordFile, getFile, filesByOwner, usageByOwner, deleteFilesOwnedBy, recentFiles,
+  recordFile, getFile, filesByOwner, filesByOwnerPage, libraryStats, usageByOwner, deleteFilesOwnedBy, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,
@@ -1563,7 +1642,7 @@ module.exports = {
   saveConversionCheckpoint, getConversion, dueConversions, deleteConversion,
   expiredFiles, deleteFileRows, purgeExpiredFiles,
   createAlbum, getAlbum, deleteAlbum, setAlbumMeta, setAlbumOwner, albumFileNames, albumFiles,
-  setAlbumFiles, addToAlbum, removeFromAlbum, albumCount, albumsByOwner,
+  setAlbumFiles, addToAlbum, removeFromAlbum, albumCount, albumsByOwner, albumCountsByOwner,
   albumLinksForFiles, refreshAlbumShared,
   addMessage,
   createJob, getJob, claimJob, finishJob, failJob, staleJobs, requeueJob, activeStagedPaths,
@@ -1572,6 +1651,7 @@ module.exports = {
   addJournal, unresolvedJournal, resolveJournal, journalStats,
   vaultPlans, vaultMembership, vaultSetMembership, vaultCreateItem, vaultGetItem,
   vaultGetItemLiveBySource, vaultListItems, vaultUpdateItem,
+  vaultItemFilesForItems,
   vaultCreateTransfer, vaultGetTransfer, vaultGetTransferById, vaultListTransfers,
   vaultClaimTransfer, vaultHeartbeatTransfer, vaultRetryTransfer, vaultCancelTransfer,
   vaultCreateTransferFile, vaultGetTransferFile, vaultListTransferFiles,

@@ -23,7 +23,12 @@ function backend() { return require('../dbAdapter'); }
 // Shared across route registrations so server.js can invalidate it after legacy
 // album mutations that change files.album_shared.
 const vaultItemsCache = new Map();
-function invalidateCaches() { vaultItemsCache.clear(); }
+const vaultAlbumsCache = new Map();
+const ALBUMS_CACHE_TTL_MS = 10 * 1000;
+function invalidateCaches() {
+  vaultItemsCache.clear();
+  vaultAlbumsCache.clear();
+}
 
 function vaultError(res, status, code, message, extra = {}) {
   return res.status(status).json({ error: { code, message, ...extra } });
@@ -325,6 +330,21 @@ function register(app) {
   /* -------------------------------- items -------------------------------- */
 
   async function attachFiles(db, owner, rows) {
+    if (!rows || !rows.length) return [];
+    if (typeof db.vaultItemFilesForItems === 'function') {
+      const rowsFiles = await db.vaultItemFilesForItems(owner, rows.map(item => item.id));
+      const byItem = new Map();
+      for (const row of rowsFiles || []) {
+        const itemId = row.vault_item_id || row.item_id;
+        if (!itemId) continue;
+        const file = { ...row };
+        delete file.vault_item_id;
+        delete file.item_id;
+        if (!byItem.has(itemId)) byItem.set(itemId, []);
+        byItem.get(itemId).push(file);
+      }
+      return rows.map(item => ({ ...item, files: byItem.get(item.id) || [] }));
+    }
     const out = [];
     for (const item of rows) {
       const files = await db.vaultItemFiles(item.id, owner);
@@ -399,16 +419,41 @@ function register(app) {
   }
 
   router.get('/albums', requireVaultUser, wrap(async (req, res) => {
+    const cached = vaultAlbumsCache.get(req.vaultOwner);
+    if (req.query.fresh !== '1' && cached && cached.expiresAt > Date.now()) {
+      res.setHeader('X-Mew-Cache', 'hit');
+      return res.json(cached.payload);
+    }
     const db = backend();
-    const rows = await db.albumsByOwner(req.vaultOwner);
-    const albums = await Promise.all((rows || []).map(async album => ({
-      short: album.short,
-      title: album.title,
-      description: album.description,
-      createdAt: album.created_at,
-      fileCount: await db.albumCount(album.short),
-    })));
-    res.json({ albums });
+    const [rows, counts] = await Promise.all([
+      db.albumsByOwner(req.vaultOwner),
+      typeof db.albumCountsByOwner === 'function'
+        ? Promise.resolve().then(() => db.albumCountsByOwner(req.vaultOwner))
+        : Promise.resolve(null),
+    ]);
+    let albums;
+    if (counts) {
+      albums = (rows || []).map(album => ({
+        short: album.short,
+        title: album.title,
+        description: album.description,
+        createdAt: album.created_at,
+        fileCount: Number(counts[album.short]) || 0,
+      }));
+    } else {
+      albums = await Promise.all((rows || []).map(async album => ({
+        short: album.short,
+        title: album.title,
+        description: album.description,
+        createdAt: album.created_at,
+        fileCount: await Promise.resolve().then(() => db.albumCount(album.short)).catch(() => 0),
+      })));
+    }
+    const payload = { albums };
+    vaultAlbumsCache.set(req.vaultOwner, { payload, expiresAt: Date.now() + ALBUMS_CACHE_TTL_MS });
+    while (vaultAlbumsCache.size > 150) vaultAlbumsCache.delete(vaultAlbumsCache.keys().next().value);
+    res.setHeader('X-Mew-Cache', 'miss');
+    res.json(payload);
   }));
 
   router.get('/albums/:short/files', requireVaultUser, wrap(async (req, res) => {
@@ -488,7 +533,7 @@ function register(app) {
         await Promise.resolve(db.vaultCancelTransfer(live.id, req.vaultOwner)).catch(() => {});
       }
       await purgeVaultItemNow(db, existing.id, req.vaultOwner);
-      itemsCache.clear();
+      invalidateCaches();
       return res.json({ ok: true, purged: true });
     }
     const existing = await db.vaultGetItem(req.params.id, req.vaultOwner);
@@ -505,7 +550,7 @@ function register(app) {
         await Promise.resolve(mediaCache.invalidate(file.name, { purge: true, row: file })).catch(() => {});
       }
     }
-    itemsCache.clear();
+    invalidateCaches();
     res.status(202).json({ ok: true });
   }));
 
@@ -520,7 +565,7 @@ function register(app) {
         purged += 1;
       }
     }
-    itemsCache.clear();
+    invalidateCaches();
     res.json({ ok: true, purged });
   }));
 
@@ -534,7 +579,7 @@ function register(app) {
       return vaultError(res, 409, 'cancelled', 'The trash window for this item has passed.');
     }
     await db.vaultRestoreItem(item.id, req.vaultOwner);
-    itemsCache.clear();
+    invalidateCaches();
     res.json({ item: await db.vaultGetItem(item.id, req.vaultOwner) });
   }));
 
@@ -648,7 +693,7 @@ function register(app) {
         await Promise.resolve(mediaCache.invalidate(name)).catch(() => {});
       }
     }
-    itemsCache.clear();
+    invalidateCaches();
     if (typeof db.vaultEvent === 'function') {
       await Promise.resolve(db.vaultEvent(req.vaultOwner, {
         itemId: item.id,

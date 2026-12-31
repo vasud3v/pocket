@@ -38,7 +38,7 @@ test.before(async () => {
   BASE = `http://127.0.0.1:${PORT}`;
   server = spawn(process.execPath, ['server.js'], {
     cwd: PROJECT,
-    env: { ...process.env, PORT: String(PORT), DATA_DIR, DISCORD_TRANSPORT: 'mock', NODE_UPLOAD_SECRET: 'test-secret', ADMIN_TOKEN: 'test-admin-token', URLUPLOAD_ALLOW_PRIVATE: '1', UPLOAD_MAX_PER_MIN: '500' },
+    env: { ...process.env, PORT: String(PORT), DATA_DIR, DISCORD_TRANSPORT: 'mock', DISCORD_DELIVERY: 'proxy', NODE_UPLOAD_SECRET: 'test-secret', ADMIN_TOKEN: 'test-admin-token', URLUPLOAD_ALLOW_PRIVATE: '1', UPLOAD_MAX_PER_MIN: '500' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stderr.on('data', chunk => process.stderr.write(chunk));
@@ -460,6 +460,20 @@ test('registration and deletefiles', async () => {
   assert.equal(dashboardUpload.status, 200, await dashboardUpload.text());
   const dashboard = await fetch(`${BASE}/api/dashboard`, { headers: { cookie: sessionCookie } }).then(response => response.json());
   assert.ok(dashboard.files.some(file => file.originalName === 'dashboard.txt'));
+  assert.ok(dashboard.stats && Number(dashboard.stats.files) >= 1, 'dashboard carries aggregate stats');
+  assert.ok(dashboard.pagination && dashboard.pagination.limit === 60, 'dashboard defaults to one page');
+
+  // Server-side paging and search: a huge library must never ship every row.
+  const paged = await fetch(`${BASE}/api/dashboard?limit=1&offset=0`, { headers: { cookie: sessionCookie } }).then(response => response.json());
+  assert.equal(paged.files.length, 1);
+  assert.equal(paged.pagination.limit, 1);
+  assert.equal(paged.pagination.offset, 0);
+  assert.equal(paged.pagination.total, dashboard.stats.files);
+  assert.equal(paged.stats.files, dashboard.stats.files);
+
+  const searched = await fetch(`${BASE}/api/dashboard?limit=60&q=${encodeURIComponent('dashboard.txt')}`, { headers: { cookie: sessionCookie } }).then(response => response.json());
+  assert.ok(searched.files.some(file => file.originalName === 'dashboard.txt'));
+  assert.equal(searched.stats.files, dashboard.stats.files, 'stats stay library-wide while search filters rows');
 });
 
 test('deletefiles needs a valid userhash', async () => {

@@ -160,6 +160,7 @@ test.before(async () => {
       PORT: String(PORT),
       DATA_DIR,
       DISCORD_TRANSPORT: 'mock',
+      DISCORD_DELIVERY: 'proxy',
       NODE_UPLOAD_SECRET: 'test-secret',
     },
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -45,6 +45,10 @@ on the next session run and records them in `public._schema_migrations`.
   public-vault rows into the album-shared model, and creates the atomic
   `publish_vault_files_to_album` RPC used by the vault picker. Apply it before
   deploying the matching hub so publishing works on Supabase.
+- `020-library-performance.sql` adds the `idx_files_owner_uploaded` index and
+  the `library_stats` / `album_file_counts` aggregate RPCs used by the paged
+  dashboard and album counts. The hub falls back to slower queries if it is not
+  applied yet, so it can be deployed before or after the schema change.
 - Scratch Postgres apply: not available in this checkout (`psql` and Docker are
   absent). SQLite tests exercise the same store contract; Postgres parity is
   covered by `test/vaultPlans.test.js` file comparison.

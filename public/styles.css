@@ -1537,6 +1537,9 @@ a:hover { color: #3f8694; text-decoration: underline; }
 .album-form-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .album-form-actions .button { min-height:44px; }
 .file-list:has(.empty-state) + .search-empty { display:none; }
+.file-more-wrap { display:flex; align-items:center; justify-content:center; gap:12px; flex-wrap:wrap; padding:16px 0 4px; }
+.file-more-wrap[hidden] { display:none; }
+.album-more-wrap { grid-column:1/-1; display:flex; justify-content:center; padding:18px 0 6px; }
 .legacy-page .wrap { width:min(980px,calc(100% - 32px)); margin:80px auto 36px; }
 .page-404 { padding:24px; border:1px solid #a6c4c9; border-radius:16px; background:rgba(245,252,252,.9); text-align:center; }
 .page-404 h1 { color:#24464e; font-size:clamp(34px,7vw,56px); }

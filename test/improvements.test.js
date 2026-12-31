@@ -38,7 +38,7 @@ test.before(async () => {
   server = spawn(process.execPath, ['server.js'], {
     cwd: PROJECT,
     env: {
-      ...process.env, PORT: String(PORT), DATA_DIR, DISCORD_TRANSPORT: 'mock',
+      ...process.env, PORT: String(PORT), DATA_DIR, DISCORD_TRANSPORT: 'mock', DISCORD_DELIVERY: 'proxy',
       NODE_UPLOAD_SECRET: 'test-secret', ADMIN_TOKEN: 'test-admin-token',
       UPLOAD_MAX_PER_MIN: '2',
     },

@@ -251,3 +251,44 @@ test('adminQuery wraps exact filters and rejects unknown tables', async () => {
   await assert.rejects(() => db.adminQuery('password_reset_tokens', {}), /Unsupported admin table/);
 });
 
+
+test('library stats and album counts use the aggregate RPCs', async () => {
+  const calls = [];
+  global.fetch = async (url, init) => {
+    const target = String(url);
+    calls.push({ target, body: init.body ? JSON.parse(init.body) : null });
+    if (target.endsWith('/rpc/library_stats')) {
+      return json([{ file_count: 12, total_bytes: 3456 }]);
+    }
+    if (target.endsWith('/rpc/album_file_counts')) {
+      return json([{ short: 'abc123', file_count: 3 }, { short: 'zzz999', file_count: 0 }]);
+    }
+    return json([]);
+  };
+  const stats = await db.libraryStats('owner-1');
+  assert.deepEqual(stats, { files: 12, bytes: 3456 });
+  const counts = await db.albumCountsByOwner('owner-1');
+  assert.deepEqual(counts, { abc123: 3, zzz999: 0 });
+  assert.deepEqual(calls.map(call => call.target), [
+    'https://cloned.supabase.test/rest/v1/rpc/library_stats',
+    'https://cloned.supabase.test/rest/v1/rpc/album_file_counts',
+  ]);
+  assert.deepEqual(calls[0].body, { p_owner_hash: 'owner-1' });
+  assert.deepEqual(calls[1].body, { p_owner_hash: 'owner-1' });
+});
+
+test('paged library query asks for one extra row and applies search server-side', async () => {
+  let target = '';
+  global.fetch = async url => {
+    target = decodeURIComponent(String(url));
+    return json([{ name: 'a.jpg' }]);
+  };
+  const rows = await db.filesByOwnerPage('owner-1', { limit: 60, offset: 120, q: 'cat_1' });
+  assert.equal(rows.length, 1);
+  assert.match(target, /owner_hash=eq\.owner-1/);
+  assert.match(target, /vault_item_id=is\.null/);
+  assert.match(target, /limit=61/);
+  assert.match(target, /offset=120/);
+  assert.match(target, /original_name\.ilike\.\*cat/);
+  assert.match(target, /name\.ilike\.\*cat/);
+});

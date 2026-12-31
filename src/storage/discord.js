@@ -370,6 +370,15 @@ class DiscordStorage {
   }
 
   async resolve(row) {
+    // The attachment URL stored at upload time is signed for ~24h. Reusing it
+    // avoids a Discord API read (and its bucket rate limit) on every cache
+    // expiry while the signature is still comfortably valid.
+    const now = Date.now();
+    const storedUrl = row && row.cdn_url ? String(row.cdn_url) : '';
+    if (/^https?:\/\//i.test(storedUrl)) {
+      const storedExpiry = Number(row.cdn_expires_at) || expiryFromUrl(storedUrl) || 0;
+      if (storedExpiry > now + 60 * 60 * 1000) return storedUrl;
+    }
     const cacheKey = `cdn:${row.message_id}:${row.attachment_id}`;
     try {
       const cached = await cache.get(cacheKey);
@@ -390,9 +399,13 @@ class DiscordStorage {
     const attachment = (message && message.attachments || []).find(a => String(a.id) === String(row.attachment_id));
     if (!attachment) throw new Error('Discord attachment is no longer available.');
     try {
-      // Signed URLs last hours; keep a short cache so every download does not
-      // consume a Discord read request.
-      await cache.set(cacheKey, { url: attachment.url }, 300);
+      // Signed URLs last hours; cache them for most of their remaining lifetime
+      // so a burst of requests for the same file shares one API lookup.
+      const expiry = expiryFromUrl(attachment.url) || 0;
+      const ttl = expiry
+        ? Math.max(60, Math.min(6 * 3600, Math.floor((expiry - Date.now()) / 1000) - 300))
+        : 300;
+      await cache.set(cacheKey, { url: attachment.url }, ttl);
     } catch { /* non-fatal */ }
     return attachment.url;
   }

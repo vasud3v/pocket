@@ -152,6 +152,10 @@ const config = {
   // legacy 302-to-CDN behaviour. Discord remains the only durable byte store
   // either way.
   fileDelivery: process.env.FILE_DELIVERY === 'redirect' ? 'redirect' : 'proxy',
+  // Public Discord attachments redirect straight to the Discord CDN when the
+  // stored signed URL is still valid; set DISCORD_DELIVERY=proxy to force the
+  // origin proxy path.
+  discordDelivery: process.env.DISCORD_DELIVERY === 'proxy' ? 'proxy' : 'redirect',
 
   // Where uploaded bytes are staged while they are being sent to Discord.
   // This directory is transient: production must never treat it as storage.

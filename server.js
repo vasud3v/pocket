@@ -1140,7 +1140,12 @@ function writeDashboardCache(key, payload) {
 
 app.get('/api/dashboard', asyncRoute(async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'Sign in to view your library.' });
-  const cacheKey = req.user.userhash;
+  const limitRaw = parseInt(req.query.limit, 10);
+  const limit = Math.max(1, Math.min(200, Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 60));
+  const offsetRaw = parseInt(req.query.offset, 10);
+  const offset = Math.max(0, Number.isFinite(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0);
+  const q = String(req.query.q || '').trim().slice(0, 120);
+  const cacheKey = `${req.user.userhash}:${limit}:${offset}:${q}`;
   if (req.query.fresh !== '1') {
     const cached = readDashboardCache(cacheKey);
     if (cached) {
@@ -1149,26 +1154,79 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
       return res.json(cached);
     }
   }
-  let files;
-  let albums;
+  const owner = req.user.userhash;
+  let pageRows = [];
+  let albums = [];
+  let stats = null;
+  let counts = null;
+  let hasMore = false;
   try {
-    [files, albums] = await Promise.all([
-      db.filesByOwner(req.user.userhash),
-      db.albumsByOwner(req.user.userhash),
-    ]);
+    if (typeof db.filesByOwnerPage === 'function') {
+      const results = await Promise.all([
+        db.filesByOwnerPage(owner, { limit: limit + 1, offset, q }),
+        db.albumsByOwner(owner),
+        typeof db.libraryStats === 'function' ? db.libraryStats(owner) : Promise.resolve(null),
+        typeof db.albumCountsByOwner === 'function' ? db.albumCountsByOwner(owner) : Promise.resolve(null),
+      ]);
+      pageRows = Array.isArray(results[0]) ? results[0] : [];
+      albums = Array.isArray(results[1]) ? results[1] : [];
+      stats = results[2] || null;
+      counts = results[3] || null;
+      hasMore = pageRows.length > limit;
+      if (hasMore) pageRows = pageRows.slice(0, limit);
+    } else {
+      // Compatibility path for older metadata adapters.
+      const [allFiles, albumRows] = await Promise.all([
+        db.filesByOwner(owner),
+        db.albumsByOwner(owner),
+      ]);
+      albums = Array.isArray(albumRows) ? albumRows : [];
+      let library = (Array.isArray(allFiles) ? allFiles : []).filter(file => !file.vault_item_id);
+      if (q) {
+        const needle = q.toLowerCase();
+        library = library.filter(file => String(file.original_name || '').toLowerCase().includes(needle)
+          || String(file.name || '').toLowerCase().includes(needle));
+      }
+      stats = {
+        files: library.length,
+        bytes: library.reduce((sum, file) => sum + (Number(file.size) || 0), 0),
+      };
+      pageRows = library.slice(offset, offset + limit);
+      hasMore = offset + pageRows.length < library.length;
+    }
   } catch (err) {
     // Metadata store unreachable (for example Supabase is down); do not
     // turn a signed-in user into an error page.
     return res.status(503).json({ error: 'Metadata store unavailable.' });
   }
-  // Vault files live in their own private library; only files uploaded to the
-  // public library belong on My files. Album metadata carries a file count so
-  // pickers and album cards do not show a stale zero.
-  const libraryFiles = files.filter(file => !file.vault_item_id);
-  albums = await Promise.all((albums || []).map(async album => ({
+  if (!stats) {
+    try {
+      const all = await db.filesByOwner(owner);
+      const library = (all || []).filter(file => !file.vault_item_id);
+      stats = {
+        files: library.length,
+        bytes: library.reduce((sum, file) => sum + (Number(file.size) || 0), 0),
+      };
+    } catch { /* totals stay at the page count below */ }
+  }
+  if (!stats) {
+    stats = {
+      files: offset + pageRows.length + (hasMore ? 1 : 0),
+      bytes: pageRows.reduce((sum, file) => sum + (Number(file.size) || 0), 0),
+    };
+  }
+  if (!counts) {
+    counts = {};
+    await Promise.all(albums.map(async album => {
+      counts[album.short] = await Promise.resolve().then(() => db.albumCount(album.short)).catch(() => 0);
+    }));
+  }
+  const libraryFiles = pageRows.filter(file => !file.vault_item_id);
+  albums = albums.map(album => ({
     ...album,
-    fileCount: await db.albumCount(album.short),
-  })));
+    fileCount: Number(counts && counts[album.short]) || 0,
+  }));
+  const totalFiles = Number(stats.files) || 0;
   const payload = {
     user: { username: req.user.username, role: req.user.role || 'user', userhash: req.user.userhash },
     files: libraryFiles.map(file => ({
@@ -1187,6 +1245,14 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
       // the card can say what is happening without a second request per file.
       processing: derivativeProgress.describe(file.name),
     })),
+    stats: { files: totalFiles, bytes: Number(stats.bytes) || 0 },
+    pagination: {
+      limit,
+      offset,
+      total: totalFiles,
+      hasMore,
+      nextOffset: offset + libraryFiles.length,
+    },
     albums,
   };
   writeDashboardCache(cacheKey, payload);
@@ -1854,6 +1920,30 @@ async function serveFile(req, res) {
     return res.redirect(302, target);
   }
 
+  // Discord attachments are public CDN objects with a signed URL valid for
+  // ~24h. Redirecting the browser there avoids streaming every image/video byte
+  // through the CI runner tunnel (the main cause of slow image grids). Keep the
+  // download/active-content cases on the proxy so headers and sandboxing apply.
+  if (row && row.storage === 'discord' && config.discordDelivery !== 'proxy'
+    && !resolved.headers && /^https?:\/\//i.test(target)
+    && req.query.download !== '1' && !util.isActiveContentMime(servedMime)) {
+    let expiry = Number(row.cdn_expires_at) || 0;
+    if (!expiry) {
+      try {
+        const ex = new URL(target).searchParams.get('ex');
+        const seconds = ex ? parseInt(ex, 16) : 0;
+        if (Number.isFinite(seconds) && seconds > 0) expiry = seconds * 1000;
+      } catch { /* no signed expiry in URL */ }
+    }
+    const remaining = expiry ? Math.floor((expiry - Date.now()) / 1000) : 300;
+    if (!expiry || remaining > 60) {
+      const ttl = Math.max(1, Math.min(300, remaining - 30));
+      res.setHeader('Cache-Control', `public, max-age=${ttl}`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      return res.redirect(302, target);
+    }
+  }
   if (config.fileDelivery === 'redirect') {
     // The signed storage URL is short-lived, so never cache the redirect.
     res.setHeader('Cache-Control', 'private, no-store');
