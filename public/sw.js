@@ -16,7 +16,7 @@
 // broken cache entry can therefore never be the reason playback fails; the
 // only possible outcomes are "served from cache" or "normal request".
 
-const CACHE_NAME = 'mewpocket-media-v3';
+const CACHE_NAME = 'mewpocket-media-v4';
 const CHUNK_BYTES = 4 * 1024 * 1024;
 const MAX_CACHED_BYTES = 64 * 1024 * 1024; // per file, keep browser quota sane
 const MAX_CACHED_CHUNKS = Math.ceil(MAX_CACHED_BYTES / CHUNK_BYTES);
@@ -123,9 +123,37 @@ async function timedFetch(url, init) {
   }
 }
 
+// Resolve the full size of the object before caching anything. A HEAD response
+// is cheap, but an error page (tunnel 502/530) also carries a Content-Length;
+// trusting that value stored a tiny `total` and made every later range fail
+// with a wrong Content-Range. Accept only a 2xx HEAD, then fall back to a
+// one-byte range probe that reads the real total from Content-Range.
+async function probeTotal(url) {
+  const head = await timedFetch(url, { method: 'HEAD' }).catch(() => null);
+  if (head && (head.status === 200 || head.status === 206)) {
+    const reported = Number(head.headers.get('content-length')) || 0;
+    if (reported > 0) return reported;
+  }
+  const probe = await timedFetch(url, {
+    headers: { range: 'bytes=0-0' },
+    credentials: 'same-origin',
+  }).catch(() => null);
+  if (!probe || (probe.status !== 200 && probe.status !== 206)) return 0;
+  let total = 0;
+  if (probe.status === 200) {
+    total = Number(probe.headers.get('content-length')) || 0;
+  } else {
+    const match = /\/(\d+)\s*$/.exec(probe.headers.get('content-range') || '');
+    total = match ? Number(match[1]) : 0;
+  }
+  await probe.body?.cancel().catch(() => {});
+  return total;
+}
+
 // Store one aligned chunk as a plain 200 (Cache Storage rejects 206) plus the
 // total size, so a later range request can be answered with exact
-// Content-Range bounds.
+// Content-Range bounds. A short or mismatched body is rejected: caching it
+// would splice wrong bytes into every range that crosses the chunk boundary.
 async function cacheChunk(cache, url, index, total) {
   const start = index * CHUNK_BYTES;
   const end = start + CHUNK_BYTES - 1;
@@ -140,6 +168,18 @@ async function cacheChunk(cache, url, index, total) {
   // starts at offset 0. Storing that as chunk N would serve the wrong bytes,
   // so only chunk 0 may keep it.
   if (response.status === 200 && index !== 0) return false;
+  if (response.status === 200) {
+    if (bytes.byteLength !== total) return false;
+  } else {
+    const match = /^bytes (\d+)-(\d+)\/(\d+)\s*$/i.exec(response.headers.get('content-range') || '');
+    if (!match) return false;
+    const rangeStart = Number(match[1]);
+    const rangeEnd = Number(match[2]);
+    const rangeTotal = Number(match[3]);
+    if (rangeStart !== start || rangeTotal !== total) return false;
+    const expected = Math.min(end, total - 1) - start + 1;
+    if (expected <= 0 || rangeEnd - rangeStart + 1 !== expected || bytes.byteLength !== expected) return false;
+  }
   const headers = new Headers({
     'content-type': response.headers.get('content-type') || 'application/octet-stream',
     'content-length': String(bytes.byteLength),
@@ -169,9 +209,7 @@ async function fetchPrefix(url) {
   if (parsed.origin !== self.location.origin) return false;
   const cache = await caches.open(CACHE_NAME);
 
-  const head = await timedFetch(url, { method: 'HEAD' }).catch(() => null);
-  const reported = Number(head?.headers.get('content-length')) || 0;
-  const total = reported || 0;
+  const total = await probeTotal(url);
   if (!total) return false;
 
   const chunks = Math.ceil(total / CHUNK_BYTES);
@@ -302,8 +340,16 @@ async function cachedSlice(url, range) {
   for (let index = first; index <= last; index++) {
     const chunk = await cache.match(new Request(chunkKey(url, index)));
     if (!chunk) return null; // incomplete: let the network answer instead
+    // A chunk must hold its whole aligned slice; reject anything that was
+    // cached short (an old entry or a truncated upstream read).
+    const chunkStart = index * CHUNK_BYTES;
+    const expected = Math.min(chunkStart + CHUNK_BYTES, total) - chunkStart;
+    const chunkBytes = new Uint8Array(await chunk.arrayBuffer());
+    const storedStart = Number(chunk.headers.get('x-mewpocket-start'));
+    if ((Number.isFinite(storedStart) && storedStart !== chunkStart)
+        || chunkBytes.byteLength !== expected) return null;
     if (index === first) contentType = chunk.headers.get('content-type') || contentType;
-    parts.push({ index, bytes: new Uint8Array(await chunk.arrayBuffer()) });
+    parts.push({ index, bytes: chunkBytes });
   }
 
   const size = end - start + 1;

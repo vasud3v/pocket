@@ -247,7 +247,8 @@ function totalFromContentRange(value) {
 
 function chunkCacheKey(key, index) {
   const separator = key.includes('?') ? '&' : '?';
-  return `${key}${separator}__mc=${index}`;
+  // v2: older entries could hold short chunks written before length checks.
+  return `${key}${separator}__mc2=${index}`;
 }
 
 // Only metadata a player needs. Never leak storage/CDN headers.
@@ -395,15 +396,19 @@ async function loadChunk(key, index, inflight) {
   if (inflight.has(cacheKey)) return inflight.get(cacheKey);
 
   const promise = (async () => {
+    const start = index * CHUNK_BYTES;
+    const end = start + CHUNK_BYTES - 1;
     const hit = await caches.default.match(new Request(cacheKey)).catch(() => null);
     if (hit) {
       const bytes = new Uint8Array(await hit.arrayBuffer());
-      const total = Number(hit.headers.get('x-chunk-total')) || bytes.byteLength;
-      return { bytes, total, contentType: hit.headers.get('content-type') || '', cached: true };
+      const total = Number(hit.headers.get('x-chunk-total')) || 0;
+      const expected = total > start ? Math.min(end + 1, total) - start : 0;
+      if (total > 0 && expected > 0 && bytes.byteLength === expected) {
+        return { bytes, total, contentType: hit.headers.get('content-type') || '', cached: true };
+      }
+      // Corrupt or short entry: fall through and fetch a fresh chunk.
     }
 
-    const start = index * CHUNK_BYTES;
-    const end = start + CHUNK_BYTES - 1;
     const origin = upstreamUrl(new URL(key));
     let upstream;
     try {
@@ -430,9 +435,21 @@ async function loadChunk(key, index, inflight) {
     // bytes always start at offset 0, so they are only ever valid as chunk 0;
     // treating them as chunk N would splice the wrong bytes into a player.
     if (upstream.status === 200 && index !== 0) return null;
-    const total = upstream.status === 200
-      ? bytes.byteLength
-      : totalFromContentRange(upstream.headers.get('content-range'));
+    let total;
+    if (upstream.status === 200) {
+      total = bytes.byteLength;
+    } else {
+      const rangeMatch = /^bytes (\d+)-(\d+)\/(\d+)\s*$/i.exec(upstream.headers.get('content-range') || '');
+      if (!rangeMatch) return null;
+      const rangeStart = Number(rangeMatch[1]);
+      const rangeEnd = Number(rangeMatch[2]);
+      total = Number(rangeMatch[3]);
+      const expected = total > start ? Math.min(end + 1, total) - start : 0;
+      // A short body or a different start offset must not be cached or served
+      // as this chunk: the caller falls back to a plain proxied range instead.
+      if (rangeStart !== start || expected <= 0
+          || rangeEnd - rangeStart + 1 !== expected || bytes.byteLength !== expected) return null;
+    }
     const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
     if (!total || total > MAX_CHUNKED_BYTES) {
       // Out of subrequest budget: serve this chunk but do not keep it.
