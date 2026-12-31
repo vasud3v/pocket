@@ -168,9 +168,28 @@ function mergeTrackers(extra, defaults = DEFAULT_TRACKERS) {
   return out;
 }
 
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function base32ToHex(input) {
+  const clean = String(input || '').trim().toUpperCase().replace(/=+$/, '');
+  if (!/^[A-Z2-7]{32}$/.test(clean)) return null;
+  let bits = '';
+  for (let i = 0; i < clean.length; i++) {
+    const val = BASE32_ALPHABET.indexOf(clean[i]);
+    if (val < 0) return null;
+    bits += val.toString(2).padStart(5, '0');
+  }
+  let hex = '';
+  for (let i = 0; i + 4 <= bits.length && hex.length < 40; i += 4) {
+    hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+  }
+  return hex.length === 40 ? hex.toUpperCase() : null;
+}
+
 async function fetchMetadataCacheTorrent(infoHash, signal) {
-  const hex = String(infoHash || '').trim().toUpperCase();
-  if (!/^[A-F0-9]{40}$/.test(hex)) return null;
+  const raw = String(infoHash || '').trim().toUpperCase();
+  const hex = /^[A-F0-9]{40}$/.test(raw) ? raw : base32ToHex(raw);
+  if (!hex) return null;
   const urls = [
     `https://itorrents.org/torrent/${hex}.torrent`,
     `https://torrage.info/torrent.php?h=${hex}`,
