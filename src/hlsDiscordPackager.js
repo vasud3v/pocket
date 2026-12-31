@@ -71,7 +71,7 @@ function getDiscordStorage() {
     const { DiscordStorage } = require('./storage/discord');
     const bots = (config.discord && Array.isArray(config.discord.bots)) ? config.discord.bots : [];
     if (!bots.length) return null;
-    return new DiscordStorage(bots);
+    return new DiscordStorage(config);
   } catch {
     return null;
   }
@@ -111,7 +111,9 @@ async function segmentUnderLimit(inputPath, baseDir, quality) {
 async function packageAndUploadToDiscord({
   fileName,
   renditions,
-  locals,
+  locals = null,
+  localFor = null,
+  releaseLocal = null,
   dir,
   probe = null,
   discordStorage = null,
@@ -119,7 +121,7 @@ async function packageAndUploadToDiscord({
   loadExisting = null,
   paceMs = 120,
 }) {
-  const candidates = (renditions || []).filter(r => r && !r.codec && Number(r.height) > 0 && locals && locals.has(r.key));
+  const candidates = (renditions || []).filter(r => r && !r.codec && Number(r.height) > 0 && (localFor || (locals && locals.has(r.key))));
   if (!fileName || !candidates.length) return { ok: false, verified: false, reason: 'no-renditions' };
 
   const discord = discordStorage || getDiscordStorage();
@@ -134,9 +136,11 @@ async function packageAndUploadToDiscord({
 
   for (const r of candidates) {
     const quality = Number(r.height);
-    const localPath = locals.get(r.key);
-    if (!localPath || !fs.existsSync(localPath)) continue;
-    const { segments } = await segmentUnderLimit(localPath, dir, quality);
+    let localPath = null;
+    try {
+      localPath = localFor ? await localFor(r) : locals.get(r.key);
+      if (!localPath || !fs.existsSync(localPath)) continue;
+      const { segments } = await segmentUnderLimit(localPath, dir, quality);
     expected.push({ quality, count: segments.length });
 
     const saved = await hlsDiscord.uploadRenditionSegments({
@@ -179,15 +183,21 @@ async function packageAndUploadToDiscord({
       bandwidth,
     };
     uploadedByQuality.push({ quality, count: saved.length });
+    } finally {
+      if (releaseLocal && localPath) {
+        try { await releaseLocal(r, localPath); } catch { /* best effort */ }
+      }
+    }
   }
 
   const allRows = await loadFn(fileName);
-  const verified = expected.length > 0 && expected.every(({ quality, count }) => (
+  const checks = await Promise.all(expected.map(({ quality, count }) => (
     hlsDiscord.verifySegmentsReady({
       expectedCount: count,
       uploadedSegments: allRows.filter(row => Number(row.quality) === quality),
-    }).ok
-  ));
+    })
+  )));
+  const verified = expected.length > 0 && checks.every(check => check && check.ok);
 
   return {
     ok: verified,
@@ -255,18 +265,21 @@ async function packageRow(row) {
   if (!candidates.length) return { ok: false, reason: 'no-renditions' };
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-dhls-job-'));
   try {
-    const locals = new Map();
-    for (const r of candidates) {
-      const local = path.join(dir, `r-${Number(r.height)}.mp4`);
-      await derivatives.download(account, r.key, local);
-      locals.set(r.key, local);
-    }
-    const primary = candidates.find(r => r.key === row.preview_key) || candidates[0];
-    const probe = await derivatives.probeMedia(locals.get(primary.key)).catch(() => null) || {};
+    // Smallest rendition first so the first Discord segments appear sooner.
+    candidates.sort((a, b) => Number(a.height) - Number(b.height));
+    const probe = {};
     const res = await packageAndUploadToDiscord({
       fileName: row.name,
       renditions: candidates,
-      locals,
+      localFor: async r => {
+        const local = path.join(dir, `r-${Number(r.height)}.mp4`);
+        await derivatives.download(account, r.key, local);
+        if (!probe.duration) {
+          Object.assign(probe, await derivatives.probeMedia(local).catch(() => null) || {});
+        }
+        return local;
+      },
+      releaseLocal: async (r, local) => { await fsp.rm(local, { force: true }).catch(() => {}); },
       dir,
       probe,
     });
