@@ -586,7 +586,7 @@ create or replace function public.publish_vault_files_to_album(
   p_item_id text,
   p_file_names text[],
   p_max_files int
-) returns jsonb language plpgsql as $
+) returns jsonb language plpgsql as $$
 declare
   v_album public.albums;
   v_item public.vault_items;
@@ -709,7 +709,7 @@ begin
     ),
     'albumFileCount', v_count + coalesce(array_length(v_added, 1), 0)
   );
-end $;
+end $$;
 
 alter table vault_plans enable row level security;
 alter table vault_memberships enable row level security;
