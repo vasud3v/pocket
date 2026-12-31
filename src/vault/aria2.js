@@ -62,22 +62,29 @@ function pickLargest(files, preferredName) {
   return files.reduce((best, f) => (f.size > best.size ? f : best), files[0]);
 }
 
-function buildAria2Args({ target, dir, trackers, maxConns = 80, dhtFilePath = null, stopTimeoutSec = 60 }) {
+function buildAria2Args({ target, dir, trackers, maxConns = 200, dhtFilePath = null, stopTimeoutSec = 180 }) {
   const args = [
     '--seed-time=0',
-    `--bt-stop-timeout=${Math.max(15, Math.min(600, Math.round(Number(stopTimeoutSec) || 60)))}`,
+    `--bt-stop-timeout=${Math.max(15, Math.min(600, Math.round(Number(stopTimeoutSec) || 180)))}`,
     '--enable-dht=true',
+    '--enable-dht6=true',
     '--dht-entry-point=router.bittorrent.com:6881',
+    '--dht-entry-point6=dht.transmissionbt.com:6881',
     '--bt-enable-lpd=true',
     '--enable-peer-exchange=true',
     '--bt-metadata-only=false',
     '--bt-hash-check-seed=false',
+    '--bt-detach-seed-only=true',
+    '--bt-tracker-connect-timeout=15',
+    '--bt-tracker-timeout=15',
+    '--bt-max-open-files=200',
+    '--bt-request-peer-speed-limit=100K',
     '--follow-torrent=mem',
     '--file-allocation=none',
     '--summary-interval=1',
     '--continue=true',
     '--max-connection-per-server=16',
-    `--bt-max-peers=${Math.max(10, Math.min(200, Number(maxConns) || 80))}`,
+    `--bt-max-peers=${Math.max(10, Math.min(200, Number(maxConns) || 200))}`,
     '--console-log-level=warn',
     '--download-result=hide',
     `--dir=${dir}`,
@@ -135,13 +142,13 @@ async function openAria2Source(options = {}) {
     }
 
     const live = trackers ? [] : await (typeof loadLiveTrackers === 'function' ? loadLiveTrackers() : Promise.resolve([]));
-    const merged = mergeTrackers(parsed.trackers, mergeTrackers(trackers || DEFAULT_TRACKERS, live));
-    const stopTimeoutSec = Math.max(15, Math.round((Number(options.metadataMs || process.env.VAULT_MAGNET_METADATA_MS) || 60000) / 1000));
+    const merged = mergeTrackers(trackers || DEFAULT_TRACKERS, mergeTrackers(live, parsed.trackers));
+    const stopTimeoutSec = Math.max(15, Math.round((Number(options.metadataMs || process.env.VAULT_MAGNET_METADATA_MS) || 180000) / 1000));
     const args = buildAria2Args({
       target,
       dir: workDir,
       trackers: merged,
-      maxConns: Number(process.env.VAULT_MAGNET_MAX_CONNS) || 80,
+      maxConns: Number(process.env.VAULT_MAGNET_MAX_CONNS) || 200,
       stopTimeoutSec,
     });
 
