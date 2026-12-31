@@ -41,6 +41,10 @@ on the next session run and records them in `public._schema_migrations`.
   (expired-lease reclaim for `fetching`, `uploading`, `finalizing`) because
   production applied 015 before the reclaim fix. Push it with the same
   `remote.sh push` command before enabling `VAULT_WORKER_ENABLED=1`.
+- `019-vault-album-publish.sql` adds `files.album_shared`, reconciles old
+  public-vault rows into the album-shared model, and creates the atomic
+  `publish_vault_files_to_album` RPC used by the vault picker. Apply it before
+  deploying the matching hub so publishing works on Supabase.
 - Scratch Postgres apply: not available in this checkout (`psql` and Docker are
   absent). SQLite tests exercise the same store contract; Postgres parity is
   covered by `test/vaultPlans.test.js` file comparison.

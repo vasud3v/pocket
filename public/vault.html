@@ -10,13 +10,13 @@
 <link rel="icon" type="image/png" sizes="512x512" href="/assets/mewpocket-512.png?v=ec75992dced4">
 <link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=1576f9cbf2fe">
 <link rel="preload" as="style" href="/styles.css?v=25b76b54710b">
-<link rel="preload" as="style" href="/vault.css?v=52127f512bff">
+<link rel="preload" as="style" href="/vault.css?v=4c2151c43593">
 <link rel="stylesheet" href="/vendor/plyr.css?v=2ee720801746">
 <link rel="stylesheet" href="/styles.css?v=25b76b54710b">
 <link rel="stylesheet" href="/timeline.css?v=203aaf99a1b3">
 <link rel="stylesheet" href="/player.css?v=bd0a1fcbeea4">
 <link rel="stylesheet" href="/vendor/viewer.min.css?v=06ba5232f104">
-<link rel="stylesheet" href="/vault.css?v=52127f512bff">
+<link rel="stylesheet" href="/vault.css?v=4c2151c43593">
 <script src="/vendor/plyr.min.js?v=904225237fbd" defer></script>
 <script src="/vendor/hls.min.js?v=c69eabe34af8" defer></script>
 <script src="/vendor/mpegts.min.js?v=b83dccba1525" defer></script>
@@ -131,6 +131,7 @@
           </div>
           <div class="pack-view-tools">
             <button type="button" class="btn ghost small" id="packPlayAllBtn">Play all</button>
+            <button type="button" class="btn ghost small" id="packAlbumBtn">Add to album</button>
             <input type="search" class="search-box" id="packSearchInput" placeholder="Search files in pack…" autocomplete="off" aria-label="Search files in pack">
             <select class="field pack-sort-select" id="packSortSelect" aria-label="Sort files">
               <option value="name">Name</option>
@@ -284,13 +285,14 @@
 <dialog id="albumPickerDialog" class="album-picker-dialog" aria-labelledby="albumPickerTitle">
   <div class="confirm-head album-picker-head">
     <div>
-      <h2 id="albumPickerTitle">Move to album</h2>
+      <h2 id="albumPickerTitle">Add to album</h2>
       <p class="player-sub" id="albumPickerSub"></p>
     </div>
     <button type="button" class="btn ghost small" id="albumPickerClose" aria-label="Close album picker">Close</button>
   </div>
   <div class="album-picker-body">
     <p class="album-picker-warn" id="albumPickerWarn" hidden></p>
+    <p class="album-picker-error" id="albumPickerError" role="alert" hidden></p>
     <div class="album-picker-grid" id="albumPickerGrid">
       <section class="album-picker-col" id="albumPickerFilesSection" aria-label="Select files to move" hidden>
         <div class="album-picker-col-head">
@@ -314,6 +316,13 @@
       <section class="album-picker-col" aria-label="Choose destination album">
         <div class="album-picker-col-head">
           <span class="album-picker-label" id="albumPickerAlbumStepLabel">2. Choose album</span>
+          <button type="button" class="btn quiet small" id="albumPickerNewToggle" aria-expanded="false" aria-controls="albumPickerNewForm">+ New album</button>
+        </div>
+        <div class="album-picker-newform" id="albumPickerNewForm" hidden>
+          <label class="sr-only" for="albumPickerNewTitle">New album title</label>
+          <input class="field" id="albumPickerNewTitle" type="text" maxlength="200" placeholder="New album title" autocomplete="off">
+          <label class="sr-only" for="albumPickerNewDesc">New album description</label>
+          <input class="field" id="albumPickerNewDesc" type="text" maxlength="2000" placeholder="Description (optional)" autocomplete="off">
         </div>
         <input type="search" class="field album-picker-search" id="albumPickerSearch" placeholder="Search albums by name or code…" autocomplete="off" aria-label="Search albums">
         <ul class="album-picker-list" id="albumPickerList" role="listbox" aria-label="Albums"></ul>
@@ -323,7 +332,7 @@
   </div>
   <div class="confirm-actions album-picker-actions">
     <button type="button" class="btn ghost" id="albumPickerCancel">Cancel</button>
-    <button type="button" class="btn primary" id="albumPickerConfirm" disabled>Move to album</button>
+    <button type="button" class="btn primary" id="albumPickerConfirm" disabled>Select an album</button>
   </div>
 </dialog>
 
@@ -391,6 +400,6 @@
     .catch(function () { /* keep placeholder */ });
 })();
 </script>
-<script src="/js/vault.js?v=cfd3ea6a3205" defer></script>
+<script src="/js/vault.js?v=c5cd7df94def" defer></script>
 </body>
 </html>

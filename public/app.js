@@ -2531,7 +2531,7 @@
         const shorts = syncAlbumBulkBar();
         if (!shorts.length) return;
         const label = shorts.length === 1 ? '1 selected album' : `${shorts.length} selected albums`;
-        if (!window.confirm(`Delete ${label}? Their links will stop working for everyone. The videos and files in ${shorts.length === 1 ? 'this album' : 'these albums'} will also be deleted permanently.`)) return;
+        if (!window.confirm(`Delete ${label}? Their links will stop working for everyone. Files uploaded directly to ${shorts.length === 1 ? 'this album' : 'these albums'} are deleted permanently; Vault files stay in their library.`)) return;
         bulkDeleteAlbums.disabled = true;
         bulkDeleteAlbums.textContent = 'Deleting…';
         try {
@@ -2552,7 +2552,7 @@
         if (!deleteButton) return;
         const album = data.albums.find(item => item.short === deleteButton.dataset.deleteAlbum);
         if (!album) return;
-        if (!window.confirm(`Delete album “${album.title}”? Its link will stop working for everyone. The videos and files in this album will also be deleted permanently.`)) return;
+        if (!window.confirm(`Delete album “${album.title}”? Its link will stop working for everyone. Files uploaded directly to this album are deleted permanently; Vault files stay in their library.`)) return;
         deleteButton.disabled = true;
         try {
           const message = await requestDeleteAlbum(album.short);
@@ -3365,7 +3365,9 @@
         const selectControl = owned
           ? `<label class="album-item-select" title="Select item (Shift-click for a range)"><input type="checkbox" data-select-album-file value="${esc(file.name)}" aria-label="Select ${esc(file.originalName)}"></label>`
           : '';
-        const deleteControl = owned
+        // Vault files stay in the owner's Vault library: removing them from an
+        // album only unlinks them, so do not offer a permanent-delete button.
+        const deleteControl = owned && !file.vault
           ? `<button class="album-item-btn album-item-delete" type="button" data-delete-album-file="${esc(file.name)}" aria-label="Delete ${esc(file.originalName)}" title="Delete permanently">${icon('trash', true)}</button>`
           : '';
         const badgeMarkup = `<span class="album-item-badge" aria-hidden="true">${esc(kind === 'video' ? (knownDur ? formatDuration(knownDur) : ext) : ext)}</span>`;

@@ -21,6 +21,7 @@
 
 const PURGE_TIMEOUT_MS = 4000;
 const MAX_URLS_PER_CALL = 30;
+const { mediaVersion } = require('./mediaVersion');
 
 function token() {
   return process.env.CLOUDFLARE_CACHE_PURGE_TOKEN || process.env.CLOUDFLARE_FIREWALL_TOKEN || '';
@@ -36,14 +37,18 @@ function baseUrl() {
 
 // Every URL shape the app hands to a player for one file. Renditions differ
 // only by the `q` parameter, and each one is a separate cache entry.
-function mediaUrls(name, renditions) {
+function mediaUrls(name, renditions, version = null) {
   const base = baseUrl();
   if (!base || !name) return [];
   const path = `${base}/files/${encodeURIComponent(name)}`;
   const urls = [path, `${path}?stream=1`];
+  if (version) urls.push(`${path}?stream=1&v=${encodeURIComponent(version)}`);
   for (const height of renditions || []) {
     const value = Number(height);
-    if (Number.isFinite(value) && value > 0) urls.push(`${path}?stream=1&q=${value}`);
+    if (Number.isFinite(value) && value > 0) {
+      urls.push(`${path}?stream=1&q=${value}`);
+      if (version) urls.push(`${path}?stream=1&q=${value}&v=${encodeURIComponent(version)}`);
+    }
   }
   return urls;
 }
@@ -87,13 +92,16 @@ async function purgeFile(name, row = {}) {
     if (Array.isArray(list)) entries = list.filter(item => item && typeof item === 'object');
   } catch { /* a malformed ladder must not stop the purge */ }
   const heights = entries.map(item => item.height);
-  const urls = mediaUrls(name, heights);
+  const hasVersionFields = row && (row.object_key || row.preview_key || row.size != null);
+  const version = hasVersionFields ? mediaVersion(row) : null;
+  const urls = mediaUrls(name, heights, version);
   const base = baseUrl();
   if (base) {
     const path = `${base}/files/${encodeURIComponent(name)}`;
     for (const entry of entries) {
       if (!entry || !entry.hls || !entry.height) continue;
       urls.push(`${path}?stream=1&hls=1&q=${entry.height}`);
+      if (version) urls.push(`${path}?stream=1&hls=1&q=${entry.height}&v=${encodeURIComponent(version)}`);
       urls.push(`${base}/api/hls/${encodeURIComponent(name)}/${entry.height}.m3u8`);
     }
     if (entries.some(entry => entry.hls)) urls.push(`${base}/api/hls/${encodeURIComponent(name)}/master.m3u8`);

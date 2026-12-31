@@ -571,6 +571,43 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
   font-size: 12.5px;
   line-height: 1.4;
 }
+.album-picker-error {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in oklch, #ef4444 50%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in oklch, #ef4444 10%, var(--card));
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.album-picker-newform {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px dashed color-mix(in oklch, var(--primary) 45%, var(--border));
+  border-radius: var(--radius);
+  background: color-mix(in oklch, var(--primary) 5%, var(--background));
+}
+.album-picker-newform[hidden] { display: none; }
+.ap-state-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.ap-state-badge.is-in-album {
+  background: color-mix(in oklch, var(--primary) 18%, transparent);
+  color: var(--primary);
+}
+.ap-state-badge.is-shared {
+  background: color-mix(in oklch, var(--vault-warn, #f59e0b) 18%, transparent);
+  color: var(--foreground);
+}
 .album-picker-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.95fr);

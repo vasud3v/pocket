@@ -638,8 +638,10 @@ async function setAlbumOwner(short, ownerHash) {
 }
 
 async function deleteAlbum(short) {
+  const names = await albumFileNames(short);
   await remove('album_files', { album_short: `eq.${short}` });
   await remove('albums', { short: `eq.${short}` });
+  await refreshAlbumShared(names);
 }
 
 async function setAlbumMeta(short, title, description) {
@@ -651,6 +653,10 @@ async function albumFileNames(short) {
   return rows.map(r => r.file_name);
 }
 
+function inFilter(values) {
+  return `in.(${values.map(v => `"${String(v).replace(/"/g, '')}"`).join(',')})`;
+}
+
 async function albumFiles(short) {
   const links = await rawSelectAll(
     'album_files',
@@ -659,40 +665,103 @@ async function albumFiles(short) {
   const now = Date.now();
   return links
     .map(link => link.files)
-    .filter(file => file && (!file.expires_at || Number(file.expires_at) > now));
+    .filter(file => {
+      if (!file || file.deleted_at) return false;
+      if (file.expires_at && Number(file.expires_at) <= now) return false;
+      if (file.vault_item_id) return Boolean(file.album_shared);
+      const vis = file.visibility == null ? 'public' : file.visibility;
+      return vis !== 'private' && vis !== 'internal';
+    });
+}
+
+// Keeps files.album_shared in sync with actual album membership for vault
+// files. Non-vault rows keep album_shared = false.
+async function refreshAlbumShared(names) {
+  const list = [...new Set((names || []).filter(Boolean))];
+  if (!list.length) return;
+  const files = await select('files', {
+    name: inFilter(list),
+    select: 'name,vault_item_id,album_shared',
+  });
+  const vaultFiles = (files || []).filter(f => f && f.vault_item_id);
+  if (!vaultFiles.length) return;
+  const links = await rawSelectAll('album_files', `file_name=${inFilter(vaultFiles.map(f => f.name))}&select=file_name`);
+  const linked = new Set(links.map(row => row.file_name));
+  const itemIds = [...new Set(vaultFiles.map(f => f.vault_item_id))];
+  const items = await select('vault_items', {
+    id: inFilter(itemIds),
+    select: 'id,deleted_at,status',
+  });
+  const live = new Set((items || [])
+    .filter(item => item && !item.deleted_at && item.status !== 'takedown')
+    .map(item => item.id));
+  const enable = [];
+  const disable = [];
+  const bumpedItems = new Set();
+  for (const file of vaultFiles) {
+    const desired = linked.has(file.name) && live.has(file.vault_item_id);
+    if (Boolean(file.album_shared) === desired) continue;
+    (desired ? enable : disable).push(file.name);
+    bumpedItems.add(file.vault_item_id);
+  }
+  if (enable.length) await patch('files', { name: inFilter(enable) }, { album_shared: true });
+  if (disable.length) await patch('files', { name: inFilter(disable) }, { album_shared: false });
+  if (bumpedItems.size) {
+    await patch('vault_items', { id: inFilter([...bumpedItems]) }, { updated_at: Date.now() });
+  }
+}
+
+async function albumLinksForFiles(names) {
+  const list = [...new Set((names || []).filter(Boolean))];
+  if (!list.length) return [];
+  const rows = await rawSelectAll(
+    'album_files',
+    `file_name=${inFilter(list)}&select=file_name,album_short`
+  );
+  return rows.map(row => ({ file_name: row.file_name, album_short: row.album_short }));
 }
 
 async function setAlbumFiles(short, names) {
+  const oldNames = await albumFileNames(short);
   await remove('album_files', { album_short: `eq.${short}` });
   let pos = 0;
   const seen = new Set();
+  const kept = [];
   for (const name of names) {
     if (seen.has(name)) continue;
     seen.add(name);
     if (!await getFile(name)) continue;
     await insert('album_files', { album_short: short, file_name: name, position: pos++ });
+    kept.push(name);
   }
+  await refreshAlbumShared([...oldNames, ...kept]);
   return pos;
 }
 
 async function addToAlbum(short, names) {
   let added = 0;
+  const touched = [];
   for (const name of names) {
     const existing = await first('album_files', { album_short: `eq.${short}`, file_name: `eq.${name}`, limit: 1 });
     if (existing || !await getFile(name)) continue;
     const rows = await rawSelect('album_files', `album_short=eq.${encodeURIComponent(short)}&order=position.desc&limit=1`);
     await insert('album_files', { album_short: short, file_name: name, position: rows.length ? Number(rows[0].position) + 1 : 0 });
     added++;
+    touched.push(name);
   }
+  await refreshAlbumShared(touched);
   return added;
 }
 
 async function removeFromAlbum(short, names) {
   let removed = 0;
+  const touched = [];
   for (const name of names) {
     const rows = await remove('album_files', { album_short: `eq.${short}`, file_name: `eq.${name}` });
-    removed += rows.length;
+    if (Array.isArray(rows) && rows.length) touched.push(name);
+    removed += Array.isArray(rows) ? rows.length : 0;
   }
+  await refreshAlbumShared(touched);
   return removed;
 }
 
@@ -1261,7 +1330,7 @@ async function vaultItemFiles(itemId, ownerHash) {
   const item = await vaultGetItem(itemId, ownerHash, { includeDeleted: true });
   if (!item) return [];
   return select('files', {
-    select: 'name,original_name,mime,size,status,visibility',
+    select: 'name,original_name,mime,size,status,visibility,album_shared',
     vault_item_id: `eq.${itemId}`,
     deleted_at: 'is.null',
     order: 'uploaded_at.asc',
@@ -1391,6 +1460,11 @@ async function vaultPurgeItem(itemId, ownerHash) {
   const item = await first('vault_items', { id: `eq.${itemId}`, owner_hash: `eq.${ownerHash}`, limit: 1 });
   if (!item) return { ok: true, missing: true };
   const files = await vaultFilesForItemAll(itemId, ownerHash);
+  const names = files.map(row => row.name).filter(Boolean);
+  if (names.length) {
+    await remove('album_files', { file_name: inFilter(names) });
+    await remove('video_heatmap', { name: inFilter(names) });
+  }
   await remove('files', { vault_item_id: `eq.${itemId}`, owner_hash: `eq.${ownerHash}` });
   await remove('vault_transfer_files', { item_id: `eq.${itemId}` });
   await remove('vault_transfers', { item_id: `eq.${itemId}`, owner_hash: `eq.${ownerHash}` });
@@ -1409,11 +1483,14 @@ async function vaultTrashItemsOlderThan(cutoff, limit = 100) {
 
 async function vaultSoftDeleteItem(id, ownerHash) {
   const now = Date.now();
+  const files = await vaultFilesForItemAll(id, ownerHash);
+  const names = files.map(row => row.name).filter(Boolean);
   const rows = await patch('vault_items', {
     id: `eq.${id}`, owner_hash: `eq.${ownerHash}`, deleted_at: 'is.null',
   }, { deleted_at: now, updated_at: now });
   if (Array.isArray(rows) && rows.length) {
-    await patch('files', { vault_item_id: `eq.${id}`, deleted_at: 'is.null' }, { deleted_at: now });
+    await patch('files', { vault_item_id: `eq.${id}`, deleted_at: 'is.null' }, { deleted_at: now, album_shared: false });
+    if (names.length) await remove('album_files', { file_name: inFilter(names) });
     return true;
   }
   return false;
@@ -1440,6 +1517,28 @@ async function vaultTakedownItem(id, reason) {
     updated_at: now,
   });
   await patch('vault_transfers', { item_id: `eq.${id}` }, { cancel_requested: true });
+  const files = await select('files', { vault_item_id: `eq.${id}`, select: 'name' });
+  const names = (files || []).map(row => row.name).filter(Boolean);
+  if (names.length) {
+    await remove('album_files', { file_name: inFilter(names) });
+    await patch('files', { name: inFilter(names), vault_item_id: `eq.${id}` }, { album_shared: false });
+  }
+}
+
+async function vaultPublishFilesToAlbum({ ownerHash, albumShort, itemId, fileNames = null, maxFiles = null }) {
+  const args = {
+    p_owner_hash: ownerHash,
+    p_album_short: albumShort,
+    p_item_id: itemId,
+    p_file_names: fileNames === null || fileNames === undefined ? null : fileNames,
+    p_max_files: Number(maxFiles) > 0 ? Number(maxFiles) : null,
+  };
+  const result = await rpc('publish_vault_files_to_album', args);
+  if (Array.isArray(result)) return result[0] || { ok: false, code: 'internal', message: 'Publish failed.' };
+  if (typeof result === 'string') {
+    try { return JSON.parse(result); } catch { /* fall through */ }
+  }
+  return result || { ok: false, code: 'internal', message: 'Publish failed.' };
 }
 
 async function vaultSetFileVisibility(name, ownerHash, visibility) {
@@ -1465,6 +1564,7 @@ module.exports = {
   expiredFiles, deleteFileRows, purgeExpiredFiles,
   createAlbum, getAlbum, deleteAlbum, setAlbumMeta, setAlbumOwner, albumFileNames, albumFiles,
   setAlbumFiles, addToAlbum, removeFromAlbum, albumCount, albumsByOwner,
+  albumLinksForFiles, refreshAlbumShared,
   addMessage,
   createJob, getJob, claimJob, finishJob, failJob, staleJobs, requeueJob, activeStagedPaths,
   findFileBySha256, jobsByBatch, jobStats,
@@ -1477,6 +1577,7 @@ module.exports = {
   vaultCreateTransferFile, vaultGetTransferFile, vaultListTransferFiles,
   vaultUsage, vaultReserveUsage, vaultEvent, vaultEvents, vaultItemFiles,
   vaultFinalizeTransfer, vaultFailTransfer, vaultSoftDeleteItem, vaultRestoreItem, vaultTakedownItem,
+  vaultPublishFilesToAlbum,
   vaultGetTransferByIdempotency, vaultGetLiveTransferForItem, vaultStorageBytes, vaultActiveTransferCount,
   vaultEnqueueTransfer, vaultListItemsSince, vaultFilesForItemAll, vaultPurgeItem, vaultTrashItemsOlderThan,
   vaultSetFileVisibility,

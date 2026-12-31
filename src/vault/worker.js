@@ -129,6 +129,7 @@ async function purgeExpiredTrash({ db, storage, now = Date.now(), trashDays = en
     if (!ok) { kept += 1; continue; }
     try {
       await db.vaultPurgeItem(item.id, item.owner_hash);
+      await invalidatePurgedFiles(files);
       purged += 1;
     } catch (err) {
       kept += 1;
@@ -136,6 +137,22 @@ async function purgeExpiredTrash({ db, storage, now = Date.now(), trashDays = en
     }
   }
   return { purged, kept };
+}
+
+async function invalidatePurgedFiles(files) {
+  let mediaCache = null;
+  try { mediaCache = require('../mediaCache'); } catch { /* optional */ }
+  let storyboard = null;
+  try { storyboard = require('../storyboard'); } catch { /* optional */ }
+  for (const file of files || []) {
+    if (!file || !file.name) continue;
+    if (mediaCache && typeof mediaCache.invalidate === 'function') {
+      await Promise.resolve(mediaCache.invalidate(file.name, { purge: true, row: file })).catch(() => {});
+    }
+    if (storyboard && typeof storyboard.forget === 'function') {
+      await Promise.resolve(storyboard.forget(file.name)).catch(() => {});
+    }
+  }
 }
 
 // Account deletion: cancel live transfers, purge every vault item and object.
@@ -156,13 +173,14 @@ async function purgeAccount({ db, storage, ownerHash } = {}) {
       const files = await db.vaultFilesForItemAll(item.id, ownerHash);
       let ok = true;
       for (const file of files) {
-        if (file.storage === 'hf' && file.object_key) {
+        if ((file.storage === 'hf' && file.object_key) || file.storage === 'discord') {
           const removed = await removeStoredObject(storage, file);
           if (!removed) ok = false;
         }
       }
       if (!ok) { failed += 1; continue; }
       await db.vaultPurgeItem(item.id, ownerHash);
+      await invalidatePurgedFiles(files);
       purged += 1;
       progressed = true;
     }
@@ -177,13 +195,14 @@ async function purgeAccount({ db, storage, ownerHash } = {}) {
       const files = await db.vaultFilesForItemAll(item.id, ownerHash);
       let ok = true;
       for (const file of files) {
-        if (file.storage === 'hf' && file.object_key) {
+        if ((file.storage === 'hf' && file.object_key) || file.storage === 'discord') {
           const removed = await removeStoredObject(storage, file);
           if (!removed) ok = false;
         }
       }
       if (!ok) { failed += 1; continue; }
       await db.vaultPurgeItem(item.id, ownerHash);
+      await invalidatePurgedFiles(files);
       purged += 1;
       progressed = true;
     }

@@ -82,7 +82,7 @@
     if (!t || !t.id) return;
     api('/api/vault/transfers/' + encodeURIComponent(t.id) + '/retry', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: {},
     }).then(function () {
       announce('Retrying transfer — resuming from where it left off…', 'good');
       refreshAll();
@@ -258,7 +258,7 @@
     var init = { method: opts.method || 'GET', credentials: 'same-origin', headers: headers };
     if (opts.body !== undefined) {
       headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(opts.body);
+      init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
     }
     return fetch(path, init).then(function (res) {
       var contentType = res.headers.get('content-type') || '';
@@ -293,7 +293,10 @@
     source_unavailable: 'The source did not respond in a usable way. Try the link again later.',
     too_large: 'This file is larger than the limit for your plan.',
     empty_file: 'The link points to an empty file, so there is nothing to save.',
-    storage_unavailable: 'The vault had a problem saving the file. Try again in a moment.'
+    storage_unavailable: 'The vault had a problem saving the file. Try again in a moment.',
+    invalid_selection: 'Select at least one valid file from this item.',
+    invalid_album: 'Choose an album for these files.',
+    album_full: 'That album is full. Remove a file from it or choose another album.'
   };
 
   function describeError(error, cat) {
@@ -1000,7 +1003,7 @@
           try {
             var res = await api('/api/vault/transfers', {
               method: 'POST',
-              body: JSON.stringify({ url: itemUrl }),
+              body: { url: itemUrl },
             });
             if (res && res.duplicate) duplicates += 1;
             else queued += 1;
@@ -1115,9 +1118,14 @@
       var nm = f.name || f.filename || f.file_name || '';
       return {
         name: nm,
+        originalName: f.originalName || f.original_name || null,
         size: num(f.size, f.bytes, f.byte_size),
         mime: f.mime || f.mime_type || f.content_type || '',
-        state: f.state || null
+        state: f.state || f.status || null,
+        status: f.status || f.state || null,
+        visibility: f.visibility || null,
+        albumShared: Boolean(f.albumShared || f.album_shared || f.visibility === 'album'),
+        raw: f
       };
     }) : [];
     var title = it.title || it.name || it.display_name || null;
@@ -1315,7 +1323,7 @@
         thumb,
         el('div', { class: 'pack-card-body' }, [
           el('div', { class: 'pack-card-name', text: title, attrs: { title: title } }),
-          el('div', { class: 'pack-card-meta', text: (formatBytes(f.size) || '—') + (isProcessing ? ' · Processing…' : '') }),
+          el('div', { class: 'pack-card-meta', text: (formatBytes(f.size) || '—') + (isProcessing ? ' · Processing…' : '') + (f.albumShared ? ' · In album' : '') }),
           acts,
         ]),
       ]));
@@ -1406,13 +1414,17 @@
     return base.slice(idx + 1).slice(0, 4).toUpperCase();
   }
 
+  var activeAlbumPicker = null;
+
   function pickAlbumDialog(albums, opts) {
     var options = opts || {};
     var dialog = $('albumPickerDialog');
     if (!dialog) return Promise.resolve(null);
+    if (activeAlbumPicker) { try { activeAlbumPicker(); } catch (e) { /* noop */ } }
     var titleEl = $('albumPickerTitle');
     var subEl = $('albumPickerSub');
     var warnEl = $('albumPickerWarn');
+    var errorEl = $('albumPickerError');
     var filesSection = $('albumPickerFilesSection');
     var selSummaryEl = $('albumPickerSelSummary');
     var filtersWrap = $('albumPickerFilters');
@@ -1422,6 +1434,10 @@
     var filesListEl = $('albumPickerFilesList');
     var filesEmptyEl = $('albumPickerFilesEmpty');
     var albumStepLabel = $('albumPickerAlbumStepLabel');
+    var newToggle = $('albumPickerNewToggle');
+    var newForm = $('albumPickerNewForm');
+    var newTitleEl = $('albumPickerNewTitle');
+    var newDescEl = $('albumPickerNewDesc');
     var searchEl = $('albumPickerSearch');
     var listEl = $('albumPickerList');
     var emptyEl = $('albumPickerEmpty');
@@ -1431,17 +1447,21 @@
 
     var packFiles = Array.isArray(options.files) ? options.files.filter(function (f) { return f && f.name; }) : [];
     var showFiles = packFiles.length > 1;
+    var albumList = Array.isArray(albums) ? albums.slice() : [];
     dialog.classList.toggle('is-single', !showFiles);
     if (filesSection) filesSection.hidden = !showFiles;
     if (albumStepLabel) albumStepLabel.textContent = showFiles ? '2. Choose album' : 'Choose album';
-    if (titleEl) titleEl.textContent = options.title || 'Move to album';
+    if (titleEl) titleEl.textContent = options.title || 'Add to album';
     if (subEl) subEl.textContent = options.sub || '';
     if (warnEl) {
       warnEl.textContent = options.warn || '';
       warnEl.hidden = !options.warn;
     }
+    if (errorEl) { errorEl.textContent = ''; errorEl.hidden = true; }
     if (searchEl) searchEl.value = '';
     if (fileSearchEl) fileSearchEl.value = '';
+    if (newTitleEl) newTitleEl.value = '';
+    if (newDescEl) newDescEl.value = '';
 
     function kindOf(f) {
       var k = mediaKindOf(options.item || null, f);
@@ -1463,27 +1483,87 @@
     var selectedFiles = new Set(packFiles.map(function (f) { return f.name; }));
     var selectedAlbum = null;
     var activeFilter = 'all';
+    var newAlbumMode = albumList.length === 0;
+    var albumKnownNames = null;
+    var albumMembershipLoading = false;
+    var albumMembershipSeq = 0;
+    var submitting = false;
 
     return new Promise(function (resolve) {
       var done = false;
-      var filteredAlbums = albums.slice();
+      var filteredAlbums = albumList.slice();
       var visibleFiles = packFiles.slice();
+
+      function showError(err) {
+        if (!errorEl) return;
+        var msg = (err && err.message) ? err.message : describeError(err, 'generic');
+        errorEl.textContent = msg || 'Could not add those files to the album.';
+        errorEl.hidden = false;
+      }
+      function clearError() {
+        if (!errorEl) return;
+        errorEl.textContent = '';
+        errorEl.hidden = true;
+      }
+
+      function syncNewForm() {
+        if (newForm) newForm.hidden = !newAlbumMode;
+        if (newToggle) {
+          newToggle.hidden = albumList.length === 0;
+          newToggle.textContent = newAlbumMode ? 'Use existing album' : '+ New album';
+          newToggle.setAttribute('aria-expanded', String(newAlbumMode));
+        }
+      }
+
+      function addableNames() {
+        var selected = Array.from(selectedFiles);
+        if (newAlbumMode) return selected;
+        if (!selectedAlbum) return selected;
+        if (!albumKnownNames) return selected;
+        return selected.filter(function (name) { return !albumKnownNames.has(name); });
+      }
 
       function syncSummary() {
         var bytes = 0;
         packFiles.forEach(function (f) {
           if (selectedFiles.has(f.name)) bytes += Number(f.size) || 0;
         });
+        var addable = addableNames();
+        var existingAlbum = !newAlbumMode && selectedAlbum;
         if (selSummaryEl) {
-          selSummaryEl.textContent = selectedFiles.size + ' of ' + packFiles.length + ' selected' + (bytes > 0 ? ' · ' + formatBytes(bytes) : '');
+          var text = selectedFiles.size + ' of ' + packFiles.length + ' selected' + (bytes > 0 ? ' · ' + formatBytes(bytes) : '');
+          if (existingAlbum && albumKnownNames) text += ' · ' + addable.length + ' new';
+          selSummaryEl.textContent = text;
         }
-        var canConfirm = Boolean(selectedAlbum && (!showFiles || selectedFiles.size > 0));
+        var title = newTitleEl ? newTitleEl.value.trim() : '';
+        var hasFiles = selectedFiles.size > 0;
+        var canConfirm = false;
+        var label = 'Add to album';
+        if (submitting) {
+          label = 'Adding…';
+        } else if (showFiles && !hasFiles) {
+          label = 'Select files';
+        } else if (newAlbumMode) {
+          if (!title) label = 'Name the album';
+          else {
+            canConfirm = hasFiles;
+            label = 'Create album & add ' + selectedFiles.size + (selectedFiles.size === 1 ? ' file' : ' files');
+          }
+        } else if (!selectedAlbum) {
+          label = 'Select an album';
+        } else if (albumMembershipLoading) {
+          label = 'Checking album…';
+        } else if (addable.length === 0) {
+          label = 'Already in album';
+        } else {
+          canConfirm = true;
+          label = 'Add ' + addable.length + (addable.length === 1 ? ' file' : ' files') + ' to album';
+        }
         if (confirmBtn) {
-          confirmBtn.disabled = !canConfirm;
-          if (!selectedAlbum) confirmBtn.textContent = 'Select an album';
-          else if (showFiles && !selectedFiles.size) confirmBtn.textContent = 'Select files';
-          else if (showFiles) confirmBtn.textContent = 'Move ' + selectedFiles.size + (selectedFiles.size === 1 ? ' file' : ' files') + ' to album';
-          else confirmBtn.textContent = 'Move to album';
+          confirmBtn.disabled = submitting || !canConfirm;
+          confirmBtn.textContent = label;
+          if (submitting) confirmBtn.setAttribute('aria-busy', 'true');
+          else confirmBtn.removeAttribute('aria-busy');
         }
       }
 
@@ -1503,16 +1583,25 @@
           var cb = document.createElement('input');
           cb.type = 'checkbox';
           cb.checked = checked;
+          cb.setAttribute('aria-label', fileDisplayName(f) || f.name);
+          var badges = [];
+          if (!newAlbumMode && selectedAlbum && albumKnownNames && albumKnownNames.has(f.name)) {
+            badges.push(el('span', { class: 'ap-state-badge is-in-album', text: 'In album' }));
+          } else if (f.albumShared) {
+            badges.push(el('span', { class: 'ap-state-badge is-shared', text: 'Shared' }));
+          }
           var row = el('label', { class: 'album-picker-file-row' + (checked ? ' is-selected' : '') }, [
             cb,
             el('span', { class: 'ap-kind-badge is-' + k, text: k === 'video' ? 'VID' : k === 'image' ? 'IMG' : 'FILE' }),
             el('span', { class: 'ap-file-name', text: fileDisplayName(f) || f.name, attrs: { title: fileDisplayName(f) || f.name } }),
+          ].concat(badges, [
             el('span', { class: 'ap-file-size', text: f.size != null ? formatBytes(f.size) : '' }),
-          ]);
+          ]));
           cb.addEventListener('change', function () {
             if (cb.checked) selectedFiles.add(f.name);
             else selectedFiles.delete(f.name);
             row.classList.toggle('is-selected', cb.checked);
+            clearError();
             syncSummary();
           });
           filesListEl.appendChild(el('li', {}, [row]));
@@ -1521,55 +1610,128 @@
         syncSummary();
       }
 
+      function loadAlbumMembership(short) {
+        var seq = (albumMembershipSeq += 1);
+        albumKnownNames = null;
+        albumMembershipLoading = true;
+        syncSummary();
+        api('/api/vault/albums/' + encodeURIComponent(short) + '/files').then(function (data) {
+          if (done || seq !== albumMembershipSeq) return;
+          if (!selectedAlbum || selectedAlbum.short !== short) return;
+          var names = data && Array.isArray(data.files) ? data.files : [];
+          albumKnownNames = new Set(names);
+          albumMembershipLoading = false;
+          if (showFiles) renderFiles();
+          syncSummary();
+        }).catch(function () {
+          if (done || seq !== albumMembershipSeq) return;
+          if (!selectedAlbum || selectedAlbum.short !== short) return;
+          albumKnownNames = new Set();
+          albumMembershipLoading = false;
+          if (showFiles) renderFiles();
+          syncSummary();
+        });
+      }
+
+      function selectAlbum(a) {
+        selectedAlbum = a;
+        newAlbumMode = false;
+        syncNewForm();
+        clearError();
+        renderAlbums();
+        if (showFiles) renderFiles();
+        loadAlbumMembership(a.short);
+      }
+
       function renderAlbums() {
-        var q = String(searchEl.value || '').trim().toLowerCase();
-        filteredAlbums = q ? albums.filter(function (a) {
+        var q = String((searchEl && searchEl.value) || '').trim().toLowerCase();
+        filteredAlbums = q ? albumList.filter(function (a) {
           return String(a.title || '').toLowerCase().indexOf(q) !== -1
             || String(a.short || '').toLowerCase().indexOf(q) !== -1;
-        }) : albums.slice();
+        }) : albumList.slice();
         listEl.replaceChildren();
         filteredAlbums.forEach(function (a) {
-          var count = Number(a.fileCount ?? a.count ?? (Array.isArray(a.files) ? a.files.length : 0));
-          var isSel = selectedAlbum && selectedAlbum.short === a.short;
+          var count = Number(a.fileCount != null ? a.fileCount : (a.count != null ? a.count : (Array.isArray(a.files) ? a.files.length : 0)));
+          var isSel = !newAlbumMode && selectedAlbum && selectedAlbum.short === a.short;
           var meta = (isSel ? '✓ ' : '') + (Number.isFinite(count) ? count + (count === 1 ? ' file · ' : ' files · ') : '') + a.short;
           var btn = el('button', { type: 'button', class: 'album-picker-option' + (isSel ? ' is-selected' : '') }, [
             el('span', { class: 'album-picker-name', text: a.title || a.short }),
             el('span', { class: 'album-picker-meta', text: meta }),
           ]);
-          btn.addEventListener('click', function () {
-            selectedAlbum = a;
-            renderAlbums();
-            syncSummary();
-          });
+          btn.addEventListener('click', function () { selectAlbum(a); });
           listEl.appendChild(el('li', { attrs: { role: 'option', 'aria-selected': String(Boolean(isSel)) } }, [btn]));
         });
-        emptyEl.hidden = filteredAlbums.length > 0;
+        if (emptyEl) {
+          emptyEl.hidden = filteredAlbums.length > 0;
+          emptyEl.textContent = albumList.length === 0 ? 'No albums yet. Create one to get started.' : 'No albums match your search.';
+        }
+        syncSummary();
+      }
+
+      function setSubmitting(busy) {
+        submitting = busy;
+        [closeBtn, cancelBtn, searchEl, fileSearchEl, selectShownBtn, clearSelBtn, newToggle, newTitleEl, newDescEl].forEach(function (node) {
+          if (node) node.disabled = busy;
+        });
+        if (listEl) listEl.querySelectorAll('button').forEach(function (b) { b.disabled = busy; });
+        if (filesListEl) filesListEl.querySelectorAll('input').forEach(function (i) { i.disabled = busy; });
         syncSummary();
       }
 
       function finish(result) {
         if (done) return;
         done = true;
+        activeAlbumPicker = null;
         closeBtn.removeEventListener('click', onCancel);
         cancelBtn.removeEventListener('click', onCancel);
         if (confirmBtn) confirmBtn.removeEventListener('click', onConfirm);
-        dialog.removeEventListener('cancel', onCancel);
+        dialog.removeEventListener('cancel', onDialogCancel);
         dialog.removeEventListener('click', onBackdrop);
-        searchEl.removeEventListener('input', onAlbumInput);
-        searchEl.removeEventListener('keydown', onAlbumKey);
+        if (searchEl) searchEl.removeEventListener('input', onAlbumInput);
+        if (searchEl) searchEl.removeEventListener('keydown', onAlbumKey);
         if (fileSearchEl) fileSearchEl.removeEventListener('input', onFileInput);
         if (filtersWrap) filtersWrap.removeEventListener('click', onFilterClick);
         if (selectShownBtn) selectShownBtn.removeEventListener('click', onSelectShown);
         if (clearSelBtn) clearSelBtn.removeEventListener('click', onClearSel);
+        if (newToggle) newToggle.removeEventListener('click', onNewToggle);
+        if (newTitleEl) newTitleEl.removeEventListener('input', onNewInput);
+        if (newDescEl) newDescEl.removeEventListener('input', onNewInput);
         if (dialog.open) dialog.close();
         resolve(result || null);
       }
-      function onConfirm() {
-        if (!selectedAlbum) return;
-        if (showFiles && !selectedFiles.size) return;
-        finish({ album: selectedAlbum, fileNames: showFiles ? Array.from(selectedFiles) : null });
+
+      async function onConfirm() {
+        if (submitting) return;
+        if (showFiles && !selectedFiles.size) { syncSummary(); return; }
+        var choice;
+        if (newAlbumMode) {
+          var title = newTitleEl ? newTitleEl.value.trim() : '';
+          if (!title) { syncSummary(); if (newTitleEl) newTitleEl.focus(); return; }
+          choice = {
+            newAlbum: { title: title, description: newDescEl ? newDescEl.value.trim() : '' },
+            fileNames: Array.from(selectedFiles),
+          };
+        } else {
+          if (!selectedAlbum) { syncSummary(); return; }
+          if (!albumMembershipLoading && addableNames().length === 0) { syncSummary(); return; }
+          choice = { album: selectedAlbum, fileNames: Array.from(selectedFiles) };
+        }
+        clearError();
+        if (typeof options.submit === 'function') {
+          setSubmitting(true);
+          try {
+            var res = await options.submit(choice);
+            finish(res || choice);
+          } catch (err) {
+            setSubmitting(false);
+            showError(err);
+          }
+          return;
+        }
+        finish(choice);
       }
-      function onAlbumInput() { renderAlbums(); }
+
+      function onAlbumInput() { clearError(); renderAlbums(); }
       function onFileInput() { renderFiles(); }
       function onFilterClick(e) {
         var chip = e.target.closest('[data-ap-filter]');
@@ -1582,43 +1744,129 @@
       }
       function onSelectShown() {
         visibleFiles.forEach(function (f) { selectedFiles.add(f.name); });
+        clearError();
         renderFiles();
       }
       function onClearSel() {
         selectedFiles.clear();
+        clearError();
         renderFiles();
       }
+      function onNewToggle() {
+        newAlbumMode = !newAlbumMode;
+        if (newAlbumMode) {
+          selectedAlbum = null;
+          albumMembershipSeq += 1;
+          albumMembershipLoading = false;
+          albumKnownNames = null;
+          if (newTitleEl) newTitleEl.value = '';
+          if (newDescEl) newDescEl.value = '';
+        }
+        clearError();
+        syncNewForm();
+        renderAlbums();
+        if (showFiles) renderFiles();
+        syncSummary();
+        try { if (newAlbumMode && newTitleEl) newTitleEl.focus(); else if (searchEl) searchEl.focus(); } catch (e) { /* noop */ }
+      }
+      function onNewInput() { clearError(); syncSummary(); }
       function onAlbumKey(e) {
         if (e.key === 'Enter' && filteredAlbums.length) {
           e.preventDefault();
-          selectedAlbum = filteredAlbums[0];
-          renderAlbums();
-          syncSummary();
+          selectAlbum(filteredAlbums[0]);
         }
       }
-      function onCancel(e) {
+      function onCancel() {
+        if (submitting) return;
+        finish(null);
+      }
+      function onDialogCancel(e) {
         if (e && e.preventDefault) e.preventDefault();
+        if (submitting) return;
         finish(null);
       }
       function onBackdrop(e) {
+        if (submitting) return;
         if (e.target === dialog) finish(null);
       }
 
+      activeAlbumPicker = function () { finish(null); };
+      syncNewForm();
       if (showFiles) renderFiles();
       renderAlbums();
       closeBtn.addEventListener('click', onCancel);
       cancelBtn.addEventListener('click', onCancel);
       if (confirmBtn) confirmBtn.addEventListener('click', onConfirm);
-      dialog.addEventListener('cancel', onCancel);
+      dialog.addEventListener('cancel', onDialogCancel);
       dialog.addEventListener('click', onBackdrop);
-      searchEl.addEventListener('input', onAlbumInput);
-      searchEl.addEventListener('keydown', onAlbumKey);
+      if (searchEl) {
+        searchEl.addEventListener('input', onAlbumInput);
+        searchEl.addEventListener('keydown', onAlbumKey);
+      }
       if (fileSearchEl) fileSearchEl.addEventListener('input', onFileInput);
       if (filtersWrap) filtersWrap.addEventListener('click', onFilterClick);
       if (selectShownBtn) selectShownBtn.addEventListener('click', onSelectShown);
       if (clearSelBtn) clearSelBtn.addEventListener('click', onClearSel);
+      if (newToggle) newToggle.addEventListener('click', onNewToggle);
+      if (newTitleEl) newTitleEl.addEventListener('input', onNewInput);
+      if (newDescEl) newDescEl.addEventListener('input', onNewInput);
       if (!dialog.open) dialog.showModal();
-      setTimeout(function () { try { (showFiles && fileSearchEl ? fileSearchEl : searchEl).focus(); } catch (e) { /* noop */ } }, 10);
+      setTimeout(function () {
+        try {
+          if (newAlbumMode && newTitleEl) newTitleEl.focus();
+          else (showFiles && fileSearchEl ? fileSearchEl : searchEl).focus();
+        } catch (e) { /* noop */ }
+      }, 10);
+    });
+  }
+
+  function loadOwnedAlbums() {
+    return api('/api/vault/albums').then(function (data) {
+      return data && Array.isArray(data.albums) ? data.albums : [];
+    });
+  }
+
+  function openAlbumPickerForItem(item, triggerBtn) {
+    if (!item || !item.files || !item.files.length) return Promise.resolve(null);
+    if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.setAttribute('aria-busy', 'true'); }
+    var done = function () {
+      if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.removeAttribute('aria-busy'); }
+    };
+    return loadOwnedAlbums().then(function (albums) {
+      if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.removeAttribute('aria-busy'); }
+      var hasMulti = item.files.length > 1;
+      return pickAlbumDialog(albums, {
+        title: 'Add to album',
+        sub: item.title + (hasMulti ? ' · ' + item.files.length + ' files' : ''),
+        item: item,
+        files: item.files,
+        warn: 'Selected files stay in your Vault library and become viewable by anyone with the album link.',
+        submit: async function (choice) {
+          var payload = {};
+          if (choice.album) payload.albumShort = choice.album.short;
+          else if (choice.newAlbum) payload.newAlbum = choice.newAlbum;
+          else throw new ApiError(400, 'invalid_album', 'Choose an album for these files.');
+          if (Array.isArray(choice.fileNames) && choice.fileNames.length) payload.fileNames = choice.fileNames;
+          var res = await api('/api/vault/items/' + encodeURIComponent(item.id) + '/publish', {
+            method: 'POST',
+            body: payload,
+          });
+          var albumTitle = (res && res.albumTitle) || (choice.album && choice.album.title) || (choice.newAlbum && choice.newAlbum.title) || 'album';
+          var added = res && Array.isArray(res.added) ? res.added.length : 0;
+          var already = res && Array.isArray(res.alreadyInAlbum) ? res.alreadyInAlbum.length : 0;
+          var parts = [];
+          if (added) parts.push('Added ' + added + (added === 1 ? ' file' : ' files') + ' to “' + albumTitle + '”');
+          if (already) parts.push(already + (already === 1 ? ' file was' : ' files were') + ' already in that album');
+          if (!parts.length) parts.push('Album updated');
+          announce(parts.join(' · ') + '.', 'good');
+          refreshAll();
+          return res;
+        },
+      });
+    }).catch(function (err) {
+      done();
+      announce((err && err.message) || describeError(err, 'generic'), 'bad');
+      return null;
     });
   }
 
@@ -1637,6 +1885,12 @@
     if (item.totalBytes != null) metaParts.push(formatBytes(item.totalBytes));
     else if (file && file.size != null) metaParts.push(formatBytes(file.size));
     if (!hasMulti && file && file.mime) metaParts.push(file.mime);
+    var sharedCount = (item.files || []).filter(function (f) { return f.albumShared; }).length;
+    if (sharedCount) {
+      if (!hasMulti) metaParts.push('In album');
+      else if (sharedCount === item.files.length) metaParts.push('All in album');
+      else metaParts.push(sharedCount + ' of ' + item.files.length + ' in album');
+    }
     var dateStr = isTrash ? formatDateTime(item.deletedAt) : formatDate(item.createdAt);
     if (dateStr) metaParts.push((isTrash ? 'Trashed ' : 'Added ') + dateStr);
 
@@ -1706,48 +1960,9 @@
       });
       actions.appendChild(delForeverBtn);
     } else {
-      if (item.status === 'ready' && item.files && item.files.length) {
-        var pubBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'To album' });
-        pubBtn.addEventListener('click', async function () {
-          try {
-            var dash = await fetch('/api/dashboard', { credentials: 'same-origin', headers: { Accept: 'application/json' } }).then(function (r) { return r.ok ? r.json() : null; });
-            var albums = (dash && Array.isArray(dash.albums)) ? dash.albums : [];
-            if (!albums.length) {
-              announce('Create an album first from the Albums page.', 'bad');
-              return;
-            }
-            var choice = await pickAlbumDialog(albums, {
-              title: 'Move to album',
-              sub: item.title + (hasMulti ? ' · ' + item.files.length + ' files' : ''),
-              item: item,
-              files: item.files || [],
-              warn: 'Selected files will become PUBLIC so anyone with the album link can view them.',
-            });
-            if (!choice || !choice.album) return;
-            var target = choice.album;
-            var payload = { albumShort: target.short };
-            if (Array.isArray(choice.fileNames) && choice.fileNames.length) {
-              payload.fileNames = choice.fileNames;
-            }
-            pubBtn.disabled = true;
-            var res = await api('/api/vault/items/' + encodeURIComponent(item.id) + '/publish', {
-              method: 'POST',
-              body: JSON.stringify(payload),
-            });
-            var movedCount = (res && Array.isArray(res.files)) ? res.files.length : (payload.fileNames ? payload.fileNames.length : 1);
-            announce(
-              res && res.albumUrl
-                ? 'Moved ' + movedCount + (movedCount === 1 ? ' file' : ' files') + ' to “' + target.title + '”.'
-                : 'Moved to album.',
-              'good'
-            );
-            refreshAll();
-          } catch (err) {
-            announce((err && err.message) || 'Could not publish to album.', 'bad');
-          } finally {
-            pubBtn.disabled = false;
-          }
-        });
+      if (canUseFile) {
+        var pubBtn = el('button', { type: 'button', class: 'btn ghost small', text: 'Add to album' });
+        pubBtn.addEventListener('click', function () { openAlbumPickerForItem(item, pubBtn); });
         actions.appendChild(pubBtn);
       }
       var trashBtn = el('button', { type: 'button', class: 'btn quiet small', attrs: { 'aria-label': 'Move ' + item.title + ' to trash' } }, [svgIcon('trash')]);
@@ -1762,8 +1977,10 @@
 
   function itemSignature(items) {
     return items.map(function (it) {
-      return [it.id, it.title, it.status, it.totalBytes, it.createdAt, it.deletedAt,
-        it.files.map(function (f) { return f.name + ':' + f.size + ':' + f.mime; }).join(',')].join('|');
+      return [it.id, it.title, it.status, it.totalBytes, it.createdAt, it.updatedAt, it.deletedAt,
+        it.files.map(function (f) {
+          return f.name + ':' + (f.originalName || '') + ':' + f.size + ':' + f.mime + ':' + (f.status || '') + ':' + (f.albumShared ? '1' : '0');
+        }).join(',')].join('|');
     }).join(';');
   }
 
@@ -1828,6 +2045,10 @@
       state.itemSignature = itemSignature(state.items);
       hideError('libraryError');
       renderItems();
+      if (!isTrash && packView.item) {
+        var freshPack = state.items.find(function (it) { return it.id === packView.item.id; });
+        if (freshPack) { packView.item = freshPack; renderPackGrid(); }
+      }
       hideGlobalError();
       return state.items;
     }).catch(function (err) {
@@ -1876,7 +2097,7 @@
       document.createTextNode(' to the trash?')
     ]));
     body.appendChild(el('p', {
-      text: 'It will be permanently removed after 30 days, and it still counts toward your storage until then. This takes effect immediately.'
+      text: 'It will be permanently removed after 30 days, and it still counts toward your storage until then. This takes effect immediately. If any files are in albums, they are removed from those albums now.'
     }));
     openConfirm({
       title: 'Move to trash?',
@@ -2447,6 +2668,11 @@
     var torrentBtn = $('torrentUploadBtn');
     var packBackBtn = $('packBackBtn');
     if (packBackBtn) packBackBtn.addEventListener('click', closePackView);
+    var packAlbumBtn = $('packAlbumBtn');
+    if (packAlbumBtn) packAlbumBtn.addEventListener('click', function () {
+      if (!packView.item) return;
+      openAlbumPickerForItem(packView.item, packAlbumBtn);
+    });
     var packPlayAllBtn = $('packPlayAllBtn');
     if (packPlayAllBtn) packPlayAllBtn.addEventListener('click', function () {
       if (!packView.item) return;
@@ -2549,7 +2775,7 @@
         if (!window.confirm('Permanently delete ALL items in Trash? This cannot be undone.')) return;
         emptyTrashBtn.disabled = true;
         try {
-          var res = await api('/api/vault/trash/empty', { method: 'POST', body: JSON.stringify({}) });
+          var res = await api('/api/vault/trash/empty', { method: 'POST', body: {} });
           announce('Emptied trash (' + ((res && res.purged) || 0) + ' removed).', 'good');
           refreshAll();
         } catch (err) {

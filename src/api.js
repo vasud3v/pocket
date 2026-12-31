@@ -335,6 +335,9 @@ async function handleDeleteFiles(req, res) {
     if (!/^[a-z0-9]{1,12}(\.[a-z0-9]{1,8})?$/i.test(name)) continue;
     const row = await db.getFile(name);
     if (!row || row.owner_hash !== userhash) continue;
+    // Vault files belong to the private Vault lifecycle and must not be
+    // deleted through the legacy public file API (which would orphan items).
+    if (row.vault_item_id) continue;
     try {
       await getStorage().remove(row);
     } catch (err) {
@@ -375,6 +378,43 @@ function parseFileList(raw) {
   return out;
 }
 
+// A file can be linked into an album when it is a public library file, or a
+// live vault file owned by the album's owner. Another account's private vault
+// file is never linkable. Vault files shared this way keep visibility=private
+// and receive files.album_shared=true.
+async function linkableAlbumFiles(ownerHash, names) {
+  const allowed = [];
+  for (const name of names) {
+    const row = await db.getFile(name);
+    if (!row || row.deleted_at) continue;
+    if (row.expires_at && Number(row.expires_at) <= Date.now()) continue;
+    if (row.vault_item_id) {
+      if (!ownerHash || row.owner_hash !== ownerHash) continue;
+      const item = await db.vaultGetItem(row.vault_item_id, ownerHash, { includeDeleted: true });
+      if (!item || item.deleted_at || item.status === 'takedown') continue;
+      allowed.push(name);
+      continue;
+    }
+    const isPublic = row.visibility == null || (row.visibility !== 'private' && row.visibility !== 'internal');
+    if (isPublic) allowed.push(name);
+  }
+  return allowed;
+}
+
+// Clears the serving metadata cache after album membership changes. Removing
+// an album link revokes public reachability, so purge the edge copy as well.
+async function invalidateAlbumFileCaches(names, { purge = false } = {}) {
+  const seen = new Set();
+  for (const name of names || []) {
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const row = await Promise.resolve().then(() => db.getFile(name)).catch(() => null);
+    if (!row) continue;
+    if (!row.vault_item_id && !purge) continue;
+    await mediaCache.invalidate(name, { purge, row }).catch(() => {});
+  }
+}
+
 async function handleCreateAlbum(req, res) {
   // A valid session is authoritative; the body field is the fallback for the
   // plain reference-style API clients that authenticate with userhash only.
@@ -392,8 +432,11 @@ async function handleCreateAlbum(req, res) {
   }
 
   const short = await allocateShort();
-  await db.createAlbum({ short, ownerHash: user ? userhash : null, title, description: desc });
-  await db.setAlbumFiles(short, files);
+  const ownerHash = user ? userhash : null;
+  const allowed = await linkableAlbumFiles(ownerHash, files);
+  await db.createAlbum({ short, ownerHash, title, description: desc });
+  await db.setAlbumFiles(short, allowed);
+  await invalidateAlbumFileCaches(allowed, { purge: false });
   return text(res, 200, publicUrl(req, `/a/${short}`));
 }
 
@@ -409,8 +452,13 @@ async function handleEditAlbum(req, res) {
   if (files.length > config.albumMaxFiles) {
     return text(res, 413, `Albums are limited to ${config.albumMaxFiles} files.`);
   }
+  const oldNames = await db.albumFileNames(album.short);
+  const ownerHash = album.owner_hash || ownerFromReq(req) || '';
+  const allowed = await linkableAlbumFiles(ownerHash, files);
   await db.setAlbumMeta(album.short, title, desc);
-  await db.setAlbumFiles(album.short, files);
+  await db.setAlbumFiles(album.short, allowed);
+  await invalidateAlbumFileCaches(oldNames, { purge: true });
+  await invalidateAlbumFileCaches(allowed, { purge: false });
   return text(res, 200, publicUrl(req, `/a/${album.short}`));
 }
 
@@ -419,10 +467,15 @@ async function handleAddToAlbum(req, res) {
   if (!album) return null;
   const files = parseFileList(req.body.files);
   if (!files.length) return text(res, 400, 'No files were named.');
-  if (await db.albumCount(album.short) + files.length > config.albumMaxFiles) {
+  const ownerHash = album.owner_hash || ownerFromReq(req) || '';
+  const allowed = await linkableAlbumFiles(ownerHash, files);
+  const existing = new Set(await db.albumFileNames(album.short));
+  const pending = allowed.filter(name => !existing.has(name));
+  if (await db.albumCount(album.short) + pending.length > config.albumMaxFiles) {
     return text(res, 413, `Albums are limited to ${config.albumMaxFiles} files.`);
   }
-  const added = await db.addToAlbum(album.short, files);
+  const added = await db.addToAlbum(album.short, allowed);
+  await invalidateAlbumFileCaches(allowed, { purge: false });
   return text(res, 200, `Added ${added} file(s).`);
 }
 
@@ -432,6 +485,7 @@ async function handleRemoveFromAlbum(req, res) {
   const files = parseFileList(req.body.files);
   if (!files.length) return text(res, 400, 'No files were named.');
   const removed = await db.removeFromAlbum(album.short, files);
+  await invalidateAlbumFileCaches(files, { purge: true });
   return text(res, 200, `Removed ${removed} file(s).`);
 }
 
@@ -441,12 +495,25 @@ async function handleRemoveFromAlbum(req, res) {
 // are left untouched — only their album link disappears.
 async function deleteAlbumFiles(album, userhash) {
   const names = await db.albumFileNames(album.short);
+  const links = await db.albumLinksForFiles(names);
+  const albumsByFile = new Map();
+  for (const link of links || []) {
+    if (!albumsByFile.has(link.file_name)) albumsByFile.set(link.file_name, []);
+    albumsByFile.get(link.file_name).push(link.album_short);
+  }
   const storage = getStorage();
   let removed = 0;
   for (const name of names) {
     const row = await db.getFile(name);
     if (!row) continue;
+    // Vault files are never destroyed by deleting an album; they return to
+    // the private Vault library (or stay shared through another album).
+    if (row.vault_item_id) continue;
+    // A file still linked to another album must remain in storage and in that
+    // album; only this album's link is removed by deleteAlbum().
     if (!album.owner_hash || row.owner_hash !== album.owner_hash) continue;
+    const inOtherAlbum = (albumsByFile.get(name) || []).some(short => short !== album.short);
+    if (inOtherAlbum) continue;
     try {
       await storage.remove(row);
     } catch (err) {
@@ -466,12 +533,23 @@ async function deleteAlbumFiles(album, userhash) {
   return removed;
 }
 
+async function purgeUnlinkedVaultAlbumFiles(names) {
+  for (const name of new Set(names || [])) {
+    const row = await Promise.resolve().then(() => db.getFile(name)).catch(() => null);
+    if (row && row.vault_item_id) {
+      await mediaCache.invalidate(name, { purge: true, row }).catch(() => {});
+    }
+  }
+}
+
 async function handleDeleteAlbum(req, res) {
   const album = await ownAlbum(req, res);
   if (!album) return null;
   const userhash = ownerFromReq(req) || '';
+  const names = await db.albumFileNames(album.short);
   const files = await deleteAlbumFiles(album, userhash);
   await db.deleteAlbum(album.short);
+  await purgeUnlinkedVaultAlbumFiles(names);
   if (!files) return text(res, 200, 'Album deleted.');
   return text(res, 200, 'Album deleted. ' + files + ' file' + (files === 1 ? '' : 's') + ' removed from storage too.');
 }
@@ -494,8 +572,10 @@ async function handleDeleteAlbums(req, res) {
     const album = await db.getAlbum(short);
     if (!album) continue;
     if (!album.owner_hash || album.owner_hash !== userhash) { forbidden += 1; continue; }
+    const names = await db.albumFileNames(album.short);
     const files = await deleteAlbumFiles(album, userhash);
     await db.deleteAlbum(album.short);
+    await purgeUnlinkedVaultAlbumFiles(names);
     deleted += 1;
     filesRemoved += files;
   }

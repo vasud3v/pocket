@@ -1112,6 +1112,12 @@ const DASHBOARD_CACHE_TTL_MS = 10 * 1000;
 function invalidateDerivedCaches() {
   dashboardCache.clear();
   albumCache.clear();
+  try {
+    const resolved = require.resolve('./src/vault/routes');
+    if (require.cache[resolved] && typeof require.cache[resolved].exports.invalidateCaches === 'function') {
+      require.cache[resolved].exports.invalidateCaches();
+    }
+  } catch { /* vault module not loaded */ }
 }
 const DASHBOARD_CACHE_MAX = 200;
 
@@ -1155,9 +1161,17 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
     // turn a signed-in user into an error page.
     return res.status(503).json({ error: 'Metadata store unavailable.' });
   }
+  // Vault files live in their own private library; only files uploaded to the
+  // public library belong on My files. Album metadata carries a file count so
+  // pickers and album cards do not show a stale zero.
+  const libraryFiles = files.filter(file => !file.vault_item_id);
+  albums = await Promise.all((albums || []).map(async album => ({
+    ...album,
+    fileCount: await db.albumCount(album.short),
+  })));
   const payload = {
     user: { username: req.user.username, role: req.user.role || 'user', userhash: req.user.userhash },
-    files: files.map(file => ({
+    files: libraryFiles.map(file => ({
       name: file.name,
       originalName: file.original_name,
       mime: file.mime,
@@ -1219,6 +1233,8 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
       originalName: file.original_name,
       mime: file.mime,
       size: file.size,
+      vault: Boolean(file.vault_item_id),
+      albumShared: Boolean(file.album_shared),
       url: publicUrl(req, `/files/${file.name}`),
       streamUrl: publicUrl(req, `/files/${file.name}?stream=1&v=${mediaVersion(file)}`),
       renditions: renditionUrls(req, file),
@@ -1689,10 +1705,15 @@ document.addEventListener('DOMContentLoaded',function(){
   return res.status(200).type('text/html; charset=utf-8').send(html);
 }
 
-// Vault rows are private by default only when visibility='private'. A deleted
-// or private row must never be reachable through a public route.
+// Vault rows are private at rest. A private vault file is reachable through
+// public routes only while it is explicitly shared to an album (album_shared).
+// Legacy public library rows keep visibility='public'.
 function isPublicFileRow(row) {
-  return Boolean(row && row.visibility !== 'private' && row.visibility !== 'internal' && !row.deleted_at);
+  if (!row || row.deleted_at) return false;
+  if (row.visibility === 'private' || row.visibility === 'internal') {
+    return Boolean(row.vault_item_id && row.album_shared);
+  }
+  return true;
 }
 
 async function serveFile(req, res) {

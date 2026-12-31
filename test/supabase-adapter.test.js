@@ -218,6 +218,28 @@ test('adminQuery wraps OR search inside a single AND expression', async () => {
   assert.equal(parsed.searchParams.get('order'), 'uploaded_at.desc');
 });
 
+test('vaultPublishFilesToAlbum calls the publish RPC with array selection', async () => {
+  let call;
+  global.fetch = async (url, init) => {
+    call = { url: String(url), init, body: init.body ? JSON.parse(init.body) : null };
+    return json({ ok: true, added: ['a'], alreadyInAlbum: [], published: ['a'], album: { short: 'abc123', title: 'T' } });
+  };
+  const result = await db.vaultPublishFilesToAlbum({
+    ownerHash: 'owner-1', albumShort: 'abc123', itemId: 'item-1', fileNames: ['a'], maxFiles: 500,
+  });
+  assert.equal(call.url, 'https://cloned.supabase.test/rest/v1/rpc/publish_vault_files_to_album');
+  assert.equal(call.init.method, 'POST');
+  assert.deepEqual(call.body, {
+    p_owner_hash: 'owner-1',
+    p_album_short: 'abc123',
+    p_item_id: 'item-1',
+    p_file_names: ['a'],
+    p_max_files: 500,
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.added, ['a']);
+});
+
 test('adminQuery wraps exact filters and rejects unknown tables', async () => {
   let url;
   global.fetch = async requestUrl => {

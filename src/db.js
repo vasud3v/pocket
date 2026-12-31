@@ -177,6 +177,11 @@ function migrateVault() {
   if (!columns.has('vault_item_id')) db.exec('ALTER TABLE files ADD COLUMN vault_item_id TEXT');
   if (!columns.has('deleted_at')) db.exec('ALTER TABLE files ADD COLUMN deleted_at INTEGER');
   if (!columns.has('original_deleted_at')) db.exec('ALTER TABLE files ADD COLUMN original_deleted_at INTEGER');
+  let addedAlbumShared = false;
+  if (!columns.has('album_shared')) {
+    db.exec('ALTER TABLE files ADD COLUMN album_shared INTEGER NOT NULL DEFAULT 0');
+    addedAlbumShared = true;
+  }
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_files_vault_item ON files(vault_item_id);
 
@@ -286,6 +291,33 @@ function migrateVault() {
     );
     CREATE INDEX IF NOT EXISTS idx_vault_events_item ON vault_events(item_id, id);
   `);
+  if (addedAlbumShared) {
+    // Older builds "published" vault files by flipping visibility to public.
+    // Reconcile that state: vault files stay private at rest and are shared
+    // only while they are linked to a live album.
+    db.exec(`
+      UPDATE files
+         SET visibility = 'private',
+             album_shared = CASE
+               WHEN EXISTS (SELECT 1 FROM album_files af WHERE af.file_name = files.name) THEN 1
+               ELSE 0
+             END
+       WHERE vault_item_id IS NOT NULL AND visibility = 'public';
+      UPDATE files
+         SET album_shared = 1
+       WHERE vault_item_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM album_files af WHERE af.file_name = files.name);
+      DELETE FROM album_files
+       WHERE file_name IN (
+         SELECT f.name FROM files f JOIN vault_items vi ON vi.id = f.vault_item_id
+          WHERE vi.deleted_at IS NOT NULL OR vi.status = 'takedown'
+       );
+      UPDATE files
+         SET album_shared = 0
+       WHERE vault_item_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM album_files af WHERE af.file_name = files.name);
+    `);
+  }
   const now = Date.now();
   const plan = db.prepare(`INSERT OR IGNORE INTO vault_plans
     (code, display_name, monthly_fetch_bytes, soft_fetch_bytes, storage_bytes, max_file_bytes,
@@ -716,8 +748,11 @@ function getAlbum(short) {
 }
 
 function deleteAlbum(short) {
-  getDb().prepare('DELETE FROM album_files WHERE album_short = ?').run(short);
-  getDb().prepare('DELETE FROM albums WHERE short = ?').run(short);
+  const d = getDb();
+  const names = d.prepare('SELECT file_name FROM album_files WHERE album_short = ?').all(short).map(r => r.file_name);
+  d.prepare('DELETE FROM album_files WHERE album_short = ?').run(short);
+  d.prepare('DELETE FROM albums WHERE short = ?').run(short);
+  refreshAlbumShared(names);
 }
 
 function setAlbumMeta(short, title, description) {
@@ -730,15 +765,72 @@ function albumFileNames(short) {
     .all(short).map(r => r.file_name);
 }
 
-// Full file rows for an album, ordered.
+// Full file rows for an album, ordered. A linked file is only listed when it
+// is still live and publicly reachable: legacy public files, or private vault
+// files that are shared because they belong to this album.
 function albumFiles(short) {
   return getDb().prepare(
     `SELECT f.* FROM album_files af
      JOIN files f ON f.name = af.file_name
      WHERE af.album_short = ?
        AND (f.expires_at IS NULL OR f.expires_at > ?)
+       AND f.deleted_at IS NULL
+       AND (
+         (f.vault_item_id IS NULL AND (f.visibility IS NULL OR f.visibility NOT IN ('private', 'internal')))
+         OR (
+           f.vault_item_id IS NOT NULL
+           AND f.album_shared = 1
+           AND EXISTS (
+             SELECT 1 FROM vault_items vi
+              WHERE vi.id = f.vault_item_id
+                AND vi.deleted_at IS NULL
+                AND vi.status <> 'takedown'
+           )
+         )
+       )
      ORDER BY af.position`
   ).all(short, Date.now());
+}
+
+// Keeps files.album_shared in sync with actual album membership for vault
+// files. Non-vault rows keep album_shared = 0. Bumps the owning vault item so
+// sync clients observe the exposure change.
+function refreshAlbumShared(names) {
+  const d = getDb();
+  const list = [...new Set((names || []).filter(Boolean))];
+  if (!list.length) return;
+  const lookup = d.prepare(`
+    SELECT f.name, f.vault_item_id, f.owner_hash, f.album_shared,
+           EXISTS (SELECT 1 FROM album_files af WHERE af.file_name = f.name) AS linked,
+           COALESCE((
+             SELECT CASE WHEN vi.deleted_at IS NULL AND vi.status <> 'takedown' THEN 1 ELSE 0 END
+               FROM vault_items vi WHERE vi.id = f.vault_item_id
+           ), 0) AS live
+      FROM files f
+     WHERE f.name = ?
+  `);
+  const update = d.prepare('UPDATE files SET album_shared = ? WHERE name = ? AND vault_item_id IS NOT NULL');
+  const bump = d.prepare('UPDATE vault_items SET updated_at = ? WHERE id = ? AND owner_hash = ?');
+  const now = Date.now();
+  for (const name of list) {
+    const row = lookup.get(name);
+    if (!row || !row.vault_item_id) continue;
+    const desired = row.linked && row.live ? 1 : 0;
+    if (Number(row.album_shared || 0) === desired) continue;
+    update.run(desired, name);
+    bump.run(now, row.vault_item_id, row.owner_hash);
+  }
+}
+
+// Which album links reference each file name. Used before album deletion to
+// leave files that are still shared with another album untouched.
+function albumLinksForFiles(names) {
+  const list = [...new Set((names || []).filter(Boolean))];
+  if (!list.length) return [];
+  const placeholders = list.map(() => '?').join(',');
+  return getDb().prepare(
+    `SELECT file_name, album_short FROM album_files WHERE file_name IN (${placeholders})`
+  ).all(...list);
 }
 
 // Replaces the album's file membership with the given ordered list.
@@ -746,16 +838,20 @@ function albumFiles(short) {
 function setAlbumFiles(short, names) {
   const d = getDb();
   const exists = d.prepare('SELECT 1 FROM files WHERE name = ?');
+  const oldNames = d.prepare('SELECT file_name FROM album_files WHERE album_short = ?').all(short).map(r => r.file_name);
   d.prepare('DELETE FROM album_files WHERE album_short = ?').run(short);
   const insert = d.prepare('INSERT OR IGNORE INTO album_files (album_short, file_name, position) VALUES (?, ?, ?)');
   let pos = 0;
   const seen = new Set();
+  const kept = [];
   for (const n of names) {
     if (seen.has(n)) continue;
     seen.add(n);
     if (!exists.get(n)) continue;
     insert.run(short, n, pos++);
+    kept.push(n);
   }
+  refreshAlbumShared([...oldNames, ...kept]);
   return pos;
 }
 
@@ -767,12 +863,15 @@ function addToAlbum(short, names) {
   let pos = maxRow.m + 1;
   const insert = d.prepare('INSERT OR IGNORE INTO album_files (album_short, file_name, position) VALUES (?, ?, ?)');
   let added = 0;
+  const touched = [];
   for (const n of names) {
     if (present.get(short, n)) continue;
     if (!exists.get(n)) continue;
     insert.run(short, n, pos++);
     added++;
+    touched.push(n);
   }
+  refreshAlbumShared(touched);
   return added;
 }
 
@@ -780,7 +879,13 @@ function removeFromAlbum(short, names) {
   const d = getDb();
   const del = d.prepare('DELETE FROM album_files WHERE album_short = ? AND file_name = ?');
   let removed = 0;
-  for (const n of names) removed += del.run(short, n).changes;
+  const touched = [];
+  for (const n of names) {
+    const changes = del.run(short, n).changes;
+    removed += changes;
+    if (changes) touched.push(n);
+  }
+  refreshAlbumShared(touched);
   return removed;
 }
 
@@ -1483,7 +1588,7 @@ function vaultEvents(itemId, limit = 100) {
 
 function vaultItemFiles(itemId, ownerHash) {
   return getDb().prepare(`
-    SELECT f.name, f.original_name, f.mime, f.size, f.status, f.visibility
+    SELECT f.name, f.original_name, f.mime, f.size, f.status, f.visibility, f.album_shared
       FROM files f JOIN vault_items i ON i.id = f.vault_item_id
      WHERE f.vault_item_id = ? AND i.owner_hash = ? AND f.deleted_at IS NULL
      ORDER BY f.uploaded_at ASC
@@ -1689,6 +1794,10 @@ function vaultPurgeItem(itemId, ownerHash) {
     const item = d.prepare('SELECT * FROM vault_items WHERE id = ? AND owner_hash = ?').get(itemId, ownerHash);
     if (!item) { d.exec('COMMIT'); return { ok: true, missing: true }; }
     const files = d.prepare('SELECT name FROM files WHERE vault_item_id = ? AND owner_hash = ?').all(itemId, ownerHash);
+    for (const file of files) {
+      d.prepare('DELETE FROM album_files WHERE file_name = ?').run(file.name);
+      d.prepare('DELETE FROM video_heatmap WHERE name = ?').run(file.name);
+    }
     d.prepare('DELETE FROM files WHERE vault_item_id = ? AND owner_hash = ?').run(itemId, ownerHash);
     d.prepare('DELETE FROM vault_transfer_files WHERE item_id = ?').run(itemId);
     d.prepare('DELETE FROM vault_transfers WHERE item_id = ? AND owner_hash = ?').run(itemId, ownerHash);
@@ -1710,13 +1819,23 @@ function vaultTrashItemsOlderThan(cutoff, limit = 100) {
 }
 
 function vaultSoftDeleteItem(id, ownerHash) {
+  const d = getDb();
   const now = Date.now();
-  const r = getDb().prepare('UPDATE vault_items SET deleted_at = ?, updated_at = ? WHERE id = ? AND owner_hash = ? AND deleted_at IS NULL')
-    .run(now, now, id, ownerHash);
-  if (r.changes) {
-    getDb().prepare('UPDATE files SET deleted_at = ? WHERE vault_item_id = ? AND deleted_at IS NULL').run(now, id);
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const r = d.prepare('UPDATE vault_items SET deleted_at = ?, updated_at = ? WHERE id = ? AND owner_hash = ? AND deleted_at IS NULL')
+      .run(now, now, id, ownerHash);
+    if (r.changes) {
+      const files = d.prepare('SELECT name FROM files WHERE vault_item_id = ?').all(id);
+      d.prepare('UPDATE files SET deleted_at = ?, album_shared = 0 WHERE vault_item_id = ? AND deleted_at IS NULL').run(now, id);
+      for (const file of files) d.prepare('DELETE FROM album_files WHERE file_name = ?').run(file.name);
+    }
+    d.exec('COMMIT');
+    return r.changes > 0;
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
   }
-  return r.changes > 0;
 }
 
 function vaultRestoreItem(id, ownerHash) {
@@ -1730,10 +1849,115 @@ function vaultRestoreItem(id, ownerHash) {
 }
 
 function vaultTakedownItem(id, reason) {
+  const d = getDb();
   const now = Date.now();
-  getDb().prepare("UPDATE vault_items SET status = 'takedown', takedown_at = ?, takedown_reason = ?, updated_at = ? WHERE id = ?")
-    .run(now, String(reason || '').slice(0, 500), now, id);
-  getDb().prepare('UPDATE vault_transfers SET cancel_requested = 1 WHERE item_id = ?').run(id);
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    d.prepare("UPDATE vault_items SET status = 'takedown', takedown_at = ?, takedown_reason = ?, updated_at = ? WHERE id = ?")
+      .run(now, String(reason || '').slice(0, 500), now, id);
+    d.prepare('UPDATE vault_transfers SET cancel_requested = 1 WHERE item_id = ?').run(id);
+    const files = d.prepare('SELECT name FROM files WHERE vault_item_id = ?').all(id);
+    for (const file of files) {
+      d.prepare('DELETE FROM album_files WHERE file_name = ?').run(file.name);
+      d.prepare('UPDATE files SET album_shared = 0 WHERE name = ? AND vault_item_id IS NOT NULL').run(file.name);
+    }
+    d.exec('COMMIT');
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+// Atomically links a selection of vault files to an owned album and marks
+// them album_shared so the album page can serve them while the vault item and
+// ticket delivery stay private. Returns domain failures as { ok: false, code }
+// so both sqlite and the Postgres RPC share one contract.
+function vaultPublishFilesToAlbum({ ownerHash, albumShort, itemId, fileNames = null, maxFiles = null }) {
+  const d = getDb();
+  const fail = (code, message) => ({ ok: false, code, message });
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const album = d.prepare('SELECT * FROM albums WHERE short = ?').get(albumShort);
+    if (!album || !album.owner_hash || album.owner_hash !== ownerHash) {
+      d.exec('ROLLBACK');
+      return fail('not_found', 'Album not found.');
+    }
+    const item = d.prepare('SELECT * FROM vault_items WHERE id = ? AND owner_hash = ?').get(itemId, ownerHash);
+    if (!item || item.deleted_at || item.status === 'takedown') {
+      d.exec('ROLLBACK');
+      return fail('not_found', 'Item not found.');
+    }
+    const rows = d.prepare(`
+      SELECT f.name FROM files f
+       WHERE f.vault_item_id = ? AND f.owner_hash = ? AND f.deleted_at IS NULL
+       ORDER BY f.uploaded_at ASC, f.name ASC
+    `).all(itemId, ownerHash);
+    if (!rows.length) {
+      d.exec('ROLLBACK');
+      return fail('not_found', 'No ready files to publish.');
+    }
+    const available = new Set(rows.map(r => r.name));
+    let selected;
+    if (fileNames === null || fileNames === undefined) {
+      selected = rows.map(r => r.name);
+    } else {
+      if (!Array.isArray(fileNames)) {
+        d.exec('ROLLBACK');
+        return fail('invalid_selection', 'fileNames must be an array.');
+      }
+      const requested = [];
+      const seenReq = new Set();
+      for (const raw of fileNames) {
+        const name = typeof raw === 'string' ? raw.trim() : '';
+        if (!name) {
+          d.exec('ROLLBACK');
+          return fail('invalid_selection', 'Select at least one valid file to publish.');
+        }
+        if (!seenReq.has(name)) { seenReq.add(name); requested.push(name); }
+      }
+      if (!requested.length) {
+        d.exec('ROLLBACK');
+        return fail('invalid_selection', 'Select at least one file to publish.');
+      }
+      if (requested.some(name => !available.has(name))) {
+        d.exec('ROLLBACK');
+        return fail('invalid_selection', 'Some selected files are not part of this item.');
+      }
+      selected = requested;
+    }
+    const existing = new Set(d.prepare('SELECT file_name FROM album_files WHERE album_short = ?')
+      .all(album.short).map(r => r.file_name));
+    const alreadyInAlbum = selected.filter(n => existing.has(n));
+    const toAdd = selected.filter(n => !existing.has(n));
+    const currentCount = d.prepare('SELECT COUNT(*) AS c FROM album_files WHERE album_short = ?').get(album.short).c;
+    if (Number(maxFiles) > 0 && currentCount + toAdd.length > Number(maxFiles)) {
+      const room = Math.max(0, Number(maxFiles) - currentCount);
+      d.exec('ROLLBACK');
+      return fail('album_full', room === 0
+        ? `This album is full (${Number(maxFiles)} files max). Remove a file or choose another album.`
+        : `This album only has room for ${room} more file${room === 1 ? '' : 's'} (${Number(maxFiles)} max). Select fewer files.`);
+    }
+    let pos = Number(d.prepare('SELECT COALESCE(MAX(position), -1) AS m FROM album_files WHERE album_short = ?').get(album.short).m) + 1;
+    const insert = d.prepare('INSERT OR IGNORE INTO album_files (album_short, file_name, position) VALUES (?, ?, ?)');
+    for (const name of toAdd) insert.run(album.short, name, pos++);
+    const mark = d.prepare('UPDATE files SET album_shared = 1 WHERE name = ? AND owner_hash = ? AND vault_item_id IS NOT NULL');
+    for (const name of selected) mark.run(name, ownerHash);
+    const now = Date.now();
+    d.prepare('UPDATE vault_items SET updated_at = ? WHERE id = ? AND owner_hash = ?').run(now, itemId, ownerHash);
+    const totalCount = currentCount + toAdd.length;
+    d.exec('COMMIT');
+    return {
+      ok: true,
+      published: selected,
+      added: toAdd,
+      alreadyInAlbum,
+      album: { short: album.short, title: album.title, description: album.description },
+      albumFileCount: totalCount,
+    };
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
 }
 
 function vaultSetFileVisibility(name, ownerHash, visibility) {
@@ -1756,6 +1980,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   saveConversionCheckpoint, getConversion, dueConversions, deleteConversion,
   createAlbum, getAlbum, deleteAlbum, setAlbumMeta, setAlbumOwner, albumFileNames, albumFiles,
   setAlbumFiles, addToAlbum, removeFromAlbum, albumCount, albumsByOwner,
+  albumLinksForFiles, refreshAlbumShared,
   addMessage,
   createJob, getJob, claimJob, finishJob, failJob, staleJobs, requeueJob, activeStagedPaths,
   findFileBySha256, jobsByBatch, jobStats,
@@ -1768,6 +1993,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   vaultCancelTransfer, vaultCreateTransferFile, vaultGetTransferFile, vaultListTransferFiles,
   vaultUsage, vaultReserveUsage, vaultEvent, vaultEvents, vaultItemFiles,
   vaultFinalizeTransfer, vaultFailTransfer, vaultSoftDeleteItem, vaultRestoreItem, vaultTakedownItem,
+  vaultPublishFilesToAlbum,
   vaultGetTransferByIdempotency, vaultGetLiveTransferForItem, vaultStorageBytes, vaultActiveTransferCount,
   vaultEnqueueTransfer, vaultListItemsSince, vaultFilesForItemAll, vaultPurgeItem, vaultTrashItemsOlderThan,
   vaultSetFileVisibility,

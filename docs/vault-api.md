@@ -33,6 +33,23 @@ Common transfer errors: `invalid_url` (400), `invalid_name` (400), `forbidden`
 | `PATCH` | `/items/:id` | Body `{ title }`. Renames the item and its display title. |
 | `DELETE` | `/items/:id` | Soft-delete to trash, cancel any live transfer, queue refund. 202. |
 | `POST` | `/items/:id/restore` | Restore from trash within `VAULT_TRASH_DAYS` (default 30). 404 when not trashed, 409 when the window has passed. |
+| `POST` | `/items/:id/publish` | Add selected item files to an owned album. Body `{ albumShort, fileNames? }` or `{ newAlbum: { title, description? }, fileNames? }`. Omitted `fileNames` means all live files; an explicit empty array is 400 `invalid_selection`. Returns `{ files, added, alreadyInAlbum, albumShort, albumTitle, albumFileCount, albumUrl, url }`. |
+
+## Albums
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/albums` | The caller's albums with `fileCount`, newest first. |
+| `GET` | `/albums/:short/files` | File names currently linked to an owned album. 404 for another owner's album. |
+
+Vault files stay private at rest (`visibility=private`) and keep working through
+vault tickets after publishing. Album membership sets `files.album_shared` so
+the public album and `/files/:name` can serve them; removing the file from its
+last album, trashing the item, or deleting the album clears that flag, blocks
+public access immediately, and leaves the Vault item intact. Album capacity
+(`album_max_files`, default 500) is enforced atomically, and publishing never
+partially applies on validation or capacity failure. Errors: `invalid_album`
+(400), `invalid_selection` (400), `album_full` (413), `not_found` (404).
 
 Sync clients call `GET /items?since=<last sync time>&limit=100`, then follow
 `nextCursor` with `since` unchanged until `nextCursor` is null. An invalid

@@ -267,7 +267,7 @@ const config = {
   },
 
   // Max files accepted in one album (catbox historically caps albums at 500).
-  albumMaxFiles: 500,
+  albumMaxFiles: Math.max(1, parseInt(process.env.ALBUM_MAX_FILES || '500', 10) || 500),
 
   // Session lifetime for logged-in accounts.
   sessionTtlMs: 30 * 24 * 60 * 60 * 1000,

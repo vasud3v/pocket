@@ -293,7 +293,8 @@ alter table if exists public.files
   add column if not exists visibility text not null default 'public',
   add column if not exists vault_item_id text,
   add column if not exists deleted_at bigint,
-  add column if not exists original_deleted_at bigint;
+  add column if not exists original_deleted_at bigint,
+  add column if not exists album_shared boolean not null default false;
 
 create index if not exists idx_files_vault_item on public.files (vault_item_id)
   where vault_item_id is not null;
@@ -577,6 +578,138 @@ begin
   select * into t from public.vault_transfers where id = p_transfer_id;
   return t;
 end $$;
+
+-- Vault album publish (mirrors migration 019)
+create or replace function public.publish_vault_files_to_album(
+  p_owner_hash text,
+  p_album_short text,
+  p_item_id text,
+  p_file_names text[],
+  p_max_files int
+) returns jsonb language plpgsql as $
+declare
+  v_album public.albums;
+  v_item public.vault_items;
+  v_available text[];
+  v_requested text[];
+  v_selected text[];
+  v_existing text[];
+  v_added text[];
+  v_already text[];
+  v_unknown text[];
+  v_count int;
+  v_pos int;
+  v_name text;
+  v_now bigint;
+begin
+  select * into v_album
+    from public.albums
+   where short = p_album_short
+   for update;
+  if not found or v_album.owner_hash is null or v_album.owner_hash <> p_owner_hash then
+    return jsonb_build_object('ok', false, 'code', 'not_found', 'message', 'Album not found.');
+  end if;
+
+  select * into v_item
+    from public.vault_items
+   where id = p_item_id and owner_hash = p_owner_hash
+   for update;
+  if not found or v_item.deleted_at is not null or v_item.status = 'takedown' then
+    return jsonb_build_object('ok', false, 'code', 'not_found', 'message', 'Item not found.');
+  end if;
+
+  select coalesce(array_agg(f.name order by f.uploaded_at nulls last, f.name), '{}')
+    into v_available
+    from public.files f
+   where f.vault_item_id = p_item_id
+     and f.owner_hash = p_owner_hash
+     and f.deleted_at is null;
+  if coalesce(array_length(v_available, 1), 0) = 0 then
+    return jsonb_build_object('ok', false, 'code', 'not_found', 'message', 'No ready files to publish.');
+  end if;
+
+  if p_file_names is null then
+    v_selected := v_available;
+  else
+    if coalesce(array_length(p_file_names, 1), 0) = 0 then
+      return jsonb_build_object('ok', false, 'code', 'invalid_selection', 'message', 'Select at least one file to publish.');
+    end if;
+    select coalesce(array_agg(distinct x), '{}')
+      into v_unknown
+      from unnest(p_file_names) as t(x)
+     where x is null or btrim(x) = '' or not (btrim(x) = any(v_available));
+    if coalesce(array_length(v_unknown, 1), 0) > 0 then
+      return jsonb_build_object('ok', false, 'code', 'invalid_selection', 'message', 'Some selected files are not part of this item.');
+    end if;
+    select array_agg(x order by first_ord)
+      into v_selected
+      from (
+        select btrim(t.x) as x, min(t.ord) as first_ord
+          from unnest(p_file_names) with ordinality as t(x, ord)
+         group by btrim(t.x)
+      ) dedup;
+  end if;
+
+  select coalesce(array_agg(file_name), '{}')
+    into v_already
+    from public.album_files
+   where album_short = p_album_short
+     and file_name = any(v_selected);
+  select coalesce(array_agg(x), '{}')
+    into v_added
+    from unnest(v_selected) as t(x)
+   where not (x = any(v_already));
+
+  select count(*) into v_count
+    from public.album_files
+   where album_short = p_album_short;
+  if p_max_files is not null and p_max_files > 0 and v_count + coalesce(array_length(v_added, 1), 0) > p_max_files then
+    return jsonb_build_object(
+      'ok', false,
+      'code', 'album_full',
+      'message', case
+        when p_max_files - v_count <= 0 then
+          'This album is full (' || p_max_files || ' files max). Remove a file or choose another album.'
+        else
+          'This album only has room for ' || (p_max_files - v_count) || ' more file(s) (' || p_max_files || ' max). Select fewer files.'
+      end
+    );
+  end if;
+
+  select coalesce(max(position), -1) into v_pos
+    from public.album_files
+   where album_short = p_album_short;
+  foreach v_name in array v_added loop
+    v_pos := v_pos + 1;
+    insert into public.album_files (album_short, file_name, position)
+    values (p_album_short, v_name, v_pos)
+    on conflict (album_short, file_name) do nothing;
+  end loop;
+
+  update public.files
+     set album_shared = true
+   where name = any(v_selected)
+     and owner_hash = p_owner_hash
+     and vault_item_id is not null;
+
+  v_now := (extract(epoch from clock_timestamp()) * 1000)::bigint;
+  update public.vault_items
+     set updated_at = v_now
+   where id = p_item_id and owner_hash = p_owner_hash;
+
+  return jsonb_build_object(
+    'ok', true,
+    'published', to_jsonb(v_selected),
+    'added', to_jsonb(v_added),
+    'alreadyInAlbum', to_jsonb(v_already),
+    'album', jsonb_build_object(
+      'short', v_album.short,
+      'title', v_album.title,
+      'description', v_album.description
+    ),
+    'albumFileCount', v_count + coalesce(array_length(v_added, 1), 0)
+  );
+end $;
 
 alter table vault_plans enable row level security;
 alter table vault_memberships enable row level security;

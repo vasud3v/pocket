@@ -15,8 +15,15 @@ const queue = require('./queue');
 const tickets = require('./tickets');
 const { VaultError } = require('./errors');
 const { parseMagnet, isMagnetUrl, maskMagnet, torrentBufferToMagnet } = require('./magnet');
+const { randomName } = require('../util');
+const { config } = require('../config');
 
 function backend() { return require('../dbAdapter'); }
+
+// Shared across route registrations so server.js can invalidate it after legacy
+// album mutations that change files.album_shared.
+const vaultItemsCache = new Map();
+function invalidateCaches() { vaultItemsCache.clear(); }
 
 function vaultError(res, status, code, message, extra = {}) {
   return res.status(status).json({ error: { code, message, ...extra } });
@@ -27,6 +34,7 @@ const ERROR_STATUS = {
   unauthorized: 401, forbidden: 403, plan_required: 403, quota_exceeded: 403,
   storage_exceeded: 403, too_many_transfers: 403, not_found: 404,
   too_large: 413, too_many_parts: 413, empty_file: 422, cancelled: 409, duplicate: 409,
+  invalid_selection: 400, invalid_album: 400, album_full: 413,
   storage_unavailable: 503, storage_rejected: 502, source_unavailable: 502,
   source_denied: 502, source_missing: 502, source_rejected: 502,
 };
@@ -325,7 +333,7 @@ function register(app) {
     return out;
   }
 
-  const itemsCache = new Map();
+  const itemsCache = vaultItemsCache;
   const ITEMS_CACHE_TTL_MS = 5 * 1000;
   const ITEMS_CACHE_MAX = 150;
 
@@ -380,6 +388,43 @@ function register(app) {
     res.json(payload);
   }));
 
+  /* ------------------------------- albums -------------------------------- */
+
+  async function allocateAlbumShort(db) {
+    for (let i = 0; i < 60; i++) {
+      const short = randomName(6);
+      if (!await db.getAlbum(short)) return short;
+    }
+    throw new VaultError('internal', 'Could not allocate an album id.');
+  }
+
+  router.get('/albums', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const rows = await db.albumsByOwner(req.vaultOwner);
+    const albums = await Promise.all((rows || []).map(async album => ({
+      short: album.short,
+      title: album.title,
+      description: album.description,
+      createdAt: album.created_at,
+      fileCount: await db.albumCount(album.short),
+    })));
+    res.json({ albums });
+  }));
+
+  router.get('/albums/:short/files', requireVaultUser, wrap(async (req, res) => {
+    const db = backend();
+    const album = await db.getAlbum(String(req.params.short || ''));
+    if (!album || !album.owner_hash || album.owner_hash !== req.vaultOwner) {
+      return vaultError(res, 404, 'not_found', 'Album not found.');
+    }
+    const files = await db.albumFileNames(album.short);
+    res.json({
+      album: { short: album.short, title: album.title, description: album.description },
+      files,
+      fileCount: files.length,
+    });
+  }));
+
   router.get('/items/:id', requireVaultUser, wrap(async (req, res) => {
     const db = backend();
     const item = await db.vaultGetItem(req.params.id, req.vaultOwner, { includeDeleted: true });
@@ -421,8 +466,12 @@ function register(app) {
       if (file && file.name) {
         const mediaCache = require('../mediaCache');
         if (typeof mediaCache.invalidate === 'function') {
-          await Promise.resolve(mediaCache.invalidate(file.name)).catch(() => {});
+          await Promise.resolve(mediaCache.invalidate(file.name, { purge: true, row: file })).catch(() => {});
         }
+        try {
+          const storyboard = require('../storyboard');
+          if (typeof storyboard.forget === 'function') await Promise.resolve(storyboard.forget(file.name)).catch(() => {});
+        } catch { /* best effort */ }
       }
     }
     await db.vaultPurgeItem(itemId, owner);
@@ -434,12 +483,29 @@ function register(app) {
     if (permanent) {
       const existing = await db.vaultGetItem(req.params.id, req.vaultOwner, { includeDeleted: true });
       if (!existing) return vaultError(res, 404, 'not_found', 'Item not found.');
+      const live = await db.vaultGetLiveTransferForItem(existing.id);
+      if (live && typeof db.vaultCancelTransfer === 'function') {
+        await Promise.resolve(db.vaultCancelTransfer(live.id, req.vaultOwner)).catch(() => {});
+      }
       await purgeVaultItemNow(db, existing.id, req.vaultOwner);
+      itemsCache.clear();
       return res.json({ ok: true, purged: true });
     }
     const existing = await db.vaultGetItem(req.params.id, req.vaultOwner);
     if (!existing) return vaultError(res, 404, 'not_found', 'Item not found.');
+    const files = await db.vaultFilesForItemAll(existing.id, req.vaultOwner);
+    const live = await db.vaultGetLiveTransferForItem(existing.id);
+    if (live && typeof db.vaultCancelTransfer === 'function') {
+      await Promise.resolve(db.vaultCancelTransfer(live.id, req.vaultOwner)).catch(() => {});
+    }
     await db.vaultSoftDeleteItem(existing.id, req.vaultOwner);
+    const mediaCache = require('../mediaCache');
+    for (const file of files || []) {
+      if (file && file.name && typeof mediaCache.invalidate === 'function') {
+        await Promise.resolve(mediaCache.invalidate(file.name, { purge: true, row: file })).catch(() => {});
+      }
+    }
+    itemsCache.clear();
     res.status(202).json({ ok: true });
   }));
 
@@ -454,6 +520,7 @@ function register(app) {
         purged += 1;
       }
     }
+    itemsCache.clear();
     res.json({ ok: true, purged });
   }));
 
@@ -467,6 +534,7 @@ function register(app) {
       return vaultError(res, 409, 'cancelled', 'The trash window for this item has passed.');
     }
     await db.vaultRestoreItem(item.id, req.vaultOwner);
+    itemsCache.clear();
     res.json({ item: await db.vaultGetItem(item.id, req.vaultOwner) });
   }));
 
@@ -509,57 +577,103 @@ function register(app) {
 
   router.post('/items/:id/publish', requireVaultUser, jsonBody, wrap(async (req, res) => {
     const db = backend();
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
     const item = await db.vaultGetItem(req.params.id, req.vaultOwner, { includeDeleted: true });
     if (!item || item.deleted_at || item.status === 'takedown') {
       return vaultError(res, 404, 'not_found', 'Item not found.');
     }
-    const allFiles = await db.vaultItemFiles(item.id, req.vaultOwner);
-    if (!allFiles || !allFiles.length) {
-      return vaultError(res, 404, 'not_found', 'No ready files to publish.');
-    }
-    const requestedNames = Array.isArray(req.body && req.body.fileNames)
-      ? new Set(req.body.fileNames.map(n => String(n || '').trim()).filter(Boolean))
-      : null;
-    const files = requestedNames && requestedNames.size > 0
-      ? allFiles.filter(f => requestedNames.has(f.name))
-      : allFiles;
-    if (!files.length) {
-      return vaultError(res, 400, 'invalid_selection', 'Select at least one valid file to move.');
-    }
-    const albumShort = String((req.body && req.body.albumShort) || '').trim();
-    let targetAlbum = null;
-    if (albumShort) {
-      targetAlbum = await db.getAlbum(albumShort);
-      if (!targetAlbum || targetAlbum.owner_hash !== req.vaultOwner) {
-        return vaultError(res, 404, 'not_found', 'Album not found.');
+
+    let requestedFileNames = null;
+    if (body.fileNames !== undefined && body.fileNames !== null) {
+      if (!Array.isArray(body.fileNames)) {
+        return vaultError(res, 400, 'invalid_selection', 'fileNames must be an array of file names.');
       }
+      const clean = body.fileNames.map(n => (typeof n === 'string' ? n.trim() : ''));
+      if (!clean.length || clean.some(n => !n)) {
+        return vaultError(res, 400, 'invalid_selection', 'Select at least one valid file to add.');
+      }
+      requestedFileNames = [...new Set(clean)];
     }
+
+    const albumShort = typeof body.albumShort === 'string' ? body.albumShort.trim() : '';
+    const newAlbumInput = body.newAlbum && typeof body.newAlbum === 'object' && !Array.isArray(body.newAlbum) ? body.newAlbum : null;
+    if (body.newAlbum !== undefined && body.newAlbum !== null && !newAlbumInput) {
+      return vaultError(res, 400, 'invalid_album', 'Provide a title for the new album.');
+    }
+    if (albumShort && newAlbumInput) {
+      return vaultError(res, 400, 'invalid_album', 'Choose an existing album or create a new one, not both.');
+    }
+    if (!albumShort && !newAlbumInput) {
+      return vaultError(res, 400, 'invalid_album', 'Choose an album for these files.');
+    }
+
+    let createdShort = null;
+    let targetShort = albumShort;
+    if (newAlbumInput) {
+      const title = String(newAlbumInput.title || '').trim().slice(0, 200);
+      const description = String(newAlbumInput.description || newAlbumInput.desc || '').trim().slice(0, 2000);
+      if (!title) return vaultError(res, 400, 'invalid_album', 'A new album needs a title.');
+      createdShort = await allocateAlbumShort(db);
+      targetShort = createdShort;
+      await db.createAlbum({ short: createdShort, ownerHash: req.vaultOwner, title, description });
+    }
+
+    let result;
+    try {
+      result = await db.vaultPublishFilesToAlbum({
+        ownerHash: req.vaultOwner,
+        albumShort: targetShort,
+        itemId: item.id,
+        fileNames: requestedFileNames,
+        maxFiles: config.albumMaxFiles,
+      });
+    } catch (err) {
+      if (createdShort) await Promise.resolve(db.deleteAlbum(createdShort)).catch(() => {});
+      throw err;
+    }
+    if (!result || !result.ok) {
+      if (createdShort) await Promise.resolve(db.deleteAlbum(createdShort)).catch(() => {});
+      const code = result && result.code ? result.code : 'internal';
+      const status = ERROR_STATUS[code] || 500;
+      return vaultError(res, status, code, (result && result.message) || 'Could not add those files to the album.');
+    }
+
+    const targetAlbum = result.album || await db.getAlbum(targetShort);
+    const published = Array.isArray(result.published) ? result.published : [];
+    const added = Array.isArray(result.added) ? result.added : published;
+    const alreadyInAlbum = Array.isArray(result.alreadyInAlbum) ? result.alreadyInAlbum : [];
     const mediaCache = require('../mediaCache');
-    const published = [];
-    for (const f of files) {
-      await db.vaultSetFileVisibility(f.name, req.vaultOwner, 'public');
-      if (typeof mediaCache.invalidate === 'function') {
-        await Promise.resolve(mediaCache.invalidate(f.name)).catch(() => {});
+    if (typeof mediaCache.invalidate === 'function') {
+      for (const name of published) {
+        await Promise.resolve(mediaCache.invalidate(name)).catch(() => {});
       }
-      published.push(f.name);
     }
-    if (targetAlbum && published.length) {
-      await db.addToAlbum(targetAlbum.short, published);
-    }
+    itemsCache.clear();
     if (typeof db.vaultEvent === 'function') {
       await Promise.resolve(db.vaultEvent(req.vaultOwner, {
         itemId: item.id,
         type: 'publish',
-        data: { files: published, albumShort: targetAlbum ? targetAlbum.short : null },
+        data: {
+          files: added,
+          selected: published,
+          alreadyInAlbum,
+          albumShort: targetAlbum ? targetAlbum.short : targetShort,
+          newAlbum: Boolean(newAlbumInput),
+        },
       })).catch(() => {});
     }
     const origin = vaultOrigin(process.env);
+    const firstFile = added[0] || published[0] || null;
     res.json({
       ok: true,
       files: published,
-      url: published.length ? `${origin}/files/${encodeURIComponent(published[0])}` : null,
-      albumShort: targetAlbum ? targetAlbum.short : null,
-      albumUrl: targetAlbum ? `${origin}/a/${encodeURIComponent(targetAlbum.short)}` : null,
+      added,
+      alreadyInAlbum,
+      albumShort: targetAlbum ? targetAlbum.short : targetShort,
+      albumTitle: targetAlbum ? targetAlbum.title : null,
+      albumFileCount: Number.isFinite(Number(result.albumFileCount)) ? Number(result.albumFileCount) : null,
+      albumUrl: `${origin}/a/${encodeURIComponent(targetAlbum ? targetAlbum.short : targetShort)}`,
+      url: firstFile ? `${origin}/files/${encodeURIComponent(firstFile)}` : null,
     });
   }));
 
@@ -717,4 +831,5 @@ module.exports = {
   ownerForRequest,
   normalizeSourceUrl,
   vaultOrigin,
+  invalidateCaches,
 };
