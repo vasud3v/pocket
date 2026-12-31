@@ -151,6 +151,8 @@ function isTorrentUrl(raw) {
   }
 }
 
+const DEAD_TRACKER_RE = /(?:coppersurfer\.tk|leechers-paradise\.org|internetwarriors\.net|vanitycore\.co|tfile\.me|acgnxtracker\.com|mgtracker\.org|mg64\.net|spark-rostov\.ru|electro-torrent\.pl|cyberia\.is)/i;
+
 function mergeTrackers(extra, defaults = DEFAULT_TRACKERS) {
   const out = [];
   const seen = new Set();
@@ -158,12 +160,39 @@ function mergeTrackers(extra, defaults = DEFAULT_TRACKERS) {
     if (!Array.isArray(list)) continue;
     for (const tr of list) {
       const clean = String(tr || '').trim();
-      if (!clean || seen.has(clean)) continue;
+      if (!clean || seen.has(clean) || DEAD_TRACKER_RE.test(clean)) continue;
       seen.add(clean);
       out.push(clean);
     }
   }
   return out;
+}
+
+async function fetchMetadataCacheTorrent(infoHash, signal) {
+  const hex = String(infoHash || '').trim().toUpperCase();
+  if (!/^[A-F0-9]{40}$/.test(hex)) return null;
+  const urls = [
+    `https://itorrents.org/torrent/${hex}.torrent`,
+    `https://torrage.info/torrent.php?h=${hex}`,
+  ];
+  for (const url of urls) {
+    if (signal && signal.aborted) return null;
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+          : AbortSignal.timeout(8000),
+      });
+      if (!res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      // Valid bencoded torrent dict starts with 'd' and stays well under 10 MiB.
+      if (buf.length > 64 && buf.length <= 10 * 1024 * 1024 && buf[0] === 0x64) {
+        return buf;
+      }
+    } catch { /* try next cache */ }
+  }
+  return null;
 }
 
 function magnetTitle(raw) {
@@ -281,7 +310,7 @@ async function openMagnetSource(options = {}) {
     maxNoChunkMs = envInt('VAULT_TORRENT_MAX_NO_CHUNK_MS', 5 * 60 * 1000),
     minSpeedBps = envInt('VAULT_TORRENT_MIN_BPS', 10 * 1024),
     totalMs = envInt('VAULT_FETCH_TOTAL_MS', 60 * 60 * 1000),
-    metadataMs = envInt('VAULT_MAGNET_METADATA_MS', 60000),
+    metadataMs = envInt('VAULT_MAGNET_METADATA_MS', 180000),
     preferredName = null,
     downloadAll = false,
     WebTorrent: InjectedClient = null,
@@ -329,9 +358,13 @@ async function openMagnetSource(options = {}) {
     // Only fetch live public trackers when using the real WebTorrent client
     // (never hit the network when a test injects a fake client).
     const liveTrackers = InjectedClient || trackers ? [] : await loadLiveTrackers();
+    const announceList = mergeTrackers(
+      trackers || DEFAULT_TRACKERS,
+      mergeTrackers(liveTrackers, parsed.trackers),
+    );
     const addOpts = {
       deselect: true,
-      announce: mergeTrackers(parsed.trackers, mergeTrackers(trackers || DEFAULT_TRACKERS, liveTrackers)),
+      announce: announceList,
     };
     if (workDir) addOpts.path = workDir;
     if (parsed.webSeeds && parsed.webSeeds.length) addOpts.urlList = parsed.webSeeds;
@@ -345,13 +378,18 @@ async function openMagnetSource(options = {}) {
     await new Promise((resolve, reject) => {
       let settled = false;
       let timer = null;
+      let cacheTimer = null;
+      let activeTorrent = torrent;
       const finish = (err) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (cacheTimer) clearTimeout(cacheTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
-        torrent.removeListener('ready', onReady);
-        torrent.removeListener('error', onError);
+        if (activeTorrent) {
+          activeTorrent.removeListener('ready', onReady);
+          activeTorrent.removeListener('error', onError);
+        }
         client.removeListener('error', onError);
         if (err) reject(err);
         else resolve();
@@ -364,14 +402,42 @@ async function openMagnetSource(options = {}) {
         Math.min(metadataMs, remainingMs()),
       );
       if (timer.unref) timer.unref();
-      torrent.once('ready', onReady);
-      torrent.once('error', onError);
+      // If a magnet still has no metadata after 12s, race public HTTPS torrent
+      // metadata caches so dead trackers / throttled DHT don't stall the job.
+      if (!InjectedClient && !isBuffer && parsed.hash && process.env.VAULT_METADATA_CACHE !== '0') {
+        cacheTimer = setTimeout(async () => {
+          if (settled || (activeTorrent && activeTorrent.ready)) return;
+          const buf = await fetchMetadataCacheTorrent(parsed.hash, signal);
+          if (!buf || settled || (activeTorrent && activeTorrent.ready)) return;
+          try {
+            const old = activeTorrent;
+            if (old) {
+              old.removeListener('ready', onReady);
+              old.removeListener('error', onError);
+              try { old.destroy({ destroyStore: true }); } catch { /* ignore */ }
+            }
+            const nextOpts = {
+              deselect: true,
+              announce: mergeTrackers(trackers || DEFAULT_TRACKERS, parsed.trackers),
+            };
+            if (workDir) nextOpts.path = workDir;
+            activeTorrent = client.add(buf, nextOpts);
+            torrent = activeTorrent;
+            activeTorrent.once('ready', onReady);
+            activeTorrent.once('error', onError);
+            if (activeTorrent.ready) finish(null);
+          } catch { /* keep waiting on original magnet */ }
+        }, 12000);
+        if (cacheTimer.unref) cacheTimer.unref();
+      }
+      activeTorrent.once('ready', onReady);
+      activeTorrent.once('error', onError);
       client.once('error', onError);
       if (signal) {
         if (signal.aborted) return onAbort();
         signal.addEventListener('abort', onAbort, { once: true });
       }
-      if (torrent.ready) finish(null);
+      if (activeTorrent.ready) finish(null);
     });
   } catch (err) {
     cleanup();
