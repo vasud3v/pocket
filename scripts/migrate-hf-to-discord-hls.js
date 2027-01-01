@@ -172,6 +172,21 @@ async function main() {
       });
       console.log(`[migrate] OK ${row.name} -> ${res.masterPath} (${res.qualities.map(q => `${q.quality}p:${q.count}`).join(', ')})`);
 
+      // Best-effort subtitle sidecar while the downloaded MP4 is already on disk
+      // (zero extra download, never blocks migration or HF cleanup).
+      if (process.env.SUBTITLE_AUTO !== '0') {
+        try {
+          const firstLocal = locals.values().next().value;
+          if (firstLocal) {
+            await require('../src/subtitles/worker').processLocalVideo(row.name, firstLocal, {
+              allowAsr: process.env.SUBTITLE_ASR !== '0',
+            });
+          }
+        } catch (subErr) {
+          console.warn(`[migrate] subtitles skipped for ${row.name}: ${subErr.message}`);
+        }
+      }
+
       if (args.dropHf) {
         const keysToDrop = new Set();
         for (const r of rends) if (r.key) keysToDrop.add(r.key);

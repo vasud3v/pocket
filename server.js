@@ -2466,6 +2466,33 @@ if (enableConversionSweep) {
       setTimeout(migrateTick, 90 * 1000).unref();
       setInterval(migrateTick, 5 * 60 * 1000).unref();
     }
+
+    // Hub-only HF orphan garbage collector: runs hourly with a 24h grace period
+    // and deletes only objects unreferenced by files, transfers, or active jobs.
+    if (process.env.HF_ORPHAN_GC !== '0') {
+      let gcRunning = false;
+      const gcTick = () => {
+        if (gcRunning) return;
+        const scriptPath = path.join(__dirname, 'scripts', 'hf-orphan-gc.js');
+        if (!fs.existsSync(scriptPath)) return;
+        gcRunning = true;
+        const { spawn } = require('child_process');
+        const child = spawn(process.execPath, [scriptPath, '--apply', '--limit', '25', '--grace-hours', '24'], {
+          stdio: 'inherit',
+          env: process.env,
+        });
+        child.on('error', err => {
+          console.warn('[orphan-gc] spawn failed:', err.message);
+          gcRunning = false;
+        });
+        child.on('close', code => {
+          if (code && code !== 0) console.warn(`[orphan-gc] exited ${code}`);
+          gcRunning = false;
+        });
+      };
+      setTimeout(gcTick, 10 * 60 * 1000).unref();
+      setInterval(gcTick, 60 * 60 * 1000).unref();
+    }
   }
 }
 
