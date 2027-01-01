@@ -18,6 +18,19 @@ const RUNNER_SCRIPT = path.join(__dirname, 'faster_whisper_run.py');
 const MIN_SPEECH_RATIO = 0.01;
 
 let cachedPython = undefined;
+let cachedHasFfmpeg = undefined;
+
+function hasFfmpegBinary() {
+  if (cachedHasFfmpeg !== undefined) return cachedHasFfmpeg;
+  const bin = (config.large && config.large.ffmpegPath) || 'ffmpeg';
+  try {
+    execFileSync(bin, ['-version'], { stdio: 'ignore', timeout: 5_000 });
+    cachedHasFfmpeg = true;
+  } catch {
+    cachedHasFfmpeg = false;
+  }
+  return cachedHasFfmpeg;
+}
 
 function findPythonWithWhisper() {
   if (cachedPython !== undefined) return cachedPython;
@@ -36,11 +49,12 @@ function findPythonWithWhisper() {
 }
 
 function isAvailable() {
-  return Boolean(findPythonWithWhisper());
+  return Boolean(findPythonWithWhisper()) && hasFfmpegBinary();
 }
 
 function resetCacheForTest() {
   cachedPython = undefined;
+  cachedHasFfmpeg = undefined;
 }
 
 function formatWhisperOutput(rawJson, fallbackLang = 'und') {
@@ -111,7 +125,7 @@ function runCapture(bin, args, timeoutMs) {
   });
 }
 
-async function transcribeWithWhisper(inputPath, { lang = 'auto', timeoutMs = 20 * 60 * 1000 } = {}) {
+async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = null, timeoutMs = 20 * 60 * 1000 } = {}) {
   const py = findPythonWithWhisper();
   if (!py) {
     const err = new Error('faster-whisper is not installed');
@@ -122,12 +136,25 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', timeoutMs = 20 
   const wavPath = path.join(tmpDir, 'audio.wav');
   try {
     const ffmpegBin = (config.large && config.large.ffmpegPath) || 'ffmpeg';
+    const isRemote = /^https?:\/\//i.test(String(inputPath || ''));
+    const netArgs = [];
+    if (isRemote) {
+      netArgs.push('-user_agent', 'curl/8.5.0', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
+      if (inputHeaders && typeof inputHeaders === 'object') {
+        const hdrLines = Object.entries(inputHeaders)
+          .filter(([, v]) => v != null && String(v).trim() !== '')
+          .map(([k, v]) => `${k}: ${String(v).replace(/[\r\n]+/g, ' ')}`);
+        if (hdrLines.length) netArgs.push('-headers', `${hdrLines.join('\r\n')}\r\n`);
+      }
+    }
     await runCapture(ffmpegBin, [
-      '-hide_banner', '-y',
+      '-hide_banner', '-loglevel', 'error', '-y',
+      ...netArgs,
       '-i', inputPath,
+      '-map', '0:a:0?',
       '-vn', '-ac', '1', '-ar', '16000',
       '-f', 'wav', wavPath,
-    ], 5 * 60 * 1000);
+    ], 12 * 60 * 1000);
     const jsonStr = await runCapture(py, [
       RUNNER_SCRIPT,
       '--input', wavPath,

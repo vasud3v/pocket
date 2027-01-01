@@ -18,7 +18,19 @@ def main():
     p.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2)))
     args = p.parse_args()
 
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    import wave  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
     from faster_whisper import WhisperModel  # noqa: PLC0415
+
+    # Read 16 kHz mono PCM WAV directly via stdlib wave + numpy so we never hit
+    # PyAV's removed `metadata_errors` kwarg across PyAV 14+/17+ releases.
+    audio_input = args.input
+    if args.input.lower().endswith(".wav"):
+        with wave.open(args.input, "rb") as wf:
+            if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 16000:
+                pcm = wf.readframes(wf.getnframes())
+                audio_input = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
     model = WhisperModel(
         args.model,
@@ -32,7 +44,7 @@ def main():
         lang_arg = None
 
     segments, info = model.transcribe(
-        args.input,
+        audio_input,
         language=lang_arg,
         beam_size=1,
         vad_filter=True,

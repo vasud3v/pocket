@@ -92,12 +92,15 @@ async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath =
   if (!job) return null;
   let localPath = null;
   try {
-    localPath = await resolveInputPath(job.file_name, job);
-    if (!localPath) {
+    const resolved = await resolveInputPath(job.file_name, job);
+    const inputUrl = typeof resolved === 'string' ? resolved : (resolved && resolved.url ? String(resolved.url) : null);
+    const inputHeaders = (resolved && typeof resolved === 'object' && resolved.headers) ? resolved.headers : null;
+    localPath = inputUrl;
+    if (!inputUrl) {
       await store.updateSubtitle(job.id, { status: 'failed', last_error: 'Source media unavailable', locked_by: null, locked_at: null });
       return { jobId: job.id, status: 'failed' };
     }
-    const res = await transcribeBestEngine(localPath, { lang: job.lang || 'auto' });
+    const res = await transcribeBestEngine(inputUrl, { lang: job.lang || 'auto', inputHeaders });
     await store.saveSubtitle({
       file_name: job.file_name,
       lang: res.lang,

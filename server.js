@@ -2583,11 +2583,18 @@ if (enableConversionSweep) {
               .filter(r => r && r.hls && r.hls.provider === 'discord' && Number(r.height) > 0)
               .sort((a, b) => Number(a.height) - Number(b.height))[0];
             if (discordR && (row.album_shared || !row.vault_item_id)) {
-              const base = String(config.baseUrl || `http://127.0.0.1:${process.env.PORT || 3000}`).replace(/\/+$/, '');
-              return `${base}/api/hls/${encodeURIComponent(fileName)}/discord/${Number(discordR.height)}.m3u8`;
+              const base = !config.nodeMode
+                ? `http://127.0.0.1:${config.port || process.env.PORT || 3000}`
+                : String(config.baseUrl || `http://127.0.0.1:${config.port || process.env.PORT || 3000}`).replace(/\/+$/, '');
+              return {
+                url: `${base}/api/hls/${encodeURIComponent(fileName)}/discord/${Number(discordR.height)}.m3u8`,
+                headers: null,
+              };
             }
             const resolved = await getStorage().resolveRequest(row, { method: 'GET' });
-            return resolved && resolved.url ? String(resolved.url) : null;
+            return (resolved && resolved.url)
+              ? { url: String(resolved.url), headers: resolved.headers || null }
+              : null;
           },
         });
       } catch (err) {
