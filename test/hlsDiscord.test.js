@@ -183,3 +183,63 @@ test('buildRepairHlsArgs sets fault-tolerant flags, H.264 yuv420p, stereo AAC, a
   assert.ok(args.includes('aac'));
   assert.ok(args.includes('expr:gte(t,n_forced*10)'));
 });
+
+test('makeSafeNonce guarantees <=25 chars and prevents truncation collisions', () => {
+  const { makeSafeNonce } = require('../src/hlsDiscord');
+  const short = makeSafeNonce('clip.mp4', 720, 5);
+  assert.equal(short, 'clipmp4720p5');
+  assert.ok(short.length <= 25);
+
+  const a = makeSafeNonce('very-long-release-filename-part-one-2026.mp4', 1080, 12);
+  const b = makeSafeNonce('very-long-release-filename-part-two-2026.mp4', 1080, 12);
+  assert.ok(a.length <= 25 && b.length <= 25);
+  assert.notEqual(a, b);
+});
+
+test('uploadRenditionSegments runs in parallel, sorts deterministically, and cleans up', async () => {
+  let active = 0;
+  let maxActive = 0;
+  const cleaned = [];
+  const segments = [0, 1, 2, 3, 4, 5].map(i => ({ index: i, durationSec: 10, size: 100 }));
+  const res = await uploadRenditionSegments({
+    fileName: 'par.mp4',
+    quality: 720,
+    segments,
+    concurrency: 3,
+    readSegment: async () => Buffer.alloc(100, 1),
+    uploadAttachment: async ({ segIndex }) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(r => setTimeout(r, (6 - segIndex) * 8));
+      active -= 1;
+      return { botId: 'b1', channelId: 'c1', messageId: 'm' + segIndex };
+    },
+    saveSegment: async () => {},
+    onSegmentSaved: async (seg) => { cleaned.push(seg.index); },
+  });
+  assert.equal(res.uploaded, 6);
+  assert.ok(maxActive >= 2, `expected parallel uploads, got maxActive=${maxActive}`);
+  assert.deepEqual(res.segments.map(s => s.seg_index), [0, 1, 2, 3, 4, 5]);
+  assert.equal(cleaned.length, 6);
+});
+
+test('uploadRenditionSegments fails fast on pre-flight oversize segment', async () => {
+  let called = 0;
+  await assert.rejects(
+    () => uploadRenditionSegments({
+      fileName: 'big.mp4',
+      quality: 1080,
+      segments: [
+        { index: 0, durationSec: 10, size: 100 },
+        { index: 1, durationSec: 10, size: 9999 },
+      ],
+      maxSegmentBytes: 1000,
+      concurrency: 2,
+      readSegment: async () => { called += 1; return Buffer.alloc(100); },
+      uploadAttachment: async () => { called += 1; return { channelId: 'c', messageId: 'm' }; },
+      saveSegment: async () => {},
+    }),
+    err => err && err.code === 'segment_too_large',
+  );
+  assert.equal(called, 0);
+});

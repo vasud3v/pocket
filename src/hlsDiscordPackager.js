@@ -143,34 +143,49 @@ async function packageAndUploadToDiscord({
       const { segments } = await segmentUnderLimit(localPath, dir, quality);
     expected.push({ quality, count: segments.length });
 
+    const botCount = (config.discord && Array.isArray(config.discord.bots)) ? config.discord.bots.length : 0;
+    const uploadConcurrency = Number(process.env.DISCORD_HLS_CONCURRENCY)
+      || Math.min(6, Math.max(2, botCount || 3));
+
     const saved = await hlsDiscord.uploadRenditionSegments({
       fileName,
       quality,
       segments,
       maxSegmentBytes: MAX_SEGMENT_BYTES,
       paceMs,
+      concurrency: uploadConcurrency,
       existingSegments: existing,
       readSegment: seg => fsp.readFile(seg.filePath),
       uploadAttachment: async ({ attachmentName, segIndex, buffer }) => {
         const tmpPath = path.join(dir, attachmentName);
         if (!fs.existsSync(tmpPath)) await fsp.writeFile(tmpPath, buffer);
-        const nonce = `${fileName.replace(/[^a-zA-Z0-9]/g, '')}${quality}p${segIndex}`.slice(0, 25);
-        const uploaded = await discord.upload({
-          filePath: tmpPath,
-          originalName: attachmentName,
-          mime: 'video/mp2t',
-          idempotencyKey: nonce,
-        });
-        return {
-          botId: uploaded.botId,
-          channelId: uploaded.channelId,
-          messageId: uploaded.messageId,
-          attachmentId: uploaded.attachmentId,
-          cdnUrl: uploaded.cdnUrl,
-          cdnExpiresAt: uploaded.cdnExpiresAt,
-        };
+        const nonce = hlsDiscord.makeSafeNonce(fileName, quality, segIndex);
+        try {
+          const uploaded = await discord.upload({
+            filePath: tmpPath,
+            originalName: attachmentName,
+            mime: 'video/mp2t',
+            idempotencyKey: nonce,
+          });
+          return {
+            botId: uploaded.botId,
+            channelId: uploaded.channelId,
+            messageId: uploaded.messageId,
+            attachmentId: uploaded.attachmentId,
+            cdnUrl: uploaded.cdnUrl,
+            cdnExpiresAt: uploaded.cdnExpiresAt,
+          };
+        } finally {
+          await fsp.rm(tmpPath, { force: true }).catch(() => {});
+        }
       },
       saveSegment: saveFn,
+      onSegmentSaved: async (seg) => {
+        if (seg && seg.filePath) await fsp.rm(seg.filePath, { force: true }).catch(() => {});
+      },
+      onStats: (st) => {
+        console.log(`[hls-upload] ${fileName} ${quality}p: ${st.uploaded} segs in ${st.elapsedSec}s (${st.mbPerSec} MiB/s, concurrency=${st.concurrency}, retries=${st.retries}, skipped=${st.skipped})`);
+      },
     });
     const avgDuration = segments.reduce((sum, s) => sum + (Number(s.duration) || 0), 0);
     const totalBytes = segments.reduce((sum, s) => sum + (Number(s.size) || 0), 0);

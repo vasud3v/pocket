@@ -129,9 +129,28 @@ function sleep(ms, signal) {
 }
 
 /**
- * Uploads all MPEG-TS segments for one rendition to Discord with full resume.
- * Throws if any segment exceeds maxSegmentBytes so the caller can re-segment
- * at a shorter duration (e.g. 5s) before retrying.
+ * Generates a unique, Discord-safe idempotency nonce (<= 25 alphanumeric chars).
+ * Uses a deterministic SHA-1 prefix when the full filename + quality + index
+ * would exceed 25 chars so long filenames never collide after truncation.
+ */
+function makeSafeNonce(fileName, quality, segIndex) {
+  const clean = String(fileName || '').replace(/[^a-zA-Z0-9]/g, '');
+  const suffix = `${Number(quality) || 0}p${Number(segIndex) || 0}`;
+  const full = `${clean}${suffix}`;
+  if (full.length <= 25) return full;
+  const crypto = require('crypto');
+  const hash8 = crypto.createHash('sha1').update(`${fileName}|${quality}|${segIndex}`).digest('hex').slice(0, 8);
+  return `${hash8}${suffix}`.slice(0, 25);
+}
+
+/**
+ * Uploads all MPEG-TS segments for one rendition to Discord with:
+ * - Pre-flight size check (fails fast before spawning concurrent uploads)
+ * - Bounded AIMD worker pool (auto-throttles on 429/burst errors, recovers +1 after 10 clean uploads)
+ * - Per-segment retry with jittered exponential backoff
+ * - Lazy per-worker buffer reads (flat RAM even on multi-hour 1080p videos)
+ * - Optional onSegmentSaved(seg) callback for instant temp .ts cleanup
+ * - Deterministic seg_index ASC sorting on return
  */
 async function uploadRenditionSegments({
   fileName,
@@ -142,9 +161,13 @@ async function uploadRenditionSegments({
   uploadAttachment,
   saveSegment,
   paceMs = 0,
+  concurrency = 1,
+  maxRetries = 3,
   maxSegmentBytes = MAX_SEGMENT_BYTES,
   signal = null,
   onProgress = null,
+  onSegmentSaved = null,
+  onStats = null,
 }) {
   const existingSet = new Set();
   const saved = [];
@@ -155,16 +178,63 @@ async function uploadRenditionSegments({
     }
   }
 
-  let uploaded = 0;
+  // 1. Pre-flight size check on any segment with a known size.
+  const pending = [];
   let skipped = 0;
   for (let i = 0; i < segments.length; i++) {
-    if (signal && signal.aborted) throw new Error('Discord HLS upload aborted.');
     const seg = segments[i];
     if (existingSet.has(Number(seg.index))) {
       skipped += 1;
-      if (onProgress) onProgress({ index: i + 1, total: segments.length, uploaded, skipped });
       continue;
     }
+    const knownSize = Number(seg.size) || 0;
+    if (knownSize > maxSegmentBytes) {
+      const err = new Error(`Segment ${seg.index} (${knownSize} bytes) exceeds max Discord segment size (${maxSegmentBytes}).`);
+      err.code = 'segment_too_large';
+      throw err;
+    }
+    pending.push(seg);
+  }
+
+  if (!pending.length) {
+    saved.sort((a, b) => Number(a.seg_index) - Number(b.seg_index));
+    return { uploaded: 0, skipped, retries: 0, total: segments.length, segments: saved };
+  }
+
+  const maxWorkers = Math.max(1, Math.min(8, Math.floor(Number(concurrency) || 1)));
+  let activeLimit = maxWorkers;
+  let inFlight = 0;
+  let goodStreak = 0;
+  let uploaded = 0;
+  let retries = 0;
+  let totalBytes = 0;
+  let nextIdx = 0;
+  let fatalErr = null;
+  const startedAt = Date.now();
+  const waiters = [];
+
+  function notifyWaiters() {
+    while (waiters.length && inFlight < activeLimit) {
+      const wake = waiters.shift();
+      wake();
+    }
+  }
+
+  async function acquireSlot() {
+    while (inFlight >= activeLimit) {
+      if (fatalErr) throw fatalErr;
+      if (signal && signal.aborted) throw new Error('Discord HLS upload aborted.');
+      await new Promise(resolve => waiters.push(resolve));
+    }
+    inFlight += 1;
+  }
+
+  function releaseSlot() {
+    inFlight = Math.max(0, inFlight - 1);
+    notifyWaiters();
+  }
+
+  async function uploadOneWithRetry(seg) {
     const buf = await readSegment(seg);
     if (!Buffer.isBuffer(buf) || buf.length === 0) {
       throw new Error(`Segment ${seg.index} is empty.`);
@@ -175,40 +245,115 @@ async function uploadRenditionSegments({
       throw err;
     }
     const attName = `${fileName}-${quality}p-${String(seg.index).padStart(5, '0')}.ts`;
-    const stored = await uploadAttachment({
-      fileName,
-      quality,
-      segIndex: seg.index,
-      totalSegments: segments.length,
-      attachmentName: attName,
-      buffer: buf,
-    });
-    if (!stored || !stored.channelId || !stored.messageId) {
-      throw new Error(`Upload for segment ${seg.index} did not return channelId/messageId.`);
+    let lastErr = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (fatalErr) throw fatalErr;
+      if (signal && signal.aborted) throw new Error('Discord HLS upload aborted.');
+      try {
+        const stored = await uploadAttachment({
+          fileName,
+          quality,
+          segIndex: seg.index,
+          totalSegments: segments.length,
+          attachmentName: attName,
+          buffer: buf,
+        });
+        if (!stored || !stored.channelId || !stored.messageId) {
+          throw new Error(`Upload for segment ${seg.index} did not return channelId/messageId.`);
+        }
+        const row = {
+          file_name: fileName,
+          quality: Number(quality),
+          seg_index: Number(seg.index),
+          duration_sec: Number(seg.durationSec) || 0,
+          size_bytes: buf.length,
+          bot_id: String(stored.botId || 'hub'),
+          channel_id: String(stored.channelId),
+          message_id: String(stored.messageId),
+          attachment_id: stored.attachmentId ? String(stored.attachmentId) : null,
+          cdn_url: stored.cdnUrl || null,
+          cdn_expires_at: stored.cdnExpiresAt || null,
+          created_at: Date.now(),
+        };
+        await saveSegment(row);
+        saved.push(row);
+        existingSet.add(Number(seg.index));
+        uploaded += 1;
+        totalBytes += buf.length;
+        goodStreak += 1;
+        if (goodStreak >= 10 && activeLimit < maxWorkers) {
+          activeLimit += 1;
+          goodStreak = 0;
+          notifyWaiters();
+        }
+        if (onSegmentSaved) {
+          try { await onSegmentSaved(seg, row); } catch { /* best effort cleanup */ }
+        }
+        if (onProgress) onProgress({ index: skipped + uploaded, total: segments.length, uploaded, skipped });
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (err && err.code === 'segment_too_large') throw err;
+        if (signal && signal.aborted) throw err;
+        goodStreak = 0;
+        const is429 = /429|rate limit/i.test(String(err && err.message || ''));
+        if (is429 || activeLimit > 1) {
+          activeLimit = Math.max(1, Math.floor(activeLimit / 2));
+        }
+        if (attempt < maxRetries) {
+          retries += 1;
+          const base = 1000 * (2 ** attempt);
+          const jitter = Math.floor(Math.random() * 400);
+          await sleep(Math.min(15_000, base + jitter), signal);
+        }
+      }
     }
-    const row = {
-      file_name: fileName,
-      quality: Number(quality),
-      seg_index: Number(seg.index),
-      duration_sec: Number(seg.durationSec) || 0,
-      size_bytes: buf.length,
-      bot_id: String(stored.botId || 'hub'),
-      channel_id: String(stored.channelId),
-      message_id: String(stored.messageId),
-      attachment_id: stored.attachmentId ? String(stored.attachmentId) : null,
-      cdn_url: stored.cdnUrl || null,
-      cdn_expires_at: stored.cdnExpiresAt || null,
-      created_at: Date.now(),
-    };
-    await saveSegment(row);
-    saved.push(row);
-    existingSet.add(Number(seg.index));
-    uploaded += 1;
-    if (onProgress) onProgress({ index: i + 1, total: segments.length, uploaded, skipped });
-    if (paceMs > 0 && i < segments.length - 1) await sleep(paceMs, signal);
+    throw lastErr || new Error(`Segment ${seg.index} failed after ${maxRetries + 1} attempts.`);
   }
 
-  return { uploaded, skipped, total: segments.length, segments: saved };
+  async function worker() {
+    while (!fatalErr) {
+      if (signal && signal.aborted) {
+        fatalErr = new Error('Discord HLS upload aborted.');
+        notifyWaiters();
+        return;
+      }
+      const idx = nextIdx;
+      if (idx >= pending.length) return;
+      nextIdx += 1;
+      const seg = pending[idx];
+      try {
+        await acquireSlot();
+        await uploadOneWithRetry(seg);
+        if (paceMs > 0 && nextIdx < pending.length) await sleep(paceMs, signal);
+      } catch (err) {
+        if (!fatalErr) fatalErr = err;
+        notifyWaiters();
+        return;
+      } finally {
+        releaseSlot();
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(maxWorkers, pending.length) }, () => worker());
+  await Promise.all(workers);
+  if (fatalErr) throw fatalErr;
+
+  saved.sort((a, b) => Number(a.seg_index) - Number(b.seg_index));
+  const elapsedSec = Math.max(0.01, (Date.now() - startedAt) / 1000);
+  const stats = {
+    uploaded,
+    skipped,
+    retries,
+    total: segments.length,
+    concurrency: maxWorkers,
+    bytes: totalBytes,
+    elapsedSec: Number(elapsedSec.toFixed(2)),
+    mbPerSec: Number(((totalBytes / (1024 * 1024)) / elapsedSec).toFixed(2)),
+  };
+  if (typeof onStats === 'function') onStats(stats);
+  return { ...stats, segments: saved };
 }
 
 /**
@@ -410,6 +555,7 @@ function buildRepairHlsArgs({
 module.exports = {
   MAX_SEGMENT_BYTES,
   URL_CACHE_TTL_MS,
+  makeSafeNonce,
   parseMediaPlaylist,
   buildMasterPlaylist,
   buildMediaPlaylist,

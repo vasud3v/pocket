@@ -1413,10 +1413,12 @@ function presetForRemainingBudget(plan, meta, sizeBytes = 0) {
   return 'fast';
 }
 
-function threadsPerJob() {
+function threadsPerJob(sizeBytes = 0) {
   const configured = Number(process.env.DERIVATIVE_THREADS);
   if (Number.isFinite(configured) && configured >= 1) return Math.min(32, Math.floor(configured));
   const cores = os.cpus().length || 2;
+  // Give >=2 GiB encodes all available CPU cores instead of splitting threads.
+  if (Number(sizeBytes) >= LARGE_VIDEO_BYTES) return cores;
   return Math.max(1, Math.floor(cores / encodingSlots()));
 }
 
