@@ -1,0 +1,192 @@
+/* MewPocket Watch Page Action Bar (#1 Delete, #2 1-click controls, #5 Badges).
+ * Loaded on /watch/:name and /vault/watch/:name below <figcaption>.
+ * Strictly XSS-safe: all text rendered via textContent.
+ */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  function fmtTime(sec) {
+    const t = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const s = t % 60;
+    const p = n => (n < 10 ? '0' + n : String(n));
+    return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
+  }
+
+  function injectStyle() {
+    if (document.getElementById('mwp-watch-bar-style')) return;
+    const s = document.createElement('style');
+    s.id = 'mwp-watch-bar-style';
+    s.textContent = `
+      .mwp-wb{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 4px 0;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.1)}
+      .mwp-wb-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+      .mwp-wb-badge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:rgba(255,255,255,.1);color:#e9dff2}
+      .mwp-wb-badge.is-discord{background:rgba(88,101,242,.28);color:#c7d0ff}
+      .mwp-wb-badge.is-cc{background:rgba(52,211,153,.22);color:#6ee7b7}
+      .mwp-wb-badge.is-hd{background:rgba(244,114,182,.24);color:#f9a8d4}
+      .mwp-wb-btn{appearance:none;border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:6px 12px;background:rgba(255,255,255,.07);color:#fff;font-size:12px;font-weight:600;cursor:pointer;transition:background-color .15s ease,border-color .15s ease}
+      .mwp-wb-btn:hover,.mwp-wb-btn:focus-visible{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.28);outline:none}
+      .mwp-wb-btn.is-active{background:#f472b6;border-color:#f472b6;color:#1b1022}
+      .mwp-wb-btn.is-danger{border-color:rgba(248,113,113,.38);color:#fca5a5}
+      .mwp-wb-btn.is-danger:hover{background:rgba(248,113,113,.22);border-color:rgba(248,113,113,.65);color:#fff}
+    `;
+    document.head.appendChild(s);
+  }
+
+  function readCookie(name) {
+    const m = document.cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  function mount() {
+    const video = document.querySelector('video.plyr-player');
+    const fig = document.querySelector('figure');
+    if (!video || !fig || document.getElementById('mwpWatchBar')) return;
+    injectStyle();
+
+    const fileName = (video.dataset && video.dataset.mwpFile)
+      || (window.location.pathname.match(/\/(?:vault\/)?watch\/([^/?#]+)/i) || [])[1]
+      || '';
+    const isVault = /^\/vault\/watch\//i.test(window.location.pathname);
+
+    const bar = document.createElement('div');
+    bar.id = 'mwpWatchBar';
+    bar.className = 'mwp-wb';
+
+    const left = document.createElement('div');
+    left.className = 'mwp-wb-group';
+    const right = document.createElement('div');
+    right.className = 'mwp-wb-group';
+
+    // Subtle status badges
+    const hlsUrl = (video.dataset && video.dataset.hls) || '';
+    if (hlsUrl && hlsUrl.includes('/discord/')) {
+      const b = document.createElement('span');
+      b.className = 'mwp-wb-badge is-discord';
+      b.textContent = 'Discord';
+      left.appendChild(b);
+    }
+
+    const ccBadge = document.createElement('span');
+    ccBadge.className = 'mwp-wb-badge is-cc';
+    ccBadge.textContent = 'CC';
+    ccBadge.hidden = true;
+    left.appendChild(ccBadge);
+
+    const hdBadge = document.createElement('span');
+    hdBadge.className = 'mwp-wb-badge is-hd';
+    hdBadge.textContent = 'HD';
+    hdBadge.hidden = true;
+    left.appendChild(hdBadge);
+
+    // Action buttons
+    const ccBtn = document.createElement('button');
+    ccBtn.type = 'button';
+    ccBtn.className = 'mwp-wb-btn';
+    ccBtn.textContent = 'CC';
+    ccBtn.addEventListener('click', () => {
+      if (video._mwpSubtitles) video._mwpSubtitles.toggle();
+    });
+
+    const txBtn = document.createElement('button');
+    txBtn.type = 'button';
+    txBtn.className = 'mwp-wb-btn';
+    txBtn.textContent = 'Transcript';
+    txBtn.hidden = true;
+    txBtn.addEventListener('click', () => {
+      if (video._mwpSubtitles) video._mwpSubtitles.openTranscript();
+    });
+
+    const boostBtn = document.createElement('button');
+    boostBtn.type = 'button';
+    boostBtn.className = 'mwp-wb-btn';
+    boostBtn.textContent = 'HD Boost';
+    const syncBoost = () => {
+      const m = video._mwpUpscaler ? video._mwpUpscaler.getMode() : 'off';
+      boostBtn.classList.toggle('is-active', m === 'cas');
+      boostBtn.textContent = m === 'cas' ? 'HD Boost: On' : (m === 'crisp' ? 'Sharpen: On' : 'HD Boost');
+    };
+    boostBtn.addEventListener('click', () => {
+      if (!video._mwpUpscaler) return;
+      const cur = video._mwpUpscaler.getMode();
+      video._mwpUpscaler.setMode(cur === 'cas' ? 'off' : 'cas');
+      syncBoost();
+    });
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'mwp-wb-btn';
+    copyBtn.textContent = 'Copy Link';
+    copyBtn.addEventListener('click', async () => {
+      const t = Math.floor(video.currentTime || 0);
+      const u = new URL(window.location.href);
+      if (t > 0) u.searchParams.set('t', String(t));
+      try {
+        await navigator.clipboard.writeText(u.toString());
+        copyBtn.textContent = t > 0 ? `Copied @ ${fmtTime(t)}` : 'Copied!';
+      } catch {
+        copyBtn.textContent = 'Copy failed';
+      }
+      setTimeout(() => { copyBtn.textContent = 'Copy Link'; }, 1800);
+    });
+
+    right.append(ccBtn, txBtn, boostBtn, copyBtn);
+
+    // Direct Delete button on Vault watch page (owner-only action, confirmed)
+    if (isVault && fileName) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'mwp-wb-btn is-danger';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`Delete "${fileName}" permanently? This cannot be undone.`)) return;
+        delBtn.disabled = true;
+        delBtn.textContent = 'Deleting…';
+        try {
+          const fd = new FormData();
+          fd.append('reqtype', 'deletefiles');
+          const uh = readCookie('userhash');
+          if (uh) fd.append('userhash', uh);
+          fd.append('files', decodeURIComponent(fileName));
+          const res = await fetch('/user/api.php', { method: 'POST', body: fd, credentials: 'same-origin' });
+          if (res.ok) {
+            window.location.href = '/vault';
+            return;
+          }
+          delBtn.textContent = 'Delete failed';
+          delBtn.disabled = false;
+        } catch {
+          delBtn.textContent = 'Delete failed';
+          delBtn.disabled = false;
+        }
+      });
+      right.appendChild(delBtn);
+    }
+
+    bar.append(left, right);
+    fig.appendChild(bar);
+
+    video.addEventListener('loadedmetadata', () => {
+      if ((video.videoHeight || 0) >= 720) hdBadge.hidden = false;
+      syncBoost();
+    });
+    if (fileName) {
+      fetch(`/api/subtitles/${encodeURIComponent(decodeURIComponent(fileName))}`, { credentials: 'same-origin' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          const hasReady = Boolean(data && Array.isArray(data.tracks) && data.tracks.some(t => t.status === 'ready'));
+          if (hasReady) {
+            ccBadge.hidden = false;
+            txBtn.hidden = false;
+          }
+        })
+        .catch(() => {});
+    }
+    setTimeout(syncBoost, 400);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else mount();
+})();

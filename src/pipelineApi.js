@@ -26,11 +26,24 @@ async function fetchSupabaseSummary() {
       return null;
     }
   };
-  const [jobs, segs, subs] = await Promise.all([
+  const [jobs, segs, subs, hfFiles] = await Promise.all([
     safeGet('conversion_jobs?select=name,state,attempts,last_error,updated_at&order=updated_at.desc&limit=12'),
     safeGet('discord_hls_segments?select=file_name,size_bytes&limit=1000'),
     safeGet('video_subtitles?select=status&limit=500'),
+    safeGet('files?storage=eq.hf&select=size,original_dropped&limit=1000'),
   ]);
+
+  let hfDropped = 0;
+  let hfDroppedBytes = 0;
+  let hfLeft = 0;
+  let hfLeftBytes = 0;
+  if (Array.isArray(hfFiles)) {
+    for (const f of hfFiles) {
+      const sz = Number(f.size) || 0;
+      if (f.original_dropped) { hfDropped += 1; hfDroppedBytes += sz; }
+      else { hfLeft += 1; hfLeftBytes += sz; }
+    }
+  }
 
   const byFile = new Set();
   let segBytes = 0;
@@ -57,6 +70,12 @@ async function fetchSupabaseSummary() {
       truncated: segCount >= 1000,
     },
     subtitles: subCounts,
+    hf: {
+      droppedCount: hfDropped,
+      droppedBytes: hfDroppedBytes,
+      remainingCount: hfLeft,
+      remainingBytes: hfLeftBytes,
+    },
     avSyncAuto: true,
     hfOrphanGc: process.env.HF_ORPHAN_GC !== '0',
     discordHlsMigrate: process.env.DISCORD_HLS_MIGRATE !== '0',

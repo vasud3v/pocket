@@ -52,6 +52,26 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
+  function fmtGiB(bytes) {
+    return `${((Number(bytes) || 0) / (1024 ** 3)).toFixed(2)} GiB`;
+  }
+
+  function fmtAgo(ms) {
+    const diff = Math.max(0, Date.now() - (Number(ms) || Date.now()));
+    const min = Math.floor(diff / 60000);
+    if (min < 1) return 'just now';
+    if (min < 60) return `${min}m ago`;
+    return `${Math.floor(min / 60)}h ago`;
+  }
+
+  function friendlyState(state) {
+    if (state === 'running') return 'Converting video';
+    if (state === 'pending') return 'Queued';
+    if (state === 'done') return 'Ready';
+    if (state === 'failed') return 'Needs attention';
+    return state || 'Unknown';
+  }
+
   function openModal(initialTab) {
     injectStyle();
     const existing = document.getElementById('mwpPipelineModal');
@@ -112,11 +132,12 @@
           grid.className = 'mwp-pt-grid';
           const hls = data.discordHls || {};
           const subs = data.subtitles || {};
+          const hf = data.hf || {};
           const cards = [
-            ['Discord HLS', `${hls.sampledFiles || 0} video(s)`],
-            ['Segments', `${hls.sampledSegments || 0}${hls.truncated ? '+' : ''}`],
+            ['Videos on Discord', `${hls.sampledFiles || 0}`],
+            ['HF Freed', fmtGiB(hf.droppedBytes || 0)],
+            ['HF Remaining', fmtGiB(hf.remainingBytes || 0)],
             ['Subtitles Ready', String(subs.ready || 0)],
-            ['Subtitles Queued', String((subs.pending || 0) + (subs.running || 0))],
           ];
           for (const [label, value] of cards) {
             const c = document.createElement('div');
@@ -130,6 +151,23 @@
           }
           body.appendChild(grid);
 
+          const totalHf = (hf.droppedBytes || 0) + (hf.remainingBytes || 0);
+          if (totalHf > 0) {
+            const pct = Math.min(100, Math.round(((hf.droppedBytes || 0) / totalHf) * 100));
+            const progWrap = document.createElement('div');
+            progWrap.className = 'mwp-pt-card';
+            progWrap.style.marginBottom = '12px';
+            const lbl = document.createElement('span');
+            lbl.textContent = `Moved to Discord / Freed from Hugging Face: ${pct}%`;
+            const track = document.createElement('div');
+            track.style.cssText = 'height:7px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden;margin-top:6px';
+            const fill = document.createElement('div');
+            fill.style.cssText = `height:100%;width:${pct}%;background:linear-gradient(90deg,#f472b6,#34d399);border-radius:999px`;
+            track.appendChild(fill);
+            progWrap.append(lbl, track);
+            body.appendChild(progWrap);
+          }
+
           const jobs = Array.isArray(data.jobs) ? data.jobs : [];
           if (!jobs.length) {
             const empty = document.createElement('p');
@@ -142,10 +180,11 @@
             const row = document.createElement('div');
             row.className = 'mwp-pt-row';
             const name = document.createElement('span');
-            name.textContent = j.name + (j.last_error ? ` · ${j.last_error}` : '');
+            const ago = j.updated_at ? ` · ${fmtAgo(j.updated_at)}` : '';
+            name.textContent = j.name + ago;
             const badge = document.createElement('span');
             badge.className = 'mwp-pt-badge is-' + (j.state || 'pending');
-            badge.textContent = j.state || 'unknown';
+            badge.textContent = friendlyState(j.state);
             row.append(name, badge);
             body.appendChild(row);
           }
@@ -242,7 +281,16 @@
     b2.textContent = '⌕ Search Speech';
     b2.addEventListener('click', () => openModal('search'));
     pill.append(b1, b2);
-    document.body.appendChild(pill);
+    // Mount cleanly inside the header/nav if available so nothing overlaps cards.
+    const navHost = document.querySelector('header nav, .topbar, .site-nav, .vault-head-actions');
+    if (navHost) {
+      pill.style.position = 'static';
+      pill.style.boxShadow = 'none';
+      pill.style.padding = '3px';
+      navHost.appendChild(pill);
+    } else {
+      document.body.appendChild(pill);
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountPill);
