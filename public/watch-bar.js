@@ -187,6 +187,30 @@
 
     right.append(likeBtn, laterBtn, ccBtn, txBtn, boostBtn, copyBtn);
 
+    // 1-click Picture-in-Picture (PiP) floating mini-player + keyboard shortcut 'I'
+    if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
+      const pipBtn = document.createElement('button');
+      pipBtn.type = 'button';
+      pipBtn.className = 'mwp-wb-btn';
+      pipBtn.textContent = 'PiP';
+      pipBtn.title = 'Pop out floating mini-player (I)';
+      const togglePip = async () => {
+        try {
+          if (document.pictureInPictureElement === video) await document.exitPictureInPicture();
+          else await video.requestPictureInPicture();
+        } catch { /* user gesture or codec unsupported */ }
+      };
+      pipBtn.addEventListener('click', togglePip);
+      video.addEventListener('enterpictureinpicture', () => pipBtn.classList.add('is-active'));
+      video.addEventListener('leavepictureinpicture', () => pipBtn.classList.remove('is-active'));
+      document.addEventListener('keydown', (e) => {
+        const tag = (e.target && e.target.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key && e.key.toLowerCase() === 'i') { e.preventDefault(); togglePip(); }
+      });
+      right.appendChild(pipBtn);
+    }
+
     // Direct Delete button on Vault watch page (owner-only action, confirmed)
     if (isVault && fileName) {
       const delBtn = document.createElement('button');

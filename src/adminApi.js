@@ -598,21 +598,39 @@ function register(app) {
     return null;
   }
 
+  async function fetchAllSupabasePages(url, key, pathAndQuery, { pageSize = 1000, maxPages = 50, timeoutMs = 15000 } = {}) {
+    const out = [];
+    const hdrs = { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': 'curl/8.5.0' };
+    for (let page = 0; page < maxPages; page += 1) {
+      const sep = pathAndQuery.includes('?') ? '&' : '?';
+      const resp = await fetch(`${url}/rest/v1/${pathAndQuery}${sep}limit=${pageSize}&offset=${page * pageSize}`, {
+        headers: hdrs,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!resp.ok) throw new Error(`Supabase query failed: HTTP ${resp.status}`);
+      const rows = await resp.json();
+      if (!Array.isArray(rows) || !rows.length) break;
+      out.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return out;
+  }
+
   app.get('/api/admin/backups/status', asyncRoute(async (_req, res) => {
     const url = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
     const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
     if (!url || !key) return res.json({ enabled: false, counts: {}, totalBytes: 0, verifiedBytes: 0, lastVerifiedAt: null });
-    const resp = await fetch(`${url}/rest/v1/hf_backups?select=state,size_bytes,verified_at&limit=5000`, {
-      headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!resp.ok) return res.json({ enabled: false, error: `HTTP ${resp.status}`, counts: {}, totalBytes: 0, verifiedBytes: 0, lastVerifiedAt: null });
-    const rows = await resp.json();
+    let rows;
+    try {
+      rows = await fetchAllSupabasePages(url, key, 'hf_backups?select=state,size_bytes,verified_at');
+    } catch (err) {
+      return res.json({ enabled: false, error: err.message, counts: {}, totalBytes: 0, verifiedBytes: 0, lastVerifiedAt: null });
+    }
     const counts = { pending: 0, running: 0, verified: 0, failed: 0, skipped: 0 };
     let totalBytes = 0;
     let verifiedBytes = 0;
     let lastVerifiedAt = null;
-    for (const r of Array.isArray(rows) ? rows : []) {
+    for (const r of rows) {
       const s = r.state || 'pending';
       counts[s] = (counts[s] || 0) + 1;
       const sz = Number(r.size_bytes) || 0;
@@ -623,7 +641,7 @@ function register(app) {
         if (va && (!lastVerifiedAt || va > lastVerifiedAt)) lastVerifiedAt = va;
       }
     }
-    res.json({ enabled: true, total: Array.isArray(rows) ? rows.length : 0, counts, totalBytes, verifiedBytes, lastVerifiedAt });
+    res.json({ enabled: true, total: rows.length, counts, totalBytes, verifiedBytes, lastVerifiedAt });
   }));
 
   app.get('/api/admin/vault/plans', asyncRoute(async (_req, res) => {
@@ -644,30 +662,20 @@ function register(app) {
     const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
     const knownKeys = new Set();
     if (url && key) {
-      const hdrs = { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' };
-      const [filesRes, pendingRes, activeXferRes] = await Promise.all([
-        fetch(`${url}/rest/v1/files?select=object_key&object_key=like.vault/*&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
-        fetch(`${url}/rest/v1/vault_transfer_files?select=object_key,transfer_id&state=eq.pending&limit=5000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
-        fetch(`${url}/rest/v1/vault_transfers?select=id&state=in.(queued,fetching,uploading,finalizing)&limit=1000`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+      const [fileRows, pendingRows, activeXferRows] = await Promise.all([
+        fetchAllSupabasePages(url, key, 'files?select=object_key&object_key=like.vault/*'),
+        fetchAllSupabasePages(url, key, 'vault_transfer_files?select=object_key,transfer_id&state=eq.pending').catch(() => []),
+        fetchAllSupabasePages(url, key, 'vault_transfers?select=id&state=in.(queued,fetching,uploading,finalizing)').catch(() => []),
       ]);
-      if (!filesRes.ok) throw new Error(`Supabase files query failed: HTTP ${filesRes.status}`);
-      for (const r of await filesRes.json()) {
+      for (const r of fileRows) {
         if (r && r.object_key) knownKeys.add(r.object_key);
       }
       const activeTransferIds = new Set();
-      if (activeXferRes.ok) {
-        for (const t of await activeXferRes.json()) {
-          if (t && t.id) activeTransferIds.add(t.id);
-        }
+      for (const t of activeXferRows) {
+        if (t && t.id) activeTransferIds.add(t.id);
       }
-      if (pendingRes.ok) {
-        for (const r of await pendingRes.json()) {
-          // Only protect pending rows that belong to an actively running transfer;
-          // dead/failed/cancelled transfers must never hide real HF orphans.
-          if (r && r.object_key && activeTransferIds.has(r.transfer_id)) {
-            knownKeys.add(r.object_key);
-          }
-        }
+      for (const tf of pendingRows) {
+        if (tf && tf.object_key && activeTransferIds.has(tf.transfer_id)) knownKeys.add(tf.object_key);
       }
     }
     const accounts = [];

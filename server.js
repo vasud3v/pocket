@@ -2359,7 +2359,7 @@ if (!config.nodeMode) {
       reclaimState.running = false;
     }
   };
-  setTimeout(() => { reclaimTick(); }, 45 * 1000).unref();
+  setTimeout(() => { reclaimTick(); }, 180 * 1000).unref();
   setInterval(reclaimTick, 60 * 60 * 1000).unref();
 }
 
@@ -2442,7 +2442,7 @@ if (enableConversionSweep) {
     }
   };
   const sweepMs = config.nodeMode ? 60 * 1000 : 2 * 60 * 1000;
-  setTimeout(() => { resumeTick(); }, 15 * 1000).unref();
+  setTimeout(() => { resumeTick(); }, 20 * 1000).unref();
   setInterval(resumeTick, sweepMs).unref();
 
   // Hub-only periodic scan for HF/Vault videos with preview_status IS NULL
@@ -2460,7 +2460,7 @@ if (enableConversionSweep) {
         sweeping = false;
       }
     };
-    setTimeout(() => { scanUnconvertedTick(); }, 30 * 1000).unref();
+    setTimeout(() => { scanUnconvertedTick(); }, 90 * 1000).unref();
     setInterval(scanUnconvertedTick, 10 * 60 * 1000).unref();
 
     // Hub-only idle migrator: moves previously-converted HF videos
@@ -2515,7 +2515,7 @@ if (enableConversionSweep) {
           gcRunning = false;
         });
       };
-      setTimeout(gcTick, 2 * 60 * 1000).unref();
+      setTimeout(gcTick, 240 * 1000).unref();
       setInterval(gcTick, 15 * 60 * 1000).unref();
     }
   }
