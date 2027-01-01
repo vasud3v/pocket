@@ -137,7 +137,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const sb = sbConfig();
   const storage = getStorage();
-  const pool = storage && storage.pool ? storage.pool : null;
+  const pool = storage && (storage.hf || (typeof storage.hfPool === 'function' ? storage.hfPool() : null));
   if (!pool || !Array.isArray(pool.accounts) || !pool.accounts.length) {
     console.log('[orphan-gc] HF pool unavailable; skipping.');
     return;
