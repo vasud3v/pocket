@@ -716,7 +716,7 @@ app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
   }));
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.send(hlsDiscord.buildMasterPlaylist(variants, name));
 }));
 
@@ -729,7 +729,7 @@ app.get('/api/hls/:name/discord/:quality.m3u8', asyncRoute(async (req, res) => {
   if (!segs.length) return res.status(404).type('text/plain').send('Not found.');
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.send(hlsDiscord.buildMediaPlaylist(name, quality, segs));
 }));
 
