@@ -1,0 +1,77 @@
+name: Migrate HF videos to Discord HLS
+
+on:
+  workflow_dispatch:
+    inputs:
+      drop_hf:
+        description: 'Delete temporary HF copies after every Discord segment is verified'
+        required: true
+        type: boolean
+        default: true
+      limit:
+        description: 'Max videos to migrate (0 = all)'
+        required: false
+        type: string
+        default: '0'
+      dry_run:
+        description: 'List videos only without uploading or deleting'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  migrate:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm ci --omit=dev
+      - name: Install ffmpeg
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress | Out-Null
+          }
+          ffmpeg -version | Select-Object -First 1
+      - name: Run HF -> Discord HLS migration
+        shell: pwsh
+        env:
+          SUPABASE_URL: 'https://supabase.mew-pocket.de5.net'
+          SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
+          HF_ACCOUNTS: '${{ secrets.HUB_HF_ACCOUNTS }}'
+          DISCORD_CHANNEL_ID: '${{ secrets.HUB_DISCORD_CHANNEL_ID }}'
+          CATBOX_CHANNEL_2: '${{ secrets.S1_DISCORD_CHANNEL_ID }}'
+          CATBOX_CHANNEL_3: '${{ secrets.S2_DISCORD_CHANNEL_ID }}'
+          CATBOX_CHANNEL_4: '${{ secrets.S3_DISCORD_CHANNEL_ID }}'
+          CATBOX_CHANNEL_5: '${{ secrets.S4_DISCORD_CHANNEL_ID }}'
+          PRIMARY_TOKEN: '${{ secrets.HUB_DISCORD_BOT_TOKEN }}'
+          BOT2_TOKEN: '${{ secrets.S1_DISCORD_BOT_TOKEN }}'
+          BOT3_TOKEN: '${{ secrets.S2_DISCORD_BOT_TOKEN }}'
+          BOT4_TOKEN: '${{ secrets.S3_DISCORD_BOT_TOKEN }}'
+          BOT5_TOKEN: '${{ secrets.S4_DISCORD_BOT_TOKEN }}'
+          DROP_HF: '${{ inputs.drop_hf }}'
+          DRY_RUN: '${{ inputs.dry_run }}'
+          LIMIT: '${{ inputs.limit }}'
+        run: |
+          $ch = $env:DISCORD_CHANNEL_ID
+          if (-not $env:CATBOX_CHANNEL_2) { $env:CATBOX_CHANNEL_2 = $ch }
+          if (-not $env:CATBOX_CHANNEL_3) { $env:CATBOX_CHANNEL_3 = $ch }
+          if (-not $env:CATBOX_CHANNEL_4) { $env:CATBOX_CHANNEL_4 = $ch }
+          if (-not $env:CATBOX_CHANNEL_5) { $env:CATBOX_CHANNEL_5 = $ch }
+          $fleet = @(
+            @{ id = 'primary'; token = $env:PRIMARY_TOKEN; channelId = $ch },
+            @{ id = 'bot2'; token = $env:BOT2_TOKEN; channelId = $env:CATBOX_CHANNEL_2 },
+            @{ id = 'bot3'; token = $env:BOT3_TOKEN; channelId = $env:CATBOX_CHANNEL_3 },
+            @{ id = 'bot4'; token = $env:BOT4_TOKEN; channelId = $env:CATBOX_CHANNEL_4 },
+            @{ id = 'bot5'; token = $env:BOT5_TOKEN; channelId = $env:CATBOX_CHANNEL_5 }
+          ) | Where-Object { $_.token }
+          $env:DISCORD_BOTS = $fleet | ConvertTo-Json -Compress -Depth 5
+          $argsList = @('scripts/migrate-hf-to-discord-hls.js')
+          if ($env:DRY_RUN -eq 'true') { $argsList += '--dry-run' }
+          if ($env:DROP_HF -eq 'true') { $argsList += '--drop-hf' }
+          if ($env:LIMIT -and $env:LIMIT -ne '0') { $argsList += @('--limit', $env:LIMIT) }
+          node @argsList

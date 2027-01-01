@@ -1,0 +1,193 @@
+#!/usr/bin/env node
+'use strict';
+
+// One-shot / resumable migration: moves already-converted HF videos
+// (preview_status = 'ready') to Discord HLS with ZERO re-encoding:
+//   1. Downloads each existing MP4 rung (preview_renditions or preview_key).
+//   2. Segments via ffmpeg -c copy (10s -> 5s -> 3s if > 18 MiB).
+//   3. Uploads every segment to Discord via hlsDiscordPackager.
+//   4. Verifies every segment is saved in discord_hls_segments with message_id.
+//   5. Updates files.preview_renditions with hls.provider = 'discord'.
+//   6. ONLY when verified AND --drop-hf is passed, removes HF objects and
+//      marks original_dropped = true.
+//
+// Usage:
+//   node scripts/migrate-hf-to-discord-hls.js --dry-run
+//   node scripts/migrate-hf-to-discord-hls.js --limit 5
+//   node scripts/migrate-hf-to-discord-hls.js --name 23dcd4f3.ts --drop-hf
+//   node scripts/migrate-hf-to-discord-hls.js --drop-hf
+
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const path = require('path');
+const { config } = require('../src/config');
+const derivative = require('../src/derivative');
+const { getStorage } = require('../src/storage');
+const { packageAndUploadToDiscord } = require('../src/hlsDiscordPackager');
+
+function parseArgs(argv) {
+  const out = { dryRun: false, dropHf: false, limit: 0, name: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--dry-run') out.dryRun = true;
+    else if (a === '--drop-hf') out.dropHf = true;
+    else if (a === '--limit') out.limit = Number(argv[++i]) || 0;
+    else if (a === '--name') out.name = String(argv[++i] || '').trim() || null;
+  }
+  return out;
+}
+
+function parseRenditions(row) {
+  if (!row) return [];
+  if (Array.isArray(row.preview_renditions)) return row.preview_renditions;
+  if (typeof row.preview_renditions === 'string' && row.preview_renditions) {
+    try {
+      const parsed = JSON.parse(row.preview_renditions);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { /* ignore */ }
+  }
+  return [];
+}
+
+function sbConfig() {
+  const url = String(process.env.SUPABASE_URL || config.supabaseUrl || '').replace(/\/+$/, '');
+  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || config.supabaseServiceKey || '');
+  if (!url || !key) throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.');
+  return { url, key };
+}
+
+async function sbGet(sb, queryPath) {
+  const res = await fetch(`${sb.url}/rest/v1/${queryPath}`, {
+    headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, 'User-Agent': 'curl/8.5.0' },
+  });
+  if (!res.ok) throw new Error(`Supabase GET ${queryPath} failed (${res.status})`);
+  return res.json();
+}
+
+async function sbPatch(sb, queryPath, body) {
+  const res = await fetch(`${sb.url}/rest/v1/${queryPath}`, {
+    method: 'PATCH',
+    headers: {
+      apikey: sb.key,
+      Authorization: `Bearer ${sb.key}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'curl/8.5.0',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const t = await res.text().catch(() => '');
+    throw new Error(`Supabase PATCH ${queryPath} failed (${res.status}): ${t.slice(0, 200)}`);
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const sb = sbConfig();
+  const pool = getStorage().hfPool();
+  if (!pool || !pool.accounts || !pool.accounts.length) {
+    throw new Error('No HF accounts configured (HF_ACCOUNTS).');
+  }
+
+  const dhsRows = await sbGet(sb, 'discord_hls_segments?select=file_name,quality&limit=10000');
+  const alreadyMigrated = new Set((dhsRows || []).map(r => r.file_name));
+
+  let rows;
+  if (args.name) {
+    rows = await sbGet(sb, `files?select=*&name=eq.${encodeURIComponent(args.name)}&limit=1`);
+  } else {
+    rows = await sbGet(
+      sb,
+      'files?select=*&storage=eq.hf&preview_status=eq.ready&order=size.asc&limit=500',
+    );
+  }
+
+  const targets = (rows || []).filter(r => {
+    if (!r || !r.name || !r.account_id) return false;
+    if (!args.name && alreadyMigrated.has(r.name)) return false;
+    return Boolean(r.preview_key || parseRenditions(r).length);
+  });
+  const selected = args.limit > 0 ? targets.slice(0, args.limit) : targets;
+  console.log(`[migrate] found ${targets.length} ready HF video(s) not yet in Discord HLS; processing ${selected.length}`);
+
+  if (args.dryRun) {
+    for (const r of selected) {
+      const rends = parseRenditions(r);
+      console.log(`  DRY-RUN ${r.name} | orig=${((Number(r.size) || 0) / 1048576).toFixed(1)} MiB | renditions=${rends.length || 1} | dropOrig=${Boolean(r.original_dropped)}`);
+    }
+    return;
+  }
+
+  let ok = 0;
+  let failed = 0;
+  for (const row of selected) {
+    const account = pool.get(row.account_id);
+    if (!account) {
+      console.warn(`[migrate] skipping ${row.name}: unknown HF account ${row.account_id}`);
+      failed += 1;
+      continue;
+    }
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mwp-dhsmig-'));
+    try {
+      let rends = parseRenditions(row).filter(r => r && r.key && !r.codec);
+      if (!rends.length && row.preview_key) {
+        rends = [{ height: 720, key: row.preview_key, mime: row.preview_mime || 'video/mp4', size: Number(row.preview_size) || 0 }];
+      }
+      const locals = new Map();
+      for (const r of rends) {
+        const dest = path.join(dir, `rung-${r.height || 0}.mp4`);
+        await derivative.download(account, r.key, dest);
+        locals.set(r.key, dest);
+      }
+      const probe = await derivative.probeMedia(locals.get(rends[0].key)).catch(() => null);
+      console.log(`[migrate] packaging ${row.name} (${rends.length} rung(s)) -> Discord HLS...`);
+      const res = await packageAndUploadToDiscord({
+        fileName: row.name,
+        renditions: rends,
+        locals,
+        dir,
+        probe,
+      });
+      if (!res || !res.verified) {
+        throw new Error(`Discord HLS verification failed (${res && res.reason || 'incomplete'})`);
+      }
+
+      await sbPatch(sb, `files?name=eq.${encodeURIComponent(row.name)}`, {
+        preview_renditions: JSON.stringify(rends),
+      });
+      console.log(`[migrate] OK ${row.name} -> ${res.masterPath} (${res.qualities.map(q => `${q.quality}p:${q.count}`).join(', ')})`);
+
+      if (args.dropHf) {
+        const keysToDrop = new Set();
+        for (const r of rends) if (r.key) keysToDrop.add(r.key);
+        if (row.preview_key) keysToDrop.add(row.preview_key);
+        if (row.object_key && !row.original_dropped) keysToDrop.add(row.object_key);
+        for (const k of keysToDrop) {
+          try {
+            await pool.removeObject(row.account_id, k, 0);
+            console.log(`[migrate] deleted HF object ${k}`);
+          } catch (rmErr) {
+            console.warn(`[migrate] HF delete failed for ${k}: ${rmErr.message}`);
+          }
+        }
+        await sbPatch(sb, `files?name=eq.${encodeURIComponent(row.name)}`, {
+          original_dropped: true,
+        });
+      }
+      ok += 1;
+    } catch (err) {
+      failed += 1;
+      console.error(`[migrate] FAILED ${row.name}: ${err.message}`);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  console.log(`[migrate] finished: ok=${ok}, failed=${failed}`);
+  if (failed > 0 && ok === 0) process.exit(1);
+}
+
+main().catch(err => {
+  console.error('[migrate] fatal:', err.message);
+  process.exit(1);
+});
