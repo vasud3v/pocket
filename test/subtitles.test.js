@@ -149,3 +149,28 @@ test('db: subtitle CRUD, lease claiming, and owner-scoped search', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('whisper: formats JSON word timestamps into WebVTT and handles no_speech', () => {
+  const whisper = require('../src/subtitles/whisper');
+  const ready = whisper.formatWhisperOutput({
+    language: 'en',
+    duration: 10,
+    speech_seconds: 6.5,
+    words: [
+      { word: 'Hello', start: 0.2, end: 0.6 },
+      { word: 'everyone.', start: 0.65, end: 1.3 },
+    ],
+  });
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.lang, 'en');
+  assert.ok(ready.vtt_content.includes('WEBVTT'));
+  assert.ok(ready.vtt_content.includes('Hello everyone.'));
+
+  const silent = whisper.formatWhisperOutput({
+    language: 'en',
+    duration: 60,
+    speech_seconds: 0.1,
+    words: [],
+  });
+  assert.equal(silent.status, 'no_speech');
+});

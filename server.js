@@ -2553,6 +2553,49 @@ if (enableConversionSweep) {
       setInterval(refreshTick, 30 * 60 * 1000).unref();
     }
   }
+
+  // Parallel subtitle worker across hub + all spokes: each node claims a
+  // different queued job atomically via claimNextSubtitleJob(workerId).
+  if (process.env.SUBTITLE_WORKER !== '0') {
+    let subRunning = false;
+    const workerId = String(process.env.NODE_ID || require('os').hostname() || 'node');
+    const subTick = async () => {
+      if (subRunning) return;
+      const subWorker = require('./src/subtitles/worker');
+      if (!subWorker.hasAsrEngine()) return;
+      subRunning = true;
+      try {
+        await subWorker.runNextQueuedJob({
+          workerId,
+          resolveInputPath: async (fileName) => {
+            const row = await db.getFile(fileName);
+            if (!row) return null;
+            const rends = (() => {
+              try {
+                const p = typeof row.preview_renditions === 'string' ? JSON.parse(row.preview_renditions) : row.preview_renditions;
+                return Array.isArray(p) ? p : [];
+              } catch { return []; }
+            })();
+            const discordR = rends
+              .filter(r => r && r.hls && r.hls.provider === 'discord' && Number(r.height) > 0)
+              .sort((a, b) => Number(a.height) - Number(b.height))[0];
+            if (discordR && (row.album_shared || !row.vault_item_id)) {
+              const base = String(config.baseUrl || `http://127.0.0.1:${process.env.PORT || 3000}`).replace(/\/+$/, '');
+              return `${base}/api/hls/${encodeURIComponent(fileName)}/discord/${Number(discordR.height)}.m3u8`;
+            }
+            const resolved = await getStorage().resolveRequest(row, { method: 'GET' });
+            return resolved && resolved.url ? String(resolved.url) : null;
+          },
+        });
+      } catch (err) {
+        console.warn('[subtitle-worker] tick failed:', err.message);
+      } finally {
+        subRunning = false;
+      }
+    };
+    setTimeout(subTick, 3 * 60 * 1000).unref();
+    setInterval(subTick, 60 * 1000).unref();
+  }
 }
 
 if (require.main === module) {

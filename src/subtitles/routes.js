@@ -14,6 +14,7 @@ const store = require('../subtitleStore');
 const vtt = require('./vtt');
 const { normalizeLang, labelForLang } = require('./embedded');
 const tinyasr = require('./tinyasr');
+const subWorker = require('./worker');
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 const LANG_RE = /^[a-z0-9-]{2,12}$/i;
@@ -151,7 +152,7 @@ function registerSubtitles(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
       const rows = await store.listSubtitles(name);
       payload = {
         fileName: name,
-        engineAvailable: tinyasr.isAvailable(),
+        engineAvailable: subWorker.hasAsrEngine(),
         tracks: rows.map(r => formatTrackSummary(name, r)),
       };
       setCachedList(name, payload);

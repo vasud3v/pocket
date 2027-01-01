@@ -10,6 +10,18 @@
 const store = require('../subtitleStore');
 const { extractEmbeddedSubtitles } = require('./embedded');
 const tinyasr = require('./tinyasr');
+const whisper = require('./whisper');
+
+function hasAsrEngine() {
+  return whisper.isAvailable() || tinyasr.isAvailable();
+}
+
+async function transcribeBestEngine(inputPath, opts = {}) {
+  if (whisper.isAvailable()) {
+    return whisper.transcribeWithWhisper(inputPath, opts);
+  }
+  return tinyasr.transcribeWithTinyAsr(inputPath, opts);
+}
 
 let activeCount = 0;
 
@@ -39,15 +51,15 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
       }
     }
 
-    // 2. TinyASR automatic transcription (when installed and enabled)
-    if (opts.allowAsr !== false && tinyasr.isAvailable()) {
-      const res = await tinyasr.transcribeWithTinyAsr(inputPath, {
+    // 2. Automatic speech-to-text (faster-whisper preferred, TinyASR fallback)
+    if (opts.allowAsr !== false && hasAsrEngine()) {
+      const res = await transcribeBestEngine(inputPath, {
         lang: opts.lang || 'auto',
         karaoke: opts.karaoke === true,
       });
       await store.saveSubtitle({ file_name: fileName, ...res });
       saved.push({ lang: res.lang, source: 'tinyasr', status: res.status, word_count: res.word_count || 0 });
-      return { ok: true, mode: 'tinyasr', status: res.status, tracks: saved };
+      return { ok: true, mode: whisper.isAvailable() ? 'faster-whisper' : 'tinyasr', status: res.status, tracks: saved };
     }
 
     if (opts.queueIfUnavailable && opts.allowAsr !== false) {
@@ -75,7 +87,7 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
  */
 async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath = null } = {}) {
   if (!workerId || typeof resolveInputPath !== 'function') return null;
-  if (!tinyasr.isAvailable()) return null;
+  if (!hasAsrEngine()) return null;
   const job = await store.claimNextSubtitleJob(workerId);
   if (!job) return null;
   let localPath = null;
@@ -85,7 +97,7 @@ async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath =
       await store.updateSubtitle(job.id, { status: 'failed', last_error: 'Source media unavailable', locked_by: null, locked_at: null });
       return { jobId: job.id, status: 'failed' };
     }
-    const res = await tinyasr.transcribeWithTinyAsr(localPath, { lang: job.lang || 'auto' });
+    const res = await transcribeBestEngine(localPath, { lang: job.lang || 'auto' });
     await store.saveSubtitle({
       file_name: job.file_name,
       lang: res.lang,
@@ -124,6 +136,7 @@ async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath =
 
 module.exports = {
   isBusy,
+  hasAsrEngine,
   processLocalVideo,
   runNextQueuedJob,
 };
