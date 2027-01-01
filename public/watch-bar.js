@@ -138,7 +138,48 @@
       setTimeout(() => { copyBtn.textContent = 'Copy Link'; }, 1800);
     });
 
-    right.append(ccBtn, txBtn, boostBtn, copyBtn);
+    const likeBtn = document.createElement('button');
+    likeBtn.type = 'button';
+    likeBtn.className = 'mwp-wb-btn';
+    const LIKE_KEY = 'mwp_likes';
+    const LATER_KEY = 'mwp_watch_later';
+    const readArr = (k) => { try { const a = JSON.parse(localStorage.getItem(k) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+    const writeArr = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
+    const rawName = decodeURIComponent(fileName || '');
+    const pageTitle = (document.querySelector('figcaption h1, figcaption .name') || {}).textContent || rawName;
+    const syncLike = () => {
+      const liked = readArr(LIKE_KEY).includes(rawName);
+      likeBtn.classList.toggle('is-active', liked);
+      likeBtn.textContent = liked ? '♥ Liked' : '♡ Like';
+    };
+    likeBtn.addEventListener('click', () => {
+      const arr = readArr(LIKE_KEY);
+      const next = arr.includes(rawName) ? arr.filter(x => x !== rawName) : [...arr, rawName];
+      writeArr(LIKE_KEY, next);
+      syncLike();
+    });
+    syncLike();
+
+    const laterBtn = document.createElement('button');
+    laterBtn.type = 'button';
+    laterBtn.className = 'mwp-wb-btn';
+    const syncLater = () => {
+      const saved = readArr(LATER_KEY).some(x => x && x.fileName === rawName);
+      laterBtn.classList.toggle('is-active', saved);
+      laterBtn.textContent = saved ? '✓ Saved' : '+ Watch Later';
+    };
+    laterBtn.addEventListener('click', () => {
+      const arr = readArr(LATER_KEY);
+      const exists = arr.some(x => x && x.fileName === rawName);
+      const next = exists
+        ? arr.filter(x => x && x.fileName !== rawName)
+        : [{ fileName: rawName, title: pageTitle.trim(), watchUrl: window.location.pathname }, ...arr].slice(0, 40);
+      writeArr(LATER_KEY, next);
+      syncLater();
+    });
+    syncLater();
+
+    right.append(likeBtn, laterBtn, ccBtn, txBtn, boostBtn, copyBtn);
 
     // Direct Delete button on Vault watch page (owner-only action, confirmed)
     if (isVault && fileName) {
@@ -198,6 +239,48 @@
             viewsBadge.textContent = data.label;
             viewsBadge.hidden = false;
           }
+        })
+        .catch(() => {});
+
+      // Auto-highlights: top distinct "Most replayed" peaks from video_heatmap.
+      fetch(`/api/heatmap/${encName}`, { credentials: 'same-origin' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(hm => {
+          const buckets = hm && Array.isArray(hm.buckets) ? hm.buckets : [];
+          const dur = Number(hm && hm.duration) || 0;
+          if (!buckets.length || dur < 15) return;
+          const ranked = buckets
+            .map((val, idx) => ({ idx, val: Number(val) || 0 }))
+            .filter(p => p.val > 0.25)
+            .sort((a, b) => b.val - a.val);
+          const peaks = [];
+          for (const p of ranked) {
+            if (peaks.every(x => Math.abs(x.idx - p.idx) >= 8)) peaks.push(p);
+            if (peaks.length >= 3) break;
+          }
+          if (!peaks.length) return;
+          peaks.sort((a, b) => a.idx - b.idx);
+          const chips = document.createElement('div');
+          chips.className = 'mwp-wb-group';
+          chips.style.marginTop = '8px';
+          chips.style.padding = '0 4px';
+          const lbl = document.createElement('span');
+          lbl.className = 'mwp-wb-badge';
+          lbl.textContent = 'Most replayed';
+          chips.appendChild(lbl);
+          for (const p of peaks) {
+            const sec = Math.floor((p.idx / buckets.length) * dur);
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'mwp-wb-btn';
+            btn.textContent = `🔥 ${fmtTime(sec)}`;
+            btn.addEventListener('click', () => {
+              try { video.currentTime = sec; } catch { /* ignore */ }
+              video.play().catch(() => {});
+            });
+            chips.appendChild(btn);
+          }
+          fig.appendChild(chips);
         })
         .catch(() => {});
 
