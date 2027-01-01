@@ -11,10 +11,10 @@ test('upscaler: CORS safety guard allows same-origin and Discord HLS only', () =
   assert.equal(upscaler.isCorsSafeUrl('https://other-cdn.example/video.mp4', 'https://mew-pocket.de5.net'), false);
 });
 
-test('upscaler: skips 1440p+ / 4K and sources exceeding display height', () => {
+test('upscaler: skips true 4K+ only and allows 480p/720p/1080p HD Boost', () => {
   assert.deepEqual(upscaler.shouldSkipForResolution(2160, 1080), { skip: true, reason: 'already_hd_4k' });
-  assert.deepEqual(upscaler.shouldSkipForResolution(1440, 1440), { skip: true, reason: 'already_hd_4k' });
-  assert.deepEqual(upscaler.shouldSkipForResolution(1080, 720), { skip: true, reason: 'source_exceeds_display' });
+  assert.deepEqual(upscaler.shouldSkipForResolution(1440, 1440), { skip: false, reason: null });
+  assert.deepEqual(upscaler.shouldSkipForResolution(1080, 720), { skip: false, reason: null });
   assert.deepEqual(upscaler.shouldSkipForResolution(480, 1080), { skip: false, reason: null });
 });
 

@@ -25,7 +25,7 @@
   const MODE_ORDER = ['off', 'crisp', 'cas'];
   const MAX_CANVAS_W = 3840;
   const MAX_CANVAS_H = 2160;
-  const HIGH_RES_SKIP_HEIGHT = 1440;
+  const HIGH_RES_SKIP_HEIGHT = 2160;
   const WATCHDOG_FRAME_MS = 45;
   const WATCHDOG_BAD_FRAMES = 30;
 
@@ -48,8 +48,10 @@
   function shouldSkipForResolution(videoHeight, displayHeight) {
     const vh = Number(videoHeight) || 0;
     const dh = Number(displayHeight) || 0;
+    // Only auto-skip true 4K+ sources; let explicit HD Boost run on 480p/720p/1080p
+    // even inside smaller non-fullscreen player windows.
     if (vh >= HIGH_RES_SKIP_HEIGHT) return { skip: true, reason: 'already_hd_4k' };
-    if (vh > 0 && dh > 0 && vh >= dh * 1.15) return { skip: true, reason: 'source_exceeds_display' };
+    if (vh > 0 && dh > 0 && vh >= dh * 3) return { skip: true, reason: 'source_exceeds_display' };
     return { skip: false, reason: null };
   }
 
@@ -167,7 +169,7 @@
       // Contrast-adaptive weight prevents ringing/halos on already sharp edges.
       vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
       amp = sqrt(amp);
-      vec3 wgt = -amp * mix(0.12, 0.22, u_sharpness);
+      vec3 wgt = -amp * mix(0.16, 0.30, u_sharpness);
       vec3 outCol = (c + (n + s + w + e) * wgt) / (1.0 + 4.0 * wgt);
       gl_FragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
     }
@@ -354,7 +356,7 @@
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         gl.uniform2f(uTexel, 1 / Math.max(1, video.videoWidth || target.width), 1 / Math.max(1, video.videoHeight || target.height));
-        gl.uniform1f(uSharpness, 0.72);
+        gl.uniform1f(uSharpness, 0.90);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       } catch (err) {
         // SecurityError (tainted canvas) or driver error -> fail safe to Sharpen!
@@ -447,6 +449,7 @@
     const onPlay = () => { if (mode === 'cas') { if (!glCtx) startCas(); else scheduleNext(); } };
     const onPause = () => stopLoop();
     const onMeta = () => { if (mode === 'cas') startCas(); };
+    const onSeeked = () => { if (mode === 'cas' && glCtx) drawFrame(); };
     const onVis = () => { if (document.hidden) stopLoop(); else if (mode === 'cas' && !video.paused) scheduleNext(); };
 
     canvas.addEventListener('webglcontextlost', onContextLost);
@@ -454,6 +457,9 @@
     video.addEventListener('pause', onPause);
     video.addEventListener('ended', onPause);
     video.addEventListener('loadedmetadata', onMeta);
+    video.addEventListener('loadeddata', onSeeked);
+    video.addEventListener('canplay', onSeeked);
+    video.addEventListener('seeked', onSeeked);
     document.addEventListener('visibilitychange', onVis);
 
     if (mode !== 'off') setMode(mode, false);
@@ -471,6 +477,9 @@
         video.removeEventListener('pause', onPause);
         video.removeEventListener('ended', onPause);
         video.removeEventListener('loadedmetadata', onMeta);
+        video.removeEventListener('loadeddata', onSeeked);
+        video.removeEventListener('canplay', onSeeked);
+        video.removeEventListener('seeked', onSeeked);
         document.removeEventListener('visibilitychange', onVis);
         root.classList.remove('mwp-upscale-crisp');
         try { canvas.remove(); } catch { /* ignore */ }
