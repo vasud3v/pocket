@@ -335,14 +335,13 @@ async function handleDeleteFiles(req, res) {
     if (!/^[a-z0-9]{1,12}(\.[a-z0-9]{1,8})?$/i.test(name)) continue;
     const row = await db.getFile(name);
     if (!row || row.owner_hash !== userhash) continue;
-    // Vault files belong to the private Vault lifecycle and must not be
-    // deleted through the legacy public file API (which would orphan items).
-    if (row.vault_item_id) continue;
+    const isVaultFile = Boolean(row.vault_item_id);
     try {
       await getStorage().remove(row);
     } catch (err) {
-      console.error('discord delete failed:', err);
-      continue;
+      console.error('storage delete failed:', err);
+      // Still allow explicit owner delete if the storage object was already removed.
+      if (!/not found|404|nosuchkey/i.test(String(err && err.message || ''))) continue;
     }
     if (await db.deleteFilesOwnedBy([name], userhash)) {
       removed++;
@@ -351,6 +350,16 @@ async function handleDeleteFiles(req, res) {
       // file stops streaming from the CDN immediately.
       await mediaCache.invalidate(name, { purge: true, row }).catch(() => {});
       await forgetStoryboard(name);
+      // If deleting the last file under a Vault item, purge the empty item so
+      // no orphan shell stays behind in the Vault library.
+      if (isVaultFile && typeof db.vaultFilesForItemAll === 'function' && typeof db.vaultPurgeItem === 'function') {
+        try {
+          const remaining = await db.vaultFilesForItemAll(row.vault_item_id, userhash);
+          if (!Array.isArray(remaining) || remaining.length === 0) {
+            await db.vaultPurgeItem(row.vault_item_id, userhash);
+          }
+        } catch { /* non-fatal cleanup */ }
+      }
     }
   }
   return text(res, 200, `Removed ${removed} file(s).`);

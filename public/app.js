@@ -3577,9 +3577,7 @@
         const selectControl = owned
           ? `<label class="album-item-select" title="Select item (Shift-click for a range)"><input type="checkbox" data-select-album-file value="${esc(file.name)}" aria-label="Select ${esc(file.originalName)}"></label>`
           : '';
-        // Vault files stay in the owner's Vault library: removing them from an
-        // album only unlinks them, so do not offer a permanent-delete button.
-        const deleteControl = owned && !file.vault
+        const deleteControl = owned
           ? `<button class="album-item-btn album-item-delete" type="button" data-delete-album-file="${esc(file.name)}" aria-label="Delete ${esc(file.originalName)}" title="Delete permanently">${icon('trash', true)}</button>`
           : '';
         const badgeMarkup = `<span class="album-item-badge" aria-hidden="true">${esc(kind === 'video' ? (knownDur ? formatDuration(knownDur) : ext) : ext)}</span>`;
