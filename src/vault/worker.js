@@ -10,9 +10,10 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const { openVaultSource, extensionOf } = require('./fetch');
-const { openMagnetSource, isMagnetUrl, isTorrentUrl } = require('./magnet');
+const { openMagnetSource, isMagnetUrl, isTorrentUrl, parseMagnet } = require('./magnet');
 const { openAria2Source, hasAria2 } = require('./aria2');
 const { openLibtorrentSource, hasLibtorrent } = require('./libtorrent');
+const { scrapeSwarmHealth } = require('./trackerScrape');
 const { shouldAttemptLocalRepair, repairVideoFile } = require('./repair');
 
 let activeWorkerStats = {
@@ -461,19 +462,44 @@ async function readTorrentBuffer(src) {
         || err.code === 'too_large'
         || effectiveSignal.aborted;
       const canFallback = isMagnet && !deps.openMagnet && !fatal;
-      if (!canFallback || openSource === openMagnetSource) throw err;
-      if (openSource === openLibtorrentSource && hasAria2()) {
-        console.warn(`[vault] libtorrent failed (${err.message}); falling back to aria2c`);
-        try {
-          source = await openAria2Source(sourceOpts);
-        } catch (err2) {
-          if (effectiveSignal.aborted || (err2 && (err2.code === 'cancelled' || err2.code === 'too_large'))) throw err2;
-          console.warn(`[vault] aria2c failed (${err2.message}); falling back to WebTorrent`);
-          source = await openMagnetSource(sourceOpts);
+      let finalErr = err;
+      if (canFallback && openSource !== openMagnetSource) {
+        if (openSource === openLibtorrentSource && hasAria2()) {
+          console.warn(`[vault] libtorrent failed (${err.message}); falling back to aria2c`);
+          try {
+            source = await openAria2Source(sourceOpts);
+            finalErr = null;
+          } catch (err2) {
+            if (effectiveSignal.aborted || (err2 && (err2.code === 'cancelled' || err2.code === 'too_large'))) throw err2;
+            console.warn(`[vault] aria2c failed (${err2.message}); falling back to WebTorrent`);
+            try { source = await openMagnetSource(sourceOpts); finalErr = null; } catch (err3) { finalErr = err3; }
+          }
+        } else {
+          console.warn(`[vault] ${openSource === openLibtorrentSource ? 'libtorrent' : 'aria2c'} failed (${err.message}); falling back to WebTorrent`);
+          try { source = await openMagnetSource(sourceOpts); finalErr = null; } catch (err3) { finalErr = err3; }
         }
-      } else {
-        console.warn(`[vault] ${openSource === openLibtorrentSource ? 'libtorrent' : 'aria2c'} failed (${err.message}); falling back to WebTorrent`);
-        source = await openMagnetSource(sourceOpts);
+      }
+      if (finalErr) {
+        // Fast dead-torrent check: if all engines stalled/failed on a magnet,
+        // scrape working UDP trackers before retrying blindly.
+        if (isMagnet && !deps.openMagnet && finalErr.code === 'source_unavailable' && !effectiveSignal.aborted) {
+          try {
+            const parsed = parseMagnet(transfer.source_url);
+            if (parsed && parsed.hash && /^[a-f0-9]{40}$/i.test(parsed.hash)) {
+              const health = await scrapeSwarmHealth(parsed.hash, parsed.trackers);
+              if (health.checked >= 2 && health.maxSeeders === 0 && health.maxLeechers === 0) {
+                throw new VaultError(
+                  'source_unavailable',
+                  `No active seeders found (0 seeders, 0 leechers across ${health.checked} working trackers). This torrent appears to be dead.`,
+                  { retryable: false },
+                );
+              }
+            }
+          } catch (scrapeErr) {
+            if (scrapeErr && scrapeErr.retryable === false) throw scrapeErr;
+          }
+        }
+        throw finalErr;
       }
     }
     // Auto-handoff .torrent URLs / application/x-bittorrent responses to aria2/WebTorrent

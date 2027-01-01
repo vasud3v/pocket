@@ -308,6 +308,9 @@
     if (code === 'unsupported_ed2k' && error && error.message) {
       return error.message;
     }
+    if (code === 'source_unavailable' && error && error.message && /no active seeders|0 seeders|dead torrent|torrent download stalled/i.test(error.message)) {
+      return error.message;
+    }
 
     if (code === 'storage_rejected') {
       return 'Storage denied the upload — the bucket may be full or read-only.';
