@@ -28,6 +28,14 @@ def main():
     audio_input = args.input
     if args.input.lower().endswith(".wav"):
         with wave.open(args.input, "rb") as wf:
+            if wf.getnframes() == 0:
+                sys.stdout.write(json.dumps({
+                    "language": args.lang.strip().lower() if args.lang and args.lang.strip().lower() not in ("", "auto") else "und",
+                    "duration": 0,
+                    "speech_seconds": 0,
+                    "words": [],
+                }))
+                return
             if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 16000:
                 pcm = wf.readframes(wf.getnframes())
                 audio_input = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0

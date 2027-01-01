@@ -210,6 +210,10 @@ function isAlreadyOnDiscord(row) {
     const account = pool.get(row.account_id);
     if (!account) {
       console.warn(`[migrate] skipping ${row.name}: unknown HF account ${row.account_id}`);
+      if (!args.name) {
+        cooldown[row.name] = Date.now() + COOLDOWN_MS;
+        saveCooldown(cooldown);
+      }
       unlockVideo(lockFile);
       failed += 1;
       continue;
@@ -219,6 +223,9 @@ function isAlreadyOnDiscord(row) {
       let rends = parseRenditions(row).filter(r => r && r.key && !r.codec);
       if (!rends.length && row.preview_key) {
         rends = [{ height: 720, key: row.preview_key, mime: row.preview_mime || 'video/mp4', size: Number(row.preview_size) || 0 }];
+      }
+      if (!rends.length) {
+        throw new Error('no playable non-codec MP4 rendition found');
       }
       const locals = new Map();
       for (const r of rends) {
@@ -244,14 +251,15 @@ function isAlreadyOnDiscord(row) {
       });
       console.log(`[migrate] OK ${row.name} -> ${res.masterPath} (${res.qualities.map(q => `${q.quality}p:${q.count}`).join(', ')})`);
 
-      // Best-effort subtitle sidecar while the downloaded MP4 is already on disk
-      // (zero extra download, never blocks migration or HF cleanup).
+      // Best-effort embedded subtitle extraction while the downloaded MP4 is on disk
+      // (instant, zero ASR blocking so HF migration stays fast). ASR runs in the
+      // dedicated parallel subtitle worker loop.
       if (process.env.SUBTITLE_AUTO !== '0') {
         try {
           const firstLocal = locals.values().next().value;
           if (firstLocal) {
             await require('../src/subtitles/worker').processLocalVideo(row.name, firstLocal, {
-              allowAsr: process.env.SUBTITLE_ASR !== '0',
+              allowAsr: false,
             });
           }
         } catch (subErr) {
