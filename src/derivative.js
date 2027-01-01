@@ -148,6 +148,7 @@ const HW_ENCODERS = ['h264_nvenc', 'h264_qsv', 'h264_amf'];
 function buildFfmpegArgs(kind, input, output, {
   encoder = 'libx264', hwaccel = false, copyAudio = false,
   preset = 'veryfast', crf = '20', tonemap = false, fps, maxrateKbps = null, audio = null,
+  avSyncAnalysis = null,
 } = {}) {
   if (kind === 'image') return ['-y', '-i', input, '-q:v', '3', output];
   const args = [];
@@ -196,6 +197,13 @@ function buildFfmpegArgs(kind, input, output, {
     // AAC-LC 48 kHz: the audio half of "plays everywhere". The bitrate never
     // exceeds what the source already spent (a 64k voice track re-encoded at
     // 160k is 2.5x the bytes for nothing), and mono stays mono.
+    if (avSyncAnalysis && avSyncAnalysis.needsFix) {
+      const syncArgs = require('./avSync').buildAvSyncFilterArgs(avSyncAnalysis);
+      for (let i = 0; i < syncArgs.length; i += 2) {
+        if (syncArgs[i] === '-fps_mode' && encoder === 'remux') continue;
+        args.push(syncArgs[i], syncArgs[i + 1]);
+      }
+    }
     args.push('-c:a', 'aac', '-ar', '48000', '-b:a', `${(audio && audio.bitrateKbps) || 128}k`);
     if (audio && audio.channels) args.push('-ac', String(audio.channels));
   }
@@ -470,13 +478,20 @@ function attemptBudgetMs(sizeBytes, msPerMb, minMs, maxMs) {
 async function transcodeVideo(input, output, sizeBytes, probe, decision, onProgress) {
   const meta = probe || await probeMedia(input).catch(() => null);
   const plan = decision || planCompression({ probe: meta, size: sizeBytes, container: 'other' });
-  const copyAudio = Boolean(meta && meta.audioCodecs.every(c => c === 'aac' || c === 'mp3'));
+  const syncCheck = await require('./avSync').probeAvSync(input).catch(() => null);
+  const needsAvSyncFix = Boolean(syncCheck && syncCheck.needsFix);
+  if (needsAvSyncFix) {
+    console.log(`[derivative] A/V sync repair (${syncCheck.reasons.join(', ')}) for ${path.basename(input)}`);
+  }
+  const copyAudio = !needsAvSyncFix && Boolean(meta && meta.audioCodecs.every(c => c === 'aac' || c === 'mp3'));
   const duration = Number(meta && meta.duration) || 0;
   const reporter = typeof onProgress === 'function' && duration > 0
     ? seconds => onProgress(Math.min(100, (seconds / duration) * 100))
     : undefined;
   if (plan.mode === 'remux') {
-    const args = buildFfmpegArgs('video', input, output, { encoder: 'remux', copyAudio, audio: plan.audio });
+    const args = buildFfmpegArgs('video', input, output, {
+      encoder: 'remux', copyAudio, audio: plan.audio, avSyncAnalysis: syncCheck,
+    });
     try {
       await runFfmpegArgs(args, attemptBudgetMs(sizeBytes, 600, 2 * MINUTE, 15 * MINUTE), { onOutTime: reporter });
       return 'remux';
@@ -494,7 +509,7 @@ async function transcodeVideo(input, output, sizeBytes, probe, decision, onProgr
       label: preferred,
       args: buildFfmpegArgs('video', input, output, {
         encoder: preferred, hwaccel: true, copyAudio, audio: plan.audio,
-        maxrateKbps: plan.maxrateKbps, fps: meta && meta.fps,
+        maxrateKbps: plan.maxrateKbps, fps: meta && meta.fps, avSyncAnalysis: syncCheck,
       }),
       timeoutMs: attemptBudgetMs(sizeBytes, 2000, 5 * MINUTE, 30 * MINUTE),
     });
@@ -513,6 +528,7 @@ async function transcodeVideo(input, output, sizeBytes, probe, decision, onProgr
       crf: String(plan.crf),
       maxrateKbps: plan.maxrateKbps,
       tonemap: plan.tonemap,
+      avSyncAnalysis: syncCheck,
       fps: meta && meta.fps,
     }),
     timeoutMs: attemptBudgetMs(sizeBytes, 9000, 5 * MINUTE, 60 * MINUTE),
