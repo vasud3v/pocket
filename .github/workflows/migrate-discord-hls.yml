@@ -21,7 +21,7 @@ on:
 
 jobs:
   migrate:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -31,14 +31,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --omit=dev
       - name: Install ffmpeg
-        shell: pwsh
         run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress | Out-Null
-          }
-          ffmpeg -version | Select-Object -First 1
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -n 1
       - name: Run HF -> Discord HLS migration
-        shell: pwsh
         env:
           SUPABASE_URL: 'https://supabase.mew-pocket.de5.net'
           SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPA_SUPABASE_SERVICE_ROLE_KEY }}'
@@ -57,21 +55,19 @@ jobs:
           DRY_RUN: '${{ inputs.dry_run }}'
           LIMIT: '${{ inputs.limit }}'
         run: |
-          $ch = $env:DISCORD_CHANNEL_ID
-          if (-not $env:CATBOX_CHANNEL_2) { $env:CATBOX_CHANNEL_2 = $ch }
-          if (-not $env:CATBOX_CHANNEL_3) { $env:CATBOX_CHANNEL_3 = $ch }
-          if (-not $env:CATBOX_CHANNEL_4) { $env:CATBOX_CHANNEL_4 = $ch }
-          if (-not $env:CATBOX_CHANNEL_5) { $env:CATBOX_CHANNEL_5 = $ch }
-          $fleet = @(
-            @{ id = 'primary'; token = $env:PRIMARY_TOKEN; channelId = $ch },
-            @{ id = 'bot2'; token = $env:BOT2_TOKEN; channelId = $env:CATBOX_CHANNEL_2 },
-            @{ id = 'bot3'; token = $env:BOT3_TOKEN; channelId = $env:CATBOX_CHANNEL_3 },
-            @{ id = 'bot4'; token = $env:BOT4_TOKEN; channelId = $env:CATBOX_CHANNEL_4 },
-            @{ id = 'bot5'; token = $env:BOT5_TOKEN; channelId = $env:CATBOX_CHANNEL_5 }
-          ) | Where-Object { $_.token }
-          $env:DISCORD_BOTS = $fleet | ConvertTo-Json -Compress -Depth 5
-          $argsList = @('scripts/migrate-hf-to-discord-hls.js')
-          if ($env:DRY_RUN -eq 'true') { $argsList += '--dry-run' }
-          if ($env:DROP_HF -eq 'true') { $argsList += '--drop-hf' }
-          if ($env:LIMIT -and $env:LIMIT -ne '0') { $argsList += @('--limit', $env:LIMIT) }
-          node @argsList
+          export DISCORD_BOTS=$(node -e "
+            const ch = process.env.DISCORD_CHANNEL_ID || '';
+            const fleet = [
+              { id: 'primary', token: process.env.PRIMARY_TOKEN, channelId: ch },
+              { id: 'bot2', token: process.env.BOT2_TOKEN, channelId: process.env.CATBOX_CHANNEL_2 || ch },
+              { id: 'bot3', token: process.env.BOT3_TOKEN, channelId: process.env.CATBOX_CHANNEL_3 || ch },
+              { id: 'bot4', token: process.env.BOT4_TOKEN, channelId: process.env.CATBOX_CHANNEL_4 || ch },
+              { id: 'bot5', token: process.env.BOT5_TOKEN, channelId: process.env.CATBOX_CHANNEL_5 || ch },
+            ].filter(b => b.token && b.channelId);
+            console.log(JSON.stringify(fleet));
+          ")
+          ARGS=(scripts/migrate-hf-to-discord-hls.js)
+          [ "$DRY_RUN" = "true" ] && ARGS+=(--dry-run)
+          [ "$DROP_HF" = "true" ] && ARGS+=(--drop-hf)
+          [ -n "$LIMIT" ] && [ "$LIMIT" != "0" ] && ARGS+=(--limit "$LIMIT")
+          node "${ARGS[@]}"
