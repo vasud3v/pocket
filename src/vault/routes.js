@@ -168,8 +168,46 @@ function register(app) {
 
   /* ------------------------------ transfers ------------------------------ */
 
+  function parseEd2kFileLink(raw) {
+    const s = String(raw || '').trim();
+    if (!/^ed2k:\/\//i.test(s)) return null;
+    const m = /^ed2k:\/\/\|file\|([^|]+)\|(\d+)\|([a-f0-9]{32})\|/i.exec(s);
+    if (!m) return { name: null, size: null, hash: null };
+    let name = m[1];
+    try { name = decodeURIComponent(name); } catch { /* keep raw */ }
+    return {
+      name: String(name || '').slice(0, 120),
+      size: Number(m[2]) || null,
+      hash: m[3].toUpperCase(),
+    };
+  }
+
+  function formatBytesShort(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return '';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    let v = n;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+    return `${v.toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+  }
+
   router.post('/transfers', requireVaultUser, jsonBody, wrap(async (req, res) => {
     const body = req.body || {};
+    const ed2k = parseEd2kFileLink(body.url);
+    if (ed2k) {
+      const parts = [];
+      if (ed2k.name) parts.push(`"${ed2k.name}"`);
+      if (ed2k.size) parts.push(formatBytesShort(ed2k.size));
+      if (ed2k.hash) parts.push(`MD4 ${ed2k.hash.slice(0, 8)}…`);
+      const detail = parts.length ? ` (${parts.join(', ')})` : '';
+      return vaultError(
+        res,
+        400,
+        'unsupported_ed2k',
+        `That's an eD2k/eMule link${detail}, not a BitTorrent magnet. Use a magnet:? link, a .torrent file/URL, or a direct http(s):// URL.`,
+      );
+    }
     const url = normalizeSourceUrl(body.url);
     if (!url) return vaultError(res, 400, 'invalid_url', 'Enter a valid http(s) URL or magnet link.');
     const name = body.name ? String(body.name).slice(0, 200) : null;

@@ -296,13 +296,18 @@
     storage_unavailable: 'The vault had a problem saving the file. Try again in a moment.',
     invalid_selection: 'Select at least one valid file from this item.',
     invalid_album: 'Choose an album for these files.',
-    album_full: 'That album is full. Remove a file from it or choose another album.'
+    album_full: 'That album is full. Remove a file from it or choose another album.',
+    unsupported_ed2k: 'That is an eD2k/eMule link, not a BitTorrent magnet. Use a magnet:? link, a .torrent file/URL, or a direct http(s):// URL.'
   };
 
   function describeError(error, cat) {
     var category = cat || 'generic';
     var code = error && error.code ? error.code : 'unknown';
     var status = error && error.status ? error.status : 0;
+
+    if (code === 'unsupported_ed2k' && error && error.message) {
+      return error.message;
+    }
 
     if (code === 'storage_rejected') {
       return 'Storage denied the upload — the bucket may be full or read-only.';
