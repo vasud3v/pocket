@@ -1,3 +1,4 @@
+-- 021-video-subtitles.sql
 -- TinyASR & embedded subtitles table with Postgres full-text search index.
 -- Stores WebVTT captions (~40-100 KB per hour of video) and paragraph-formatted
 -- transcripts directly in Supabase for instant playback and spoken-word search.
@@ -38,3 +39,8 @@ create index if not exists idx_video_subtitles_claim
 
 create index if not exists idx_video_subtitles_search
   on public.video_subtitles using gin (search_vec);
+
+alter table public.video_subtitles enable row level security;
+revoke all on table public.video_subtitles from public, anon, authenticated;
+grant all on table public.video_subtitles to service_role;
+grant usage, select on sequence public.video_subtitles_id_seq to service_role;
