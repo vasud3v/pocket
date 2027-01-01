@@ -1656,6 +1656,7 @@ ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
 <script src="/timeline.js?v=mewpocket-14" defer></script>
 <script src="/subtitles-ui.js?v=1" defer></script>
+<script src="/upscaler.js?v=1" defer></script>
 <script src="/player-init.js?v=19" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.

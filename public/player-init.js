@@ -235,7 +235,15 @@
       try { window.MewSubtitles.mount(root, video, ccSection); } catch { /* optional */ }
     }
 
-    panel.append(header, speedGrid, qualitySection, ccSection, loopSection);
+    // Enhance / GPU Upscaler section (populated by upscaler.js)
+    const upscaleSection = document.createElement('div');
+    upscaleSection.className = 'vc-settings-section vc-upscale-section';
+    upscaleSection.hidden = true;
+    if (window.MewUpscaler && typeof window.MewUpscaler.attach === 'function') {
+      try { window.MewUpscaler.attach(root, video, upscaleSection); } catch { /* optional */ }
+    }
+
+    panel.append(header, speedGrid, qualitySection, ccSection, upscaleSection, loopSection);
     root.appendChild(panel);
 
     function syncSpeed() {
@@ -906,6 +914,9 @@
       } else if (key === ']' && video._mwpSubtitles) {
         event.preventDefault();
         video._mwpSubtitles.nudgeOffset(0.5);
+      } else if (key === 'u' && video._mwpUpscaler) {
+        event.preventDefault();
+        video._mwpUpscaler.cycle();
       }
     });
   }
