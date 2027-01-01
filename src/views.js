@@ -55,6 +55,22 @@ async function incrementViewInSupabase(name) {
   return Number.isFinite(Number(val)) ? Number(val) : null;
 }
 
+async function recordCoViewInSupabase(srcName, dstName) {
+  const url = String(process.env.SUPABASE_URL || config.supabaseUrl || '').replace(/\/+$/, '');
+  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || config.supabaseServiceKey || '');
+  if (!url || !key || !srcName || !dstName || srcName === dstName) return;
+  await fetch(`${url}/rest/v1/rpc/record_co_view`, {
+    method: 'POST',
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'curl/8.5.0',
+    },
+    body: JSON.stringify({ p_src: srcName, p_dst: dstName, p_weight: 1.0 }),
+  }).catch(() => {});
+}
+
 function registerViews(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
   const wrap = asyncRoute || (fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next));
   const viewThrottle = makeThrottle
@@ -74,7 +90,7 @@ function registerViews(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
     return res.json({ fileName: name, viewCount: count, label: formatViews(count) });
   }));
 
-  app.post('/api/views/:name', viewThrottle, wrap(async (req, res) => {
+  app.post('/api/views/:name', viewThrottle, require('express').json({ limit: '2kb' }), wrap(async (req, res) => {
     const name = String(req.params.name || '');
     if (!NAME_RE.test(name)) return res.status(404).json({ error: 'Not found.' });
     const row = await mediaCache.getRow(name, () => db.getFile(name));
@@ -91,6 +107,10 @@ function registerViews(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
       return res.json({ fileName: name, viewCount: current, counted: false, label: formatViews(current) });
     }
     const nextCount = await incrementViewInSupabase(name).catch(() => null);
+    const prevName = req.body && typeof req.body.prevName === 'string' ? req.body.prevName.trim() : '';
+    if (prevName && NAME_RE.test(prevName) && prevName !== name) {
+      recordCoViewInSupabase(prevName, name).catch(() => {});
+    }
     const finalCount = nextCount != null ? nextCount : current + 1;
     if (typeof mediaCache.invalidate === 'function') {
       mediaCache.invalidate(name).catch(() => {});

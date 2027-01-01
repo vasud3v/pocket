@@ -49,3 +49,14 @@ test('recommendations: produces varied fallback order across different videos', 
   const r2 = rec.rankRecommendations({ name: 'x2.mp4', original_name: 'beta.mp4', size: 10_000_000 }, candidates, { limit: 6 });
   assert.notDeepEqual(r1.map(x => x.name), r2.map(x => x.name));
 });
+
+test('recommendations: boosts co-viewed videos ("Watchers also liked")', () => {
+  const candidates = [
+    { name: 'a1.mp4', original_name: 'first.mp4', mime: 'video/mp4', size: 10_000_000, view_count: 1, uploaded_at: Date.now() },
+    { name: 'a2.mp4', original_name: 'second.mp4', mime: 'video/mp4', size: 10_000_000, view_count: 1, uploaded_at: Date.now() },
+  ];
+  const coViews = new Map([['a2.mp4', 4.5]]);
+  const ranked = rec.rankRecommendations({ name: 'src.mp4', original_name: 'start.mp4', size: 10_000_000 }, candidates, { coViews });
+  assert.equal(ranked[0].name, 'a2.mp4');
+  assert.equal(ranked[0].reason, 'Watchers also liked');
+});

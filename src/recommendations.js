@@ -101,7 +101,7 @@ function seededUnit(a, b) {
   return ((h >>> 0) % 10000) / 10000;
 }
 
-function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now() } = {}) {
+function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now(), coViews = null } = {}) {
   const pool = (Array.isArray(candidates) ? candidates : [])
     .filter(c => c && c.name && c.name !== target.name && isVideoRow(c));
   if (!pool.length) return [];
@@ -127,15 +127,22 @@ function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now(
     const jitter = seededUnit(target.name, c.name);
 
     const views = Math.max(0, Number(c.view_count) || 0);
-    const popularity = views > 0 ? Math.min(0.20, Math.log1p(views) * 0.03) : 0;
+    // Hacker News / Reddit inspired time-decayed popularity: fresh popular
+    // videos rise naturally without stale old videos dominating forever.
+    const ageDays = uploadedAt > 0 ? Math.max(0, (nowMs - uploadedAt) / (24 * 3600 * 1000)) : 7;
+    const trending = views > 0 ? (Math.log1p(views) / Math.pow(1 + ageDays / 7, 1.2)) : 0;
+    const popularity = Math.min(0.18, trending * 0.08);
+    const coScore = (coViews && coViews.get(c.name)) ? Math.min(0.40, Number(coViews.get(c.name)) * 0.12) : 0;
 
-    let score = sim * 0.45 + sizeSim * 0.08 + recency * 0.04 + popularity + jitter * 0.14;
+    let score = sim * 0.45 + sizeSim * 0.08 + recency * 0.04 + popularity + coScore + jitter * 0.12;
     if (samePack) score += 0.60;
     if (hasDiscordHls(c)) score += 0.04;
 
     let reason = 'For you';
     if (samePack) reason = 'Same pack';
+    else if (coScore >= 0.12) reason = 'Watchers also liked';
     else if (sim >= 0.18) reason = 'Similar';
+    else if (trending >= 1.2) reason = 'Trending';
     else if (views >= 5) reason = 'Popular';
     else if (hasDiscordHls(c)) reason = 'Discord HD';
     else if (recency >= 0.85) reason = 'New';
@@ -199,7 +206,25 @@ function registerRecommendations(app, { isPublicFileRow, asyncRoute }) {
       candidates = [];
     }
 
-    const items = rankRecommendations(row, candidates, { limit });
+    let coViews = null;
+    try {
+      const sbUrl = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+      const sbKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
+      if (sbUrl && sbKey) {
+        const cr = await fetch(
+          `${sbUrl}/rest/v1/video_co_views?src_name=eq.${encodeURIComponent(name)}&select=dst_name,score&order=score.desc&limit=40`,
+          { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}`, 'User-Agent': 'curl/8.5.0' } },
+        );
+        if (cr.ok) {
+          const rows = await cr.json();
+          if (Array.isArray(rows) && rows.length) {
+            coViews = new Map(rows.map(r => [r.dst_name, Number(r.score) || 0]));
+          }
+        }
+      }
+    } catch { /* optional co-view boost */ }
+
+    const items = rankRecommendations(row, candidates, { limit, coViews });
     const payload = { fileName: name, items };
     if (recCache.size > 300) {
       const oldest = recCache.keys().next().value;

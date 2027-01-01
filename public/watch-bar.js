@@ -201,11 +201,24 @@
         })
         .catch(() => {});
 
+      // PeerTube-style qualified view threshold: count after 10s of actual
+      // playback (or 50% of duration if shorter than 10s) so accidental clicks
+      // and quick refreshes do not inflate counts.
       let viewSent = false;
-      video.addEventListener('play', () => {
+      let watchedSec = 0;
+      let lastT = null;
+      const sendView = () => {
         if (viewSent) return;
         viewSent = true;
-        fetch(`/api/views/${encName}`, { method: 'POST', credentials: 'same-origin' })
+        let prevName = '';
+        try { prevName = sessionStorage.getItem('mwp_last_video') || ''; } catch { /* ignore */ }
+        try { sessionStorage.setItem('mwp_last_video', decodeURIComponent(fileName)); } catch { /* ignore */ }
+        fetch(`/api/views/${encName}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prevName: prevName && prevName !== decodeURIComponent(fileName) ? prevName : null }),
+        })
           .then(r => (r.ok ? r.json() : null))
           .then(data => {
             if (data && data.label) {
@@ -214,6 +227,17 @@
             }
           })
           .catch(() => {});
+      };
+      video.addEventListener('timeupdate', () => {
+        if (viewSent || video.paused) { lastT = video.currentTime || 0; return; }
+        const cur = video.currentTime || 0;
+        if (lastT !== null && cur > lastT && (cur - lastT) < 2.5) {
+          watchedSec += (cur - lastT);
+        }
+        lastT = cur;
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+        const threshold = dur > 0 ? Math.min(10, dur * 0.5) : 10;
+        if (watchedSec >= threshold) sendView();
       });
     }
     setTimeout(syncBoost, 400);
