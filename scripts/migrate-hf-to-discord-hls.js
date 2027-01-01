@@ -268,6 +268,28 @@ function isAlreadyOnDiscord(row) {
       }
 
       if (args.dropHf) {
+        // Pre-flight check: verify first and last Discord segments are live (HEAD 200)
+        // before deleting ANY Hugging Face object.
+        const firstQ = res.qualities && res.qualities[0] ? Number(res.qualities[0].quality) : 0;
+        if (firstQ > 0) {
+          const dStore = require('../src/discordHlsStore');
+          const segRows = await dStore.listDiscordHlsSegments(row.name, firstQ);
+          if (!segRows || !segRows.length) {
+            throw new Error(`refusing HF delete for ${row.name}: 0 Discord segments found`);
+          }
+          const checkSegs = segRows.length > 1 ? [segRows[0], segRows[segRows.length - 1]] : [segRows[0]];
+          for (const seg of checkSegs) {
+            if (!seg.cdn_url) continue;
+            const headRes = await fetch(seg.cdn_url, { method: 'HEAD', signal: AbortSignal.timeout(15_000) });
+            const cl = Number(headRes.headers.get('content-length') || 0);
+            if (!headRes.ok || (headRes.headers.has('content-length') && cl <= 0)) {
+              throw new Error(`refusing HF delete for ${row.name}: Discord seg ${seg.seg_index} HEAD failed (${headRes.status}, len=${cl})`);
+            }
+          }
+        }
+        // Grace window so any in-flight hub cache reads see the updated Discord metadata
+        // before the HF objects disappear.
+        await new Promise(r => setTimeout(r, 10_000));
         const keysToDrop = new Set();
         for (const r of rends) if (r.key) keysToDrop.add(r.key);
         if (row.preview_key) keysToDrop.add(row.preview_key);

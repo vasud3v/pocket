@@ -39,6 +39,8 @@ const storyboard = require('./src/storyboard');
 const heatmap = require('./src/heatmap');
 const apiTokens = require('./src/apiTokens');
 const hls = require('./src/hls');
+const mediaResolver = require('./src/mediaResolver');
+const discordMp4Stream = require('./src/discordMp4Stream');
 const { uploadOrigins, mediaConnectSrc } = require('./src/csp');
 // Registers the Discord-storage conversion queuer at boot; without it the hub's
 // recovery sweep has no queuer for files that spokes stored (see
@@ -985,6 +987,7 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
       storageEconomy: hfUpload.storageEconomy ? hfUpload.storageEconomy() : null,
     },
     storyboard: storyboard.metrics(),
+    discordRemux: discordMp4Stream.streamStats(),
     jobs,
     journal,
     discord: storageStats,
@@ -1586,7 +1589,7 @@ function sendWatchPage(req, res, row) {
   const links = row.preview_status === 'ready' && row.preview_key && !row.original_dropped
     ? `<a href="${downloadHref}">Download</a><a href="${originalHref}">Original${originalExt ? ` (${escHtml(originalExt.slice(1))})` : ''}</a>`
     : `<a href="${downloadHref}">Download</a>`;
-  const renditions = kind === 'video' ? renditionUrls(req, row) : [];
+  const renditions = (kind === 'video' && !mediaResolver.shouldServeFromDiscord(row)) ? renditionUrls(req, row) : [];
   const hlsMaster = kind === 'video' ? hls.masterPathFor(row) : null;
   // Files converted before HLS existed get a one-time background remux the
   // first time their watch page opens; the next load plays adaptively.
@@ -1639,6 +1642,10 @@ function sendWatchPage(req, res, row) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#221d27">
 <title>${title} · MewPocket</title>
+${kind === 'video' ? `<meta property="og:type" content="video.other">
+<meta property="og:title" content="${title}">
+<meta property="og:image" content="/api/storyboard/${encodeURIComponent(row.name)}/sheet.jpg?i=0">
+<meta property="og:url" content="/files/${encodeURIComponent(row.name)}">` : ''}
 <link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
 <link rel="stylesheet" href="/vendor/plyr.css?v=3.7.8">
 ${row.storage === 'hf' ? `<link rel="preconnect" href="https://huggingface.co" crossorigin>
@@ -1668,9 +1675,14 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 </style>
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-11">
 <link rel="stylesheet" href="/player.css?v=mewpocket-18">
+<link rel="stylesheet" href="/watch-cinema.css?v=1">
 </head>
 <body class="watch-page">
 <main>
+<header class="watch-topbar">
+  <a class="watch-brand" href="/"><img src="/assets/mewpocket.svg?v=2" alt=""><span>MewPocket</span></a>
+  <a class="watch-topbar-back" href="/">&lsaquo; Library</a>
+</header>
 <figure style="margin:0">
 ${processing ? `<div class="processing" id="processing" role="status" aria-live="polite"><strong id="processing-title">${escHtml(processing.title)}</strong><span id="processing-note">${escHtml(processing.note)}</span><div class="processing-track"><i id="processing-bar"></i></div></div>` : ''}
 ${media}
@@ -1685,6 +1697,7 @@ ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/upscaler.js?v=2" defer></script>
 <script src="/watch-bar.js?v=3" defer></script>
 <script src="/recommendations.js?v=3" defer></script>
+<script src="/watch-cinema.js?v=1" defer></script>
 <script src="/player-init.js?v=19" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
@@ -1809,6 +1822,7 @@ function isPublicFileRow(row) {
 function hasFileBytes(row) {
   if (!row) return false;
   if (row.cdn_url) return true;
+  if (mediaResolver.hasDiscordHls(row)) return true;
   if (row.storage === 'hf' && (row.object_key || row.preview_key)) return true;
   return Boolean(row.original_dropped && row.preview_key);
 }
@@ -1852,6 +1866,33 @@ async function serveFile(req, res) {
   }
   if (req.method === 'GET' && req.query.stream !== '1' && !req.query.original && isWatchPageRequest(req, row)) {
     return sendWatchPage(req, res, row);
+  }
+
+  // Discord-only videos whose HF objects have been deleted keep every permanent
+  // link (/files/:name, /i/:name, ?download=1, ?original=1) working forever.
+  if (mediaResolver.shouldServeFromDiscord(row)) {
+    const discRend = mediaResolver.bestDiscordRendition(row, req.query.q);
+    if (discRend) {
+      if (req.method === 'HEAD') {
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Accept-Ranges', 'none');
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.status(200).end();
+      }
+      if (req.query.download !== '1' && req.query.stream !== '1' && !req.query.original && /text\/html/i.test(String(req.headers.accept || ''))) {
+        return sendWatchPage(req, res, row);
+      }
+      const savedName = downloadNameFor(row, 'video/mp4');
+      return discordMp4Stream.streamDiscordHlsAsMp4({
+        req,
+        res,
+        fileName: row.name,
+        quality: Number(discRend.height),
+        savedName,
+        storage: getStorage(),
+        asAttachment: req.query.download === '1',
+      });
+    }
   }
 
   if (!hasFileBytes(row)) {

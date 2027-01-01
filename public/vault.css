@@ -862,21 +862,34 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
 }
 .pack-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 16px;
 }
 .pack-card {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--background);
+  border: 1px solid color-mix(in oklch, var(--border) 88%, transparent);
+  border-radius: 14px;
+  background: color-mix(in oklch, var(--card) 92%, var(--background));
   overflow: hidden;
-  transition: border-color .15s ease, transform .1s ease;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+  transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease-out;
 }
 @media (hover: hover) {
-  .pack-card:hover { border-color: var(--primary); }
+  .pack-card:hover {
+    border-color: color-mix(in oklch, var(--primary) 65%, var(--border));
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.28), 0 0 0 1px color-mix(in oklch, var(--primary) 18%, transparent);
+    transform: translateY(-2px);
+  }
+  .pack-card:hover .pack-thumb img {
+    transform: scale(1.035);
+  }
+  .pack-card:hover .pack-play-icon {
+    background: color-mix(in oklch, var(--primary) 88%, #000);
+    border-color: rgba(255, 255, 255, .55);
+    transform: scale(1.06);
+  }
 }
 .pack-thumb {
   position: relative;
@@ -891,44 +904,66 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
   width: 100%;
   color: #f3edf7;
 }
+.pack-thumb::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 44%;
+  background: linear-gradient(180deg, transparent, rgba(8, 5, 13, 0.62));
+  pointer-events: none;
+}
 .pack-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  outline: 1px solid oklch(1 0 0 / 0.1);
+  outline-offset: -1px;
+  transition: transform .26s ease-out;
 }
 .pack-thumb-badge {
   position: absolute;
-  top: 8px;
-  left: 8px;
-  padding: 2px 7px;
+  top: 9px;
+  left: 9px;
+  z-index: 2;
+  padding: 3px 8px;
   border-radius: 999px;
-  background: rgba(15, 8, 15, .72);
+  background: rgba(10, 6, 16, .68);
+  border: 1px solid rgba(255, 255, 255, .14);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   color: #f8f4fb;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: .06em;
+  letter-spacing: .05em;
   text-transform: uppercase;
 }
 .pack-play-icon {
-  width: 44px;
-  height: 44px;
+  position: relative;
+  z-index: 2;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: rgba(15, 8, 15, .62);
-  border: 1px solid rgba(255, 255, 255, .28);
+  background: rgba(12, 8, 18, .62);
+  border: 1px solid rgba(255, 255, 255, .32);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   color: #fff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .42);
+  transition: background-color .16s ease, border-color .16s ease, transform .18s ease-out;
 }
 .pack-card-body {
-  padding: 9px 10px 10px;
+  padding: 12px 13px 13px;
   display: grid;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
 }
 .pack-card-name {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   color: var(--foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -942,9 +977,82 @@ dialog::backdrop { background: rgba(15, 8, 15, .62); backdrop-filter: blur(2px);
 .pack-card-actions {
   display: flex;
   gap: 6px;
-  margin-top: 2px;
+  margin-top: 4px;
 }
-.pack-card-actions .btn { flex: 1; justify-content: center; min-height: 30px; padding: 4px 8px; font-size: 12px; }
+.pack-card-actions .btn {
+  flex: 1;
+  justify-content: center;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+@media (max-width: 540px) {
+  .pack-grid {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pack-card,
+  .pack-thumb img,
+  .pack-play-icon {
+    transition: none;
+  }
+  .pack-card:hover,
+  .pack-card:hover .pack-thumb img,
+  .pack-card:hover .pack-play-icon {
+    transform: none;
+  }
+}
+
+/* Vault sticky command bar, density variants, and shimmer placeholders */
+.pack-view-head {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 10px 0 12px;
+  background: color-mix(in oklch, var(--card) 86%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+}
+.pack-grid.is-compact {
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 10px;
+}
+.pack-grid.is-list {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+.pack-grid.is-list .pack-card {
+  flex-direction: row;
+  align-items: center;
+}
+.pack-grid.is-list .pack-thumb {
+  width: 148px;
+  flex: none;
+  aspect-ratio: 16 / 9;
+}
+.pack-grid.is-list .pack-card-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+@keyframes mwpVaultShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.pack-thumb.is-loading {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04) 25%, rgba(244, 114, 182, 0.09) 50%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 200% 100%;
+  animation: mwpVaultShimmer 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pack-thumb.is-loading { animation: none; }
+}
 .pack-more-wrap { display: flex; justify-content: center; margin-top: 14px; }
 .pack-processing-banner {
   grid-column: 1 / -1;

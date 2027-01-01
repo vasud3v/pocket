@@ -864,25 +864,14 @@ function register(app) {
 <link rel="stylesheet" href="/vendor/plyr.css?v=3.7.8">
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-11">
 <link rel="stylesheet" href="/player.css?v=mewpocket-18">
-<style>
-*,*::before,*::after{box-sizing:border-box}
-body{margin:0;min-height:100vh;padding:24px 16px;display:flex;align-items:center;justify-content:center;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(1100px 640px at 50% -12%,#2b1c34 0%,#171120 52%,#0b0810 100%)}
-main{width:min(1040px,100%);margin:0 auto}
-figure{margin:0}
-.plyr{background:#050308}
-figcaption{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 4px 0}
-figcaption .name{font-size:14.5px;font-weight:650;line-height:1.35;word-break:break-all;color:rgba(255,255,255,.95)}
-figcaption h1{margin:0}
-figcaption nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-figcaption nav a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid rgba(255,255,255,.14);border-radius:999px;background:rgba(255,255,255,.06);color:#fff;font-size:12.5px;font-weight:600;text-decoration:none;transition:background-color .16s ease,border-color .16s ease}
-figcaption nav a:hover{background:rgba(255,255,255,.13);border-color:rgba(255,255,255,.24)}
-figcaption nav a:first-child{background:#f472b6;border-color:transparent;color:#1a1020;font-weight:700}
-figcaption nav a:first-child:hover{background:#f9a8d4}
-.badge{display:inline-block;margin-left:8px;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.4);color:#fcd34d;vertical-align:middle}
-</style>
+<link rel="stylesheet" href="/watch-cinema.css?v=1">
 </head>
 <body class="watch-page">
 <main>
+<header class="watch-topbar">
+  <a class="watch-brand" href="/vault"><img src="/assets/mewpocket.svg?v=2" alt=""><span>MewPocket Vault</span></a>
+  <a class="watch-topbar-back" href="/vault">&lsaquo; Back to Vault</a>
+</header>
 <figure>
 <video class="plyr-player" controls playsinline preload="auto" data-mwp-file="${esc(name)}"${mimeAttr}${origAttr} src="${esc(streamUrl)}"></video>
 <figcaption><h1 class="name">${title}${!previewReady && /\.(ts|mts|m2ts)$/i.test(name) ? '<span class="badge">Processing</span>' : ''}</h1><nav>${navLinks}</nav></figcaption>
@@ -896,6 +885,7 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 <script src="/upscaler.js?v=2" defer></script>
 <script src="/watch-bar.js?v=3" defer></script>
 <script src="/recommendations.js?v=3" defer></script>
+<script src="/watch-cinema.js?v=1" defer></script>
 <script src="/player-init.js?v=19" defer></script>
 <script nonce="${nonce}">
 document.addEventListener('DOMContentLoaded',function(){
