@@ -659,6 +659,18 @@ require('./src/views').registerViews(app, {
   asyncRoute,
 });
 
+// Cross-device sync for Likes, Watch Later, and Continue Watching positions.
+require('./src/userVideoState').registerUserVideoState(app, {
+  makeThrottle,
+  asyncRoute,
+});
+
+// Embedded chapters metadata endpoint (zero re-encoding, auth parity with delivery).
+app.get('/api/chapters/:name', requirePublicMedia, asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  return res.json({ fileName: req.publicMediaRow.name, chapters: [] });
+}));
+
 // Personal API tokens for ShareX and scripts: list, create, revoke.
 apiTokens.register(app);
 
@@ -2517,6 +2529,28 @@ if (enableConversionSweep) {
       };
       setTimeout(gcTick, 240 * 1000).unref();
       setInterval(gcTick, 15 * 60 * 1000).unref();
+    }
+
+    // Proactive Discord CDN URL refresher: refreshes expiring attachment URLs
+    // (<= 4h remaining) every 30 min so seeking stays instant 24/7.
+    if (process.env.DISCORD_URL_REFRESH !== '0') {
+      let refreshing = false;
+      const refreshTick = async () => {
+        if (refreshing) return;
+        refreshing = true;
+        try {
+          await require('./src/discordUrlRefresher').refreshExpiringUrls({
+            storage: getStorage(),
+            batchSize: 25,
+          });
+        } catch (err) {
+          console.warn('[discord-url-refresh] failed:', err.message);
+        } finally {
+          refreshing = false;
+        }
+      };
+      setTimeout(refreshTick, 5 * 60 * 1000).unref();
+      setInterval(refreshTick, 30 * 60 * 1000).unref();
     }
   }
 }
