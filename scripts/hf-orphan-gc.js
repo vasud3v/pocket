@@ -120,20 +120,17 @@ async function sbGetAll(sb, table, select, filter = '') {
   return out;
 }
 
-async function listHfDatasetFiles(repo, token) {
-  const out = [];
-  let nextUrl = `https://huggingface.co/api/datasets/${repo}/tree/main?recursive=true`;
-  while (nextUrl) {
-    const res = await fetch(nextUrl, { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) throw new Error(`HF tree ${repo} failed (${res.status})`);
-    const items = await res.json();
-    if (Array.isArray(items)) out.push(...items);
-    const link = res.headers.get('link') || '';
-    nextUrl = null;
-    const m = link.match(/<([^>]+)>;\s*rel="next"/i);
-    if (m) nextUrl = m[1];
+async function listAccountObjects(acct) {
+  if (acct && typeof acct.listObjects === 'function') {
+    const objs = await acct.listObjects('');
+    return (Array.isArray(objs) ? objs : []).map(o => ({
+      type: 'file',
+      path: o.key,
+      size: Number(o.size) || 0,
+      mtime: o.lastModified || null,
+    }));
   }
-  return out;
+  throw new Error('Account does not support S3 listObjects');
 }
 
 async function main() {
@@ -141,7 +138,7 @@ async function main() {
   const sb = sbConfig();
   const storage = getStorage();
   const pool = storage && storage.pool ? storage.pool : null;
-  if (!pool || typeof pool.listAccounts !== 'function') {
+  if (!pool || !Array.isArray(pool.accounts) || !pool.accounts.length) {
     console.log('[orphan-gc] HF pool unavailable; skipping.');
     return;
   }
@@ -156,36 +153,37 @@ async function main() {
   const referenced = collectReferencedKeys({ files, transferFiles, activeJobNames });
   console.log(`[orphan-gc] referenced keys=${referenced.size} (files=${files.length}, activeJobs=${activeJobNames.size}, grace=${args.graceHours}h, mode=${args.apply ? 'APPLY' : 'DRY-RUN'})`);
 
-  const accounts = pool.listAccounts();
+  const accounts = pool.accounts;
   let deleted = 0;
   let freedBytes = 0;
   let foundTotal = 0;
 
   for (const acct of accounts) {
-    if (!acct || !acct.repo || !acct.token) continue;
-    if (/backup/i.test(acct.repo)) continue;
+    if (!acct || !acct.bucket || typeof acct.listObjects !== 'function') continue;
+    const label = `${acct.namespace || acct.id}/${acct.bucket}`;
+    if (/backup/i.test(acct.bucket)) continue;
     let items;
     try {
-      items = await listHfDatasetFiles(acct.repo, acct.token);
+      items = await listAccountObjects(acct);
     } catch (err) {
-      console.warn(`[orphan-gc] list failed for ${acct.repo}: ${err.message}`);
+      console.warn(`[orphan-gc] list failed for ${label}: ${err.message}`);
       continue;
     }
     const orphans = findOrphans(items, referenced, { graceHours: args.graceHours });
     const batch = args.limit > 0 ? orphans.slice(0, args.limit - deleted) : orphans;
     foundTotal += orphans.length;
-    console.log(`[orphan-gc] ${acct.repo}: scanned=${items.length}, orphans=${orphans.length}`);
+    console.log(`[orphan-gc] ${label}: scanned=${items.length}, orphans=${orphans.length}`);
 
     for (const o of batch) {
       if (!args.apply) {
-        console.log(`[orphan-gc] DRY-RUN would delete ${acct.repo}/${o.key} (${(o.size / (1024 ** 2)).toFixed(1)} MiB)`);
+        console.log(`[orphan-gc] DRY-RUN would delete ${label}/${o.key} (${(o.size / (1024 ** 2)).toFixed(1)} MiB)`);
         continue;
       }
       try {
         await pool.removeObject(acct.id, o.key, 0);
         deleted += 1;
         freedBytes += o.size;
-        console.log(`[orphan-gc] deleted ${acct.repo}/${o.key} (${(o.size / (1024 ** 2)).toFixed(1)} MiB)`);
+        console.log(`[orphan-gc] deleted ${label}/${o.key} (${(o.size / (1024 ** 2)).toFixed(1)} MiB)`);
       } catch (err) {
         console.warn(`[orphan-gc] failed deleting ${o.key}: ${err.message}`);
       }

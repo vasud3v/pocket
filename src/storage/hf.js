@@ -321,6 +321,7 @@ class HfAccount {
         objects.push({
           key: xmlValue(block, 'Key') || '',
           size: Number(xmlValue(block, 'Size')) || 0,
+          lastModified: xmlValue(block, 'LastModified') || null,
         });
       }
       const truncated = String(xmlValue(text, 'IsTruncated')).toLowerCase() === 'true';
