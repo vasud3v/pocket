@@ -175,12 +175,25 @@
 
           const thumb = document.createElement('div');
           thumb.className = 'mwp-rec-thumb';
-          const img = document.createElement('img');
-          img.src = it.thumbUrl;
-          img.alt = it.title || it.name;
-          img.loading = 'lazy';
-          img.addEventListener('error', () => { img.style.display = 'none'; });
-          thumb.appendChild(img);
+          // Crop a single frame from the storyboard sprite sheet using its
+          // cols/rows metadata (tile 1 avoids black opening frames).
+          fetch(`/api/storyboard/${encodeURIComponent(it.name)}`, { credentials: 'same-origin' })
+            .then(sr => (sr.ok ? sr.json() : null))
+            .then(sm => {
+              if (!sm || sm.ready === false) return;
+              const sheet = sm.sheet || it.thumbUrl;
+              const cols = Math.max(1, Number(sm.cols) || 5);
+              const rows = Math.max(1, Number(sm.rows) || 5);
+              const tile = Number(sm.count) > 1 ? 1 : 0;
+              const col = tile % cols;
+              const row = Math.floor(tile / cols);
+              const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+              const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+              thumb.style.backgroundImage = `url("${String(sheet).replace(/["\\]/g, '\\$&')}")`;
+              thumb.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+              thumb.style.backgroundPosition = `${x}% ${y}%`;
+            })
+            .catch(() => {});
           if (it.isDiscord) {
             const b = document.createElement('span');
             b.className = 'mwp-rec-badge';
