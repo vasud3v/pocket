@@ -1132,6 +1132,8 @@ jobs:
         VAULT_TORRENT_ENGINE: 'auto'
         VAULT_URL_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |
+        # Install libtorrent (qBittorrent/seedbox C++ engine) as primary, aria2c as secondary.
+        try { python -m pip install --quiet libtorrent } catch { Write-Host "[vault] libtorrent pip install skipped" }
         # Install aria2c (fast C++ torrent/magnet engine); falls back to WebTorrent if unavailable.
         if (-not (Get-Command aria2c -ErrorAction SilentlyContinue)) {
           try {
@@ -1754,6 +1756,8 @@ jobs:
         BACKUP_CHANNEL_ID: '${{ secrets.HUB_BACKUP_CHANNEL_ID }}'
         BACKUP_ENCRYPTION_KEY: '${{ secrets.HUB_BACKUP_KEY }}'
       run: |
+        # Install libtorrent (qBittorrent/seedbox C++ engine) as primary, aria2c as secondary.
+        try { python -m pip install --quiet libtorrent } catch { Write-Host "[vault] libtorrent pip install skipped" }
         # Install aria2c (fast C++ torrent/magnet engine); falls back to WebTorrent if unavailable.
         if (-not (Get-Command aria2c -ErrorAction SilentlyContinue)) {
           try {

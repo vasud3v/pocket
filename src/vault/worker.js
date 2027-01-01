@@ -12,6 +12,7 @@ const os = require('os');
 const { openVaultSource, extensionOf } = require('./fetch');
 const { openMagnetSource, isMagnetUrl, isTorrentUrl } = require('./magnet');
 const { openAria2Source, hasAria2 } = require('./aria2');
+const { openLibtorrentSource, hasLibtorrent } = require('./libtorrent');
 const { shouldAttemptLocalRepair, repairVideoFile } = require('./repair');
 
 let activeWorkerStats = {
@@ -45,6 +46,7 @@ function getVaultWorkerStats() {
 function selectTorrentOpener(deps = {}) {
   if (deps.openMagnet) return deps.openMagnet;
   const engine = String(process.env.VAULT_TORRENT_ENGINE || 'auto').toLowerCase();
+  if (engine === 'libtorrent' || (engine === 'auto' && hasLibtorrent())) return openLibtorrentSource;
   if (engine === 'aria2' || (engine === 'auto' && hasAria2())) return openAria2Source;
   return openMagnetSource;
 }
@@ -452,19 +454,27 @@ async function readTorrentBuffer(src) {
     try {
       source = await openSource(sourceOpts);
     } catch (err) {
-      // On Azure/GitHub Actions runners where aria2c can hit exit code 7 (no peers/UDP blocked),
-      // automatically fall back to WebTorrent (which also uses wss:// trackers) before failing.
-      const canFallback = isMagnet
-        && openSource === openAria2Source
-        && !deps.openMagnet
-        && err
-        && err.code !== 'cancelled'
-        && err.code !== 'invalid_url'
-        && err.code !== 'too_large'
-        && !effectiveSignal.aborted;
-      if (!canFallback) throw err;
-      console.warn(`[vault] aria2c failed (${err.message}); falling back to WebTorrent`);
-      source = await openMagnetSource(sourceOpts);
+      // Automatic fallback chain: libtorrent -> aria2c -> WebTorrent.
+      const fatal = !err
+        || err.code === 'cancelled'
+        || err.code === 'invalid_url'
+        || err.code === 'too_large'
+        || effectiveSignal.aborted;
+      const canFallback = isMagnet && !deps.openMagnet && !fatal;
+      if (!canFallback || openSource === openMagnetSource) throw err;
+      if (openSource === openLibtorrentSource && hasAria2()) {
+        console.warn(`[vault] libtorrent failed (${err.message}); falling back to aria2c`);
+        try {
+          source = await openAria2Source(sourceOpts);
+        } catch (err2) {
+          if (effectiveSignal.aborted || (err2 && (err2.code === 'cancelled' || err2.code === 'too_large'))) throw err2;
+          console.warn(`[vault] aria2c failed (${err2.message}); falling back to WebTorrent`);
+          source = await openMagnetSource(sourceOpts);
+        }
+      } else {
+        console.warn(`[vault] ${openSource === openLibtorrentSource ? 'libtorrent' : 'aria2c'} failed (${err.message}); falling back to WebTorrent`);
+        source = await openMagnetSource(sourceOpts);
+      }
     }
     // Auto-handoff .torrent URLs / application/x-bittorrent responses to aria2/WebTorrent
     // so Vault downloads the actual content instead of the tiny metadata file.
