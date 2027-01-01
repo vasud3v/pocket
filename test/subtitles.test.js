@@ -174,3 +174,13 @@ test('whisper: formats JSON word timestamps into WebVTT and handles no_speech', 
   });
   assert.equal(silent.status, 'no_speech');
 });
+
+test('whisper: makeWavHeader writes valid 16kHz mono PCM header', () => {
+  const whisper = require('../src/subtitles/whisper');
+  const hdr = whisper.makeWavHeader(32000, 16000, 1, 16);
+  assert.equal(hdr.length, 44);
+  assert.equal(hdr.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(hdr.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(hdr.readUInt32LE(24), 16000);
+  assert.equal(hdr.readUInt32LE(40), 32000);
+});
