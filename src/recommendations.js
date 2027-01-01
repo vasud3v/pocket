@@ -195,12 +195,40 @@ function registerRecommendations(app, { isPublicFileRow, asyncRoute }) {
     }
 
     let candidates = [];
+    let albumScoped = false;
     try {
       if (!isPublic && row.owner_hash && typeof db.filesByOwner === 'function') {
-        candidates = (await db.filesByOwner(row.owner_hash)) || [];
-      } else if (typeof db.recentFiles === 'function') {
-        const recent = (await db.recentFiles(250)) || [];
-        candidates = recent.filter(c => (c.visibility || 'public') === 'public');
+        const owned = (await db.filesByOwner(row.owner_hash)) || [];
+        if (row.vault_item_id) {
+          const samePack = owned.filter(c => c.vault_item_id === row.vault_item_id && c.name !== name);
+          candidates = samePack.length ? samePack : owned;
+        } else {
+          candidates = owned;
+        }
+      } else {
+        // Strict same-album scope: if this video belongs to one or more albums,
+        // never recommend videos from any other album.
+        if (typeof db.albumLinksForFiles === 'function' && typeof db.albumFiles === 'function') {
+          const links = (await db.albumLinksForFiles([name])) || [];
+          const shorts = [...new Set(links.map(l => l && l.album_short).filter(Boolean))];
+          if (shorts.length) {
+            albumScoped = true;
+            const seen = new Set();
+            for (const short of shorts) {
+              const rows = (await db.albumFiles(short)) || [];
+              for (const f of rows) {
+                if (f && f.name && !seen.has(f.name)) {
+                  seen.add(f.name);
+                  candidates.push(f);
+                }
+              }
+            }
+          }
+        }
+        if (!albumScoped && typeof db.recentFiles === 'function') {
+          const recent = (await db.recentFiles(250)) || [];
+          candidates = recent.filter(c => (c.visibility || 'public') === 'public');
+        }
       }
     } catch {
       candidates = [];
