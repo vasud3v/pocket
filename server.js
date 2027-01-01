@@ -2650,6 +2650,15 @@ if (enableConversionSweep) {
 }
 
 if (require.main === module) {
+  process.on('unhandledRejection', (reason) => {
+    const msg = reason && reason.message ? reason.message : String(reason);
+    const name = reason && reason.name ? reason.name : '';
+    if (name === 'AbortError' || name === 'TimeoutError' || /aborted/i.test(msg)) {
+      console.warn('[runtime] ignored transient AbortError rejection:', msg);
+      return;
+    }
+    console.error('[runtime] unhandled rejection:', reason);
+  });
   db.getDb();
 
   // A spoke owns one bot and nothing else. It must not run the job runner,

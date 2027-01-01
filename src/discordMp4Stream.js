@@ -166,7 +166,11 @@ async function streamDiscordHlsAsMp4({
     const fill = () => {
       while (!aborted && inflight.size < PREFETCH_CONCURRENCY && nextFeed + inflight.size < segs.length) {
         const idx = nextFeed + inflight.size;
-        inflight.set(idx, fetchSegmentBytes(segs[idx], storage, ac.signal));
+        const p = fetchSegmentBytes(segs[idx], storage, ac.signal);
+        // Attach a rejection handler immediately so aborts on queued prefetches
+        // never trigger Node 24's fatal unhandledRejection crash.
+        p.catch(() => {});
+        inflight.set(idx, p);
       }
     };
 
@@ -185,6 +189,7 @@ async function streamDiscordHlsAsMp4({
         });
       }
     }
+    inflight.clear();
     if (!aborted) child.stdin.end();
     await childDone;
     if (aborted) stats.aborted += 1;
