@@ -57,26 +57,40 @@ function sbConfig() {
   return { url, key };
 }
 
-async function sbGet(sb, queryPath) {
-  const res = await fetch(`${sb.url}/rest/v1/${queryPath}`, {
-    headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, 'User-Agent': 'curl/8.5.0' },
-  });
-  if (!res.ok) throw new Error(`Supabase GET ${queryPath} failed (${res.status})`);
-  return res.json();
+async function sbGet(sb, queryPath, retries = 8) {
+  for (let i = 0; i < retries; i++) {
+    const res = await fetch(`${sb.url}/rest/v1/${queryPath}`, {
+      headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, 'User-Agent': 'curl/8.5.0' },
+    });
+    if (res.ok) return res.json();
+    if ((res.status === 502 || res.status === 503 || res.status === 530 || res.status === 429) && i < retries - 1) {
+      const waitMs = Math.min(30000, 5000 * (i + 1));
+      console.warn(`[migrate] Supabase GET ${res.status}, retrying in ${waitMs / 1000}s (${i + 1}/${retries})...`);
+      await new Promise(r => setTimeout(r, waitMs));
+      continue;
+    }
+    throw new Error(`Supabase GET ${queryPath} failed (${res.status})`);
+  }
 }
 
-async function sbPatch(sb, queryPath, body) {
-  const res = await fetch(`${sb.url}/rest/v1/${queryPath}`, {
-    method: 'PATCH',
-    headers: {
-      apikey: sb.key,
-      Authorization: `Bearer ${sb.key}`,
-      'Content-Type': 'application/json',
-      'User-Agent': 'curl/8.5.0',
-    },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
+async function sbPatch(sb, queryPath, body, retries = 6) {
+  for (let i = 0; i < retries; i++) {
+    const res = await fetch(`${sb.url}/rest/v1/${queryPath}`, {
+      method: 'PATCH',
+      headers: {
+        apikey: sb.key,
+        Authorization: `Bearer ${sb.key}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'curl/8.5.0',
+      },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) return;
+    if ((res.status === 502 || res.status === 503 || res.status === 530 || res.status === 429) && i < retries - 1) {
+      const waitMs = Math.min(30000, 5000 * (i + 1));
+      await new Promise(r => setTimeout(r, waitMs));
+      continue;
+    }
     const t = await res.text().catch(() => '');
     throw new Error(`Supabase PATCH ${queryPath} failed (${res.status}): ${t.slice(0, 200)}`);
   }
