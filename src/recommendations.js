@@ -126,13 +126,17 @@ function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now(
     const recency = uploadedAt > 0 ? Math.max(0, 1 - Math.min(maxAge, nowMs - uploadedAt) / maxAge) : 0;
     const jitter = seededUnit(target.name, c.name);
 
-    let score = sim * 0.45 + sizeSim * 0.08 + recency * 0.04 + jitter * 0.14;
+    const views = Math.max(0, Number(c.view_count) || 0);
+    const popularity = views > 0 ? Math.min(0.20, Math.log1p(views) * 0.03) : 0;
+
+    let score = sim * 0.45 + sizeSim * 0.08 + recency * 0.04 + popularity + jitter * 0.14;
     if (samePack) score += 0.60;
     if (hasDiscordHls(c)) score += 0.04;
 
     let reason = 'For you';
     if (samePack) reason = 'Same pack';
     else if (sim >= 0.18) reason = 'Similar';
+    else if (views >= 5) reason = 'Popular';
     else if (hasDiscordHls(c)) reason = 'Discord HD';
     else if (recency >= 0.85) reason = 'New';
 
@@ -141,6 +145,7 @@ function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now(
       name: c.name,
       title: c.original_name || c.name,
       size: cSize,
+      views,
       watchUrl: isPrivate
         ? `/vault/watch/${encodeURIComponent(c.name)}`
         : `/watch/${encodeURIComponent(c.name)}`,

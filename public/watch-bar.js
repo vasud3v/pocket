@@ -81,6 +81,12 @@
     hdBadge.hidden = true;
     left.appendChild(hdBadge);
 
+    const viewsBadge = document.createElement('span');
+    viewsBadge.className = 'mwp-wb-badge';
+    viewsBadge.textContent = '0 views';
+    viewsBadge.hidden = true;
+    left.appendChild(viewsBadge);
+
     // Action buttons
     const ccBtn = document.createElement('button');
     ccBtn.type = 'button';
@@ -173,7 +179,8 @@
       syncBoost();
     });
     if (fileName) {
-      fetch(`/api/subtitles/${encodeURIComponent(decodeURIComponent(fileName))}`, { credentials: 'same-origin' })
+      const encName = encodeURIComponent(decodeURIComponent(fileName));
+      fetch(`/api/subtitles/${encName}`, { credentials: 'same-origin' })
         .then(r => (r.ok ? r.json() : null))
         .then(data => {
           const hasReady = Boolean(data && Array.isArray(data.tracks) && data.tracks.some(t => t.status === 'ready'));
@@ -183,6 +190,31 @@
           }
         })
         .catch(() => {});
+
+      fetch(`/api/views/${encName}`, { credentials: 'same-origin' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          if (data && data.label) {
+            viewsBadge.textContent = data.label;
+            viewsBadge.hidden = false;
+          }
+        })
+        .catch(() => {});
+
+      let viewSent = false;
+      video.addEventListener('play', () => {
+        if (viewSent) return;
+        viewSent = true;
+        fetch(`/api/views/${encName}`, { method: 'POST', credentials: 'same-origin' })
+          .then(r => (r.ok ? r.json() : null))
+          .then(data => {
+            if (data && data.label) {
+              viewsBadge.textContent = data.label;
+              viewsBadge.hidden = false;
+            }
+          })
+          .catch(() => {});
+      });
     }
     setTimeout(syncBoost, 400);
   }

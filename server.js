@@ -613,7 +613,8 @@ const requirePublicMedia = asyncRoute(async (req, res, next) => {
   const name = String(req.params.name || '');
   if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
   const row = await mediaCache.getRow(name, () => db.getFile(name));
-  if (!row || !isPublicFileRow(row)) {
+  const isOwner = Boolean(row && req.user && (req.user.role === 'admin' || req.user.userhash === row.owner_hash));
+  if (!row || (!isPublicFileRow(row) && !isOwner)) {
     mediaCache.invalidate(name).catch(() => {});
     return res.status(404).type('text/plain').send('This file does not exist or has been deleted.');
   }
@@ -648,6 +649,13 @@ require('./src/pipelineApi').registerPipelineRoutes(app, {
 // Hybrid video recommendations API (TF-IDF + same-pack + recency).
 require('./src/recommendations').registerRecommendations(app, {
   isPublicFileRow,
+  asyncRoute,
+});
+
+// Video views tracking with 30-min viewer deduplication.
+require('./src/views').registerViews(app, {
+  isPublicFileRow,
+  makeThrottle,
   asyncRoute,
 });
 

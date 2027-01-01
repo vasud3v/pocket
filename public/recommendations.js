@@ -208,7 +208,10 @@
           name.textContent = it.title || it.name;
           const sub = document.createElement('div');
           sub.className = 'mwp-rec-sub';
-          const parts = [it.reason, fmtSize(it.size)].filter(Boolean);
+          const viewText = Number(it.views) > 0
+            ? (it.views === 1 ? '1 view' : `${it.views >= 1000 ? (it.views / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : it.views} views`)
+            : '';
+          const parts = [it.reason, viewText, fmtSize(it.size)].filter(Boolean);
           sub.textContent = parts.join(' · ');
           meta.append(name, sub);
 
