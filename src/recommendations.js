@@ -88,6 +88,19 @@ function hasDiscordHls(row) {
   return Array.isArray(list) && list.some(r => r && r.hls && r.hls.provider === 'discord');
 }
 
+// Deterministic pseudo-random jitter in [0, 1) seeded by (targetName, candidateName)
+// so fallback recommendations differ per video instead of repeating the same
+// newest clips on every watch page.
+function seededUnit(a, b) {
+  const s = `${a}|${b}`;
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 10000) / 10000;
+}
+
 function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now() } = {}) {
   const pool = (Array.isArray(candidates) ? candidates : [])
     .filter(c => c && c.name && c.name !== target.name && isVideoRow(c));
@@ -111,15 +124,17 @@ function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now(
       : 0;
     const uploadedAt = Number(c.uploaded_at) || 0;
     const recency = uploadedAt > 0 ? Math.max(0, 1 - Math.min(maxAge, nowMs - uploadedAt) / maxAge) : 0;
+    const jitter = seededUnit(target.name, c.name);
 
-    let score = sim * 0.35 + sizeSim * 0.08 + recency * 0.05;
-    if (samePack) score += 0.55;
+    let score = sim * 0.45 + sizeSim * 0.08 + recency * 0.04 + jitter * 0.14;
+    if (samePack) score += 0.60;
     if (hasDiscordHls(c)) score += 0.04;
 
-    let reason = 'Recommended';
+    let reason = 'For you';
     if (samePack) reason = 'Same pack';
-    else if (sim >= 0.25) reason = 'Similar';
-    else if (recency >= 0.85) reason = 'Recent';
+    else if (sim >= 0.18) reason = 'Similar';
+    else if (hasDiscordHls(c)) reason = 'Discord HD';
+    else if (recency >= 0.85) reason = 'New';
 
     const isPrivate = (c.visibility || 'public') !== 'public';
     return {
@@ -172,7 +187,7 @@ function registerRecommendations(app, { isPublicFileRow, asyncRoute }) {
       if (!isPublic && row.owner_hash && typeof db.filesByOwner === 'function') {
         candidates = (await db.filesByOwner(row.owner_hash)) || [];
       } else if (typeof db.recentFiles === 'function') {
-        const recent = (await db.recentFiles(120)) || [];
+        const recent = (await db.recentFiles(250)) || [];
         candidates = recent.filter(c => (c.visibility || 'public') === 'public');
       }
     } catch {
