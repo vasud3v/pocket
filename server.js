@@ -2430,6 +2430,34 @@ if (enableConversionSweep) {
     };
     setTimeout(() => { scanUnconvertedTick(); }, 30 * 1000).unref();
     setInterval(scanUnconvertedTick, 10 * 60 * 1000).unref();
+
+    // Hub-only idle migrator: moves previously-converted HF videos
+    // (preview_status = 'ready') to Discord HLS one at a time inside the
+    // existing hub runner — zero extra GitHub Actions workflows or queue slots.
+    if (process.env.DISCORD_HLS_MIGRATE !== '0') {
+      let migrating = false;
+      const migrateTick = () => {
+        if (migrating) return;
+        const scriptPath = path.join(__dirname, 'scripts', 'migrate-hf-to-discord-hls.js');
+        if (!fs.existsSync(scriptPath)) return;
+        migrating = true;
+        const { spawn } = require('child_process');
+        const child = spawn(process.execPath, [scriptPath, '--limit', '1', '--drop-hf'], {
+          stdio: 'inherit',
+          env: process.env,
+        });
+        child.on('error', err => {
+          console.warn('[discord-hls-migrate] spawn failed:', err.message);
+          migrating = false;
+        });
+        child.on('close', code => {
+          if (code && code !== 0) console.warn(`[discord-hls-migrate] exited ${code}`);
+          migrating = false;
+        });
+      };
+      setTimeout(migrateTick, 90 * 1000).unref();
+      setInterval(migrateTick, 5 * 60 * 1000).unref();
+    }
   }
 }
 
