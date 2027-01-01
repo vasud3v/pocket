@@ -1192,10 +1192,19 @@ dialog:has(.plyr:fullscreen) .player-foot {
   filter: contrast(1.06) saturate(1.07) brightness(1.02);
 }
 
+.mwp-upscale-boost-css video {
+  filter: contrast(1.11) saturate(1.12) brightness(1.03);
+}
+
 .vc-upscale-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
+}
+
+.vc-upscale-option {
+  white-space: nowrap;
+  padding-inline: 6px;
 }
 
 .vc-upscale-compare-btn {

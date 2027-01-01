@@ -426,6 +426,7 @@
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       }
       root.classList.toggle('mwp-upscale-crisp', mode === 'crisp');
+      if (mode !== 'cas') root.classList.remove('mwp-upscale-boost-css');
       const showCas = mode === 'cas';
       if (strengthWrap) strengthWrap.hidden = !showCas;
       if (compareBtn) {
@@ -468,10 +469,11 @@
         gl.uniform1f(uSharpness, strength);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       } catch (err) {
-        // SecurityError (tainted canvas) or driver error -> fail safe to Sharpen!
+        // SecurityError (tainted canvas on cross-origin redirect) or driver error:
+        // keep HD Boost active using the enhanced CSS fallback so the button always works.
         teardownGl();
-        mode = 'crisp';
-        syncHint('Using safe Sharpen mode for this video');
+        root.classList.add('mwp-upscale-boost-css');
+        syncHint('HD Boost active (safe mode)');
         syncUi();
         return;
       }
@@ -530,8 +532,11 @@
       watchdog.reset();
       canvas.hidden = false;
       drawFrame();
-      scheduleNext();
-      syncHint('HD Boost is on');
+      // Only overwrite the hint if WebGL succeeded (glCtx still alive).
+      if (mode === 'cas' && glCtx) {
+        scheduleNext();
+        syncHint('HD Boost is on');
+      }
     }
 
     function setMode(next, persist) {
@@ -591,6 +596,7 @@
         video.removeEventListener('seeked', onSeeked);
         document.removeEventListener('visibilitychange', onVis);
         root.classList.remove('mwp-upscale-crisp');
+        root.classList.remove('mwp-upscale-boost-css');
         try { canvas.remove(); } catch { /* ignore */ }
         if (divider) { try { divider.remove(); } catch { /* ignore */ } }
       },
