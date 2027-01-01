@@ -147,7 +147,7 @@ function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now(
     else if (hasDiscordHls(c)) reason = 'Discord HD';
     else if (recency >= 0.85) reason = 'New';
 
-    const isPrivate = (c.visibility || 'public') !== 'public';
+    const isPrivate = !c.album_shared && (c.visibility || 'public') !== 'public';
     return {
       name: c.name,
       title: c.original_name || c.name,
