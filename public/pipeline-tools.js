@@ -137,7 +137,7 @@
             ['Videos on Discord', `${hls.sampledFiles || 0}`],
             ['HF Freed', fmtGiB(hf.droppedBytes || 0)],
             ['HF Remaining', fmtGiB(hf.remainingBytes || 0)],
-            ['Subtitles Ready', String(subs.ready || 0)],
+            ['CC Ready / Queued', `${subs.ready || 0} / ${(subs.pending || 0) + (subs.running || 0)}`],
           ];
           for (const [label, value] of cards) {
             const c = document.createElement('div');
@@ -260,6 +260,10 @@
   }
 
   function mountPill() {
+    // Show ONLY on Vault / Admin pages — never clutter public home, albums, login, or watch pages.
+    const p = window.location.pathname || '';
+    if (!/^\/(vault|admin)(\/|$)/i.test(p)) return;
+    if (/^\/vault\/watch\//i.test(p)) return;
     if (document.body.classList.contains('watch-page')) return;
     if (document.getElementById('mwpPipelinePill')) return;
     injectStyle();

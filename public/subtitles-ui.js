@@ -278,7 +278,12 @@
       sizeRow.appendChild(b);
     }
 
-    ccSection.append(title, grid, tools, sizeRow);
+    const statusNote = document.createElement('p');
+    statusNote.className = 'vc-loop-hint vc-cc-status';
+    statusNote.textContent = 'Checking subtitles…';
+
+    ccSection.append(title, grid, tools, sizeRow, statusNote);
+    ccSection.hidden = false;
 
     function nudgeOffset(delta) {
       const active = selectTrack(video, currentLang);
@@ -339,6 +344,7 @@
       grid.replaceChildren();
 
       if (ready.length) {
+        statusNote.textContent = `${ready.length} track(s) ready`;
         const offBtn = document.createElement('button');
         offBtn.type = 'button';
         offBtn.className = 'vc-speed-option vc-cc-option';
@@ -360,29 +366,54 @@
         injectTracks(ready);
       } else {
         const pending = tracksData.find(t => t.status === 'pending' || t.status === 'running');
+        const noSpeech = tracksData.find(t => t.status === 'no_speech');
+        const failed = tracksData.find(t => t.status === 'failed');
+        if (pending) {
+          statusNote.textContent = pending.status === 'running'
+            ? 'Generating subtitles…'
+            : (engineAvailable ? 'Queued — waiting for worker' : 'Queued — waiting for TinyASR runner');
+        } else if (noSpeech) {
+          statusNote.textContent = 'No speech detected in this video';
+        } else if (failed) {
+          statusNote.textContent = 'Subtitle generation failed — tap to retry';
+        } else {
+          statusNote.textContent = engineAvailable
+            ? 'No subtitles yet'
+            : 'Auto-speech offline (embedded tracks supported)';
+        }
         const genBtn = document.createElement('button');
         genBtn.type = 'button';
         genBtn.className = 'vc-speed-option vc-cc-option vc-cc-generate';
         genBtn.textContent = pending
           ? (pending.status === 'running' ? 'Generating CC…' : 'CC Queued')
-          : (engineAvailable ? 'Generate CC' : 'Queue CC');
+          : (failed ? 'Retry CC' : (engineAvailable ? 'Generate CC' : 'Queue CC'));
         genBtn.disabled = Boolean(pending);
         genBtn.addEventListener('click', () => {
           genBtn.disabled = true;
           genBtn.textContent = 'Queuing…';
+          statusNote.textContent = 'Adding to subtitle queue…';
           fetch(`/api/subtitles/${encodeURIComponent(fileName)}/generate`, {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ lang: 'auto' }),
           })
-            .then(r => (r.ok ? r.json() : null))
-            .then(() => { genBtn.textContent = 'CC Queued'; })
-            .catch(() => { genBtn.disabled = false; genBtn.textContent = 'Retry CC'; });
+            .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+            .then(() => {
+              genBtn.textContent = 'CC Queued';
+              statusNote.textContent = engineAvailable ? 'Queued — waiting for worker' : 'Queued — waiting for TinyASR runner';
+              setTimeout(refresh, 10000);
+            })
+            .catch(() => {
+              genBtn.disabled = false;
+              genBtn.textContent = 'Retry CC';
+              statusNote.textContent = 'Sign in as owner to queue subtitles';
+            });
         });
         grid.appendChild(genBtn);
         ccSection.hidden = false;
         syncButtons();
+        if (pending) setTimeout(refresh, pending.status === 'running' ? 5000 : 12000);
       }
     }
 
@@ -393,13 +424,18 @@
       else setLanguage('off');
     }
 
-    fetch(`/api/subtitles/${encodeURIComponent(fileName)}`, { credentials: 'same-origin' })
-      .then(r => (r.ok ? r.json() : null))
-      .then(data => {
-        if (!data) return;
-        renderMenu(data.tracks || [], Boolean(data.engineAvailable));
-      })
-      .catch(() => { /* optional feature */ });
+    function refresh() {
+      fetch(`/api/subtitles/${encodeURIComponent(fileName)}`, { credentials: 'same-origin' })
+        .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+        .then(data => {
+          if (!data) return;
+          renderMenu(data.tracks || [], Boolean(data.engineAvailable));
+        })
+        .catch(() => {
+          statusNote.textContent = 'Subtitles unavailable right now';
+        });
+    }
+    refresh();
 
     const api = { toggle, nudgeOffset, openTranscript: () => txBtn.click() };
     video._mwpSubtitles = api;
