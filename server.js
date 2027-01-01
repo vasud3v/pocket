@@ -2470,12 +2470,13 @@ if (enableConversionSweep) {
           migrating = false;
         });
       };
-      setTimeout(migrateTick, 90 * 1000).unref();
-      setInterval(migrateTick, 5 * 60 * 1000).unref();
+      setTimeout(migrateTick, 60 * 1000).unref();
+      setInterval(migrateTick, 2 * 60 * 1000).unref();
     }
 
-    // Hub-only HF orphan garbage collector: runs hourly with a 24h grace period
-    // and deletes only objects unreferenced by files, transfers, or active jobs.
+    // Hub-only HF orphan garbage collector: runs aggressively every 15 min with
+    // a 2h grace period to keep Hugging Face storage free, deleting only objects
+    // unreferenced by files, transfers, or active jobs (backups always protected).
     if (process.env.HF_ORPHAN_GC !== '0') {
       let gcRunning = false;
       const gcTick = () => {
@@ -2484,7 +2485,7 @@ if (enableConversionSweep) {
         if (!fs.existsSync(scriptPath)) return;
         gcRunning = true;
         const { spawn } = require('child_process');
-        const child = spawn(process.execPath, [scriptPath, '--apply', '--limit', '25', '--grace-hours', '24'], {
+        const child = spawn(process.execPath, [scriptPath, '--apply', '--limit', '200', '--grace-hours', '2'], {
           stdio: 'inherit',
           env: process.env,
         });
@@ -2497,8 +2498,8 @@ if (enableConversionSweep) {
           gcRunning = false;
         });
       };
-      setTimeout(gcTick, 10 * 60 * 1000).unref();
-      setInterval(gcTick, 60 * 60 * 1000).unref();
+      setTimeout(gcTick, 2 * 60 * 1000).unref();
+      setInterval(gcTick, 15 * 60 * 1000).unref();
     }
   }
 }
