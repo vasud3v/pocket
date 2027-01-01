@@ -255,6 +255,39 @@ async function listBackedFileNames() {
   return names;
 }
 
+async function loadStoryboardMetas(fileNames) {
+  const sb = sbCreds();
+  const names = [...new Set((fileNames || []).filter(Boolean))];
+  const result = new Map();
+  if (!sb || !names.length) return result;
+  try {
+    const inList = names.join(',');
+    const resp = await fetch(
+      `${sb.url}/rest/v1/video_storyboards?file_name=in.(${encodeURIComponent(inList).replace(/%2C/g, ',')})&select=file_name,sheet_index,cols,rows,frame_count,duration_sec,interval_sec,version&order=file_name.asc,sheet_index.asc`,
+      { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, 'User-Agent': 'curl/8.5.0' } },
+    );
+    if (!resp.ok) return result;
+    const data = await resp.json();
+    const byFile = new Map();
+    for (const row of Array.isArray(data) ? data : []) {
+      if (!byFile.has(row.file_name)) byFile.set(row.file_name, []);
+      byFile.get(row.file_name).push(row);
+    }
+    for (const name of names) {
+      const meta = buildMetaFromRows(name, byFile.get(name) || []);
+      if (meta) {
+        result.set(name, meta);
+        if (metaCache.size < MAX_MEM) {
+          metaCache.set(name, { meta, expiresAt: Date.now() + POS_CACHE_TTL_MS });
+        }
+      } else if (metaCache.size < MAX_MEM) {
+        metaCache.set(name, { meta: null, expiresAt: Date.now() + NEG_CACHE_TTL_MS });
+      }
+    }
+  } catch { /* non-fatal */ }
+  return result;
+}
+
 function clearMetaCache(fileName) {
   if (fileName) metaCache.delete(fileName);
   else metaCache.clear();
@@ -264,6 +297,7 @@ module.exports = {
   buildMetaFromRows,
   isUrlFresh,
   loadStoryboardMeta,
+  loadStoryboardMetas,
   listBackedFileNames,
   resolveSheetUrl,
   saveSheetsToDiscord,

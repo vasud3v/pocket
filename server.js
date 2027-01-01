@@ -3,6 +3,8 @@
 // File host API and file serving. Browser pages and static UI assets are not included.
 
 require('./bootstrap');
+// Load .env for this entry point only (tests and scripts stay env-isolated).
+require('./src/loadEnv').load();
 
 // Install the live-log hook before anything else logs, so boot-time warnings
 // from config/loading are captured too (see src/logFeed.js).
@@ -36,6 +38,7 @@ const edgeWarm = require('./src/edgeWarm');
 const derivative = require('./src/derivative');
 const derivativeProgress = require('./src/derivativeProgress');
 const storyboard = require('./src/storyboard');
+const storyboardDiscord = require('./src/storyboardDiscord');
 const heatmap = require('./src/heatmap');
 const apiTokens = require('./src/apiTokens');
 const hls = require('./src/hls');
@@ -57,6 +60,52 @@ app.disable('x-powered-by');
 function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
+
+// CORS for browsers that call this API from another origin (a separate dev
+// server, the edge worker, or a LAN address). Same-origin requests are not
+// affected. Allowed origins come from CORS_ORIGIN / CORS_ORIGINS (comma list);
+// outside production any localhost/127.0.0.1 port is also allowed so a local
+// frontend on another port works without extra configuration.
+const CORS_EXPOSE_HEADERS = [
+  'Content-Disposition', 'Content-Length', 'Content-Range', 'Accept-Ranges',
+  'Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset',
+  'X-Upload-Target', 'X-MewPocket-Cache', 'X-Catbox-Secret',
+].join(', ');
+function corsAllowedOrigin(value) {
+  let parsed;
+  try { parsed = new URL(String(value)); } catch { return false; }
+  if (!/^https?:$/.test(parsed.protocol)) return false;
+  const origin = parsed.origin;
+  const configured = [process.env.CORS_ORIGIN, process.env.CORS_ORIGINS, process.env.PUBLIC_BASE_URL]
+    .join(',').split(',')
+    .map(part => part.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (configured.includes(origin) || configured.includes('*')) return true;
+  if (process.env.NODE_ENV !== 'production') {
+    if (['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return true;
+  }
+  return false;
+}
+app.use((req, res, next) => {
+  const origin = req.get('origin');
+  if (!origin) return next();
+  if (!corsAllowedOrigin(origin)) {
+    if (req.method === 'OPTIONS') return res.status(403).end();
+    return next();
+  }
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Expose-Headers', CORS_EXPOSE_HEADERS);
+  if (req.method === 'OPTIONS') {
+    const requested = req.get('access-control-request-headers');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', requested || 'Authorization, Content-Type, X-Userhash, X-API-Key, X-Catbox-Secret, X-Admin-Token');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    return res.status(204).end();
+  }
+  return next();
+});
 
 // Baseline protections for every response. Page-specific middleware below and
 // in adminSecurity may tighten these further.
@@ -1302,6 +1351,18 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
   // cold render. The queue caps concurrent jobs, so this never hogs the CPU.
   files.filter(file => mediaKindOf(file) === 'video').slice(0, 8)
     .forEach(file => { storyboard.warm(file.name).catch(() => {}); });
+  // Load storyboard metadata for every video in this album in one query so the
+  // album page can render thumbnails without a second request per card.
+  const videoNames = files.filter(file => mediaKindOf(file) === 'video').map(file => file.name);
+  const storyboardMetas = new Map();
+  if (videoNames.length && process.env.DISCORD_STORYBOARDS !== '0') {
+    try {
+      const metas = await storyboardDiscord.loadStoryboardMetas(videoNames);
+      for (const [name, meta] of metas.entries()) {
+        if (meta) storyboardMetas.set(name, meta);
+      }
+    } catch { /* non-fatal: cards fall back to on-demand metadata */ }
+  }
   // 'owned' lets the album page show the owner-only delete control without
   // exposing the owner hash; deletealbum re-checks ownership server-side.
   const owned = Boolean(req.user && album.owner_hash && req.user.userhash === album.owner_hash);
@@ -1321,6 +1382,7 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
       // A conversion running right now (or one that finished a minute ago) so
       // the card can say what is happening without a second request per file.
       processing: derivativeProgress.describe(file.name),
+      storyboard: mediaKindOf(file) === 'video' ? (storyboardMetas.get(file.name) || null) : null,
     })),
   };
   albumCache.set(cacheKey, { payload, expiresAt: Date.now() + ALBUM_CACHE_TTL_MS });
@@ -1673,15 +1735,14 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track{height:6px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
-<link rel="stylesheet" href="/timeline.css?v=mewpocket-11">
-<link rel="stylesheet" href="/player.css?v=mewpocket-18">
-<link rel="stylesheet" href="/watch-cinema.css?v=1">
+<link rel="stylesheet" href="/timeline.css?v=mewpocket-12">
+<link rel="stylesheet" href="/player.css?v=mewpocket-19">
+<link rel="stylesheet" href="/watch-cinema.css?v=3">
 </head>
 <body class="watch-page">
 <main>
 <header class="watch-topbar">
   <a class="watch-brand" href="/"><img src="/assets/mewpocket.svg?v=2" alt=""><span>MewPocket</span></a>
-  <a class="watch-topbar-back" href="/">&lsaquo; Library</a>
 </header>
 <figure style="margin:0">
 ${processing ? `<div class="processing" id="processing" role="status" aria-live="polite"><strong id="processing-title">${escHtml(processing.title)}</strong><span id="processing-note">${escHtml(processing.note)}</span><div class="processing-track"><i id="processing-bar"></i></div></div>` : ''}
@@ -1695,9 +1756,9 @@ ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/timeline.js?v=mewpocket-14" defer></script>
 <script src="/subtitles-ui.js?v=1" defer></script>
 <script src="/upscaler.js?v=2" defer></script>
-<script src="/watch-bar.js?v=3" defer></script>
-<script src="/recommendations.js?v=3" defer></script>
-<script src="/watch-cinema.js?v=1" defer></script>
+<script src="/watch-bar.js?v=5" defer></script>
+<script src="/recommendations.js?v=6" defer></script>
+<script src="/watch-cinema.js?v=2" defer></script>
 <script src="/player-init.js?v=19" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.

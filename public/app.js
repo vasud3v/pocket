@@ -3828,6 +3828,31 @@
       // cards near the viewport are polled, and nothing here blocks or plays
       // media.
       const STORYBOARD_RETRY_MS = [900, 1800, 3000, 4500, 6000, 8000, 10000, 12000, 15000];
+      // Storyboard metadata shipped with the album response, keyed by file
+      // name. Cards read from this map first; only cards without a stored
+      // sheet fall back to the per-card polling endpoint.
+      const storyboardMetaByFile = new Map();
+
+      const applyStoryboardMeta = (node, meta) => {
+        const sheet = meta && meta.ready !== false
+          ? (meta.sheet || `/api/storyboard/${encodeURIComponent(node.dataset.videoThumb)}/sheet.jpg?i=0${meta && meta.version ? `&v=${encodeURIComponent(meta.version)}` : ''}`)
+          : '';
+        if (!sheet) return false;
+        const cols = Math.max(1, Number(meta.cols) || 5);
+        const rows = Math.max(1, Number(meta.rows) || 5);
+        const tile = Number(meta.count) > 1 ? 1 : 0;
+        const col = tile % cols;
+        const row = Math.floor(tile / cols);
+        const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+        const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+        const safeSheet = String(sheet).replace(/["\\]/g, '\\$&');
+        node.style.backgroundImage = `url("${safeSheet}")`;
+        node.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+        node.style.backgroundPosition = `${x}% ${y}%`;
+        node.dataset.thumbState = 'done';
+        return true;
+      };
+
       const hydrateVideoThumb = node => {
         const name = node.dataset.videoThumb;
         if (!name || node.dataset.thumbState === 'working' || node.dataset.thumbState === 'done') return;
@@ -3839,24 +3864,7 @@
             const res = await fetch(`/api/storyboard/${encodeURIComponent(name)}`, { cache: 'no-cache' });
             if (res.ok) {
               const meta = await res.json();
-              const sheet = meta && meta.ready !== false ? (meta.sheet || `/api/storyboard/${encodeURIComponent(name)}/sheet.jpg?i=0${meta && meta.version ? `&v=${encodeURIComponent(meta.version)}` : ''}`) : '';
-              if (sheet) {
-                const cols = Math.max(1, Number(meta.cols) || 5);
-                const rows = Math.max(1, Number(meta.rows) || 5);
-                // Tile 1 (second frame) avoids the black opening frame; fall
-                // back to tile 0 for single-frame storyboards.
-                const tile = Number(meta.count) > 1 ? 1 : 0;
-                const col = tile % cols;
-                const row = Math.floor(tile / cols);
-                const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
-                const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
-                const safeSheet = String(sheet).replace(/["\\]/g, '\\$&');
-                node.style.backgroundImage = `url("${safeSheet}")`;
-                node.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
-                node.style.backgroundPosition = `${x}% ${y}%`;
-                node.dataset.thumbState = 'done';
-                return;
-              }
+              if (applyStoryboardMeta(node, meta)) return;
             } else if (res.status !== 202 && res.status !== 404 && res.status < 500) {
               node.dataset.thumbState = 'failed';
               return;
@@ -3869,6 +3877,8 @@
           }
           setTimeout(attemptFetch, delay);
         };
+        const cached = storyboardMetaByFile.get(name);
+        if (cached && applyStoryboardMeta(node, cached)) return;
         attemptFetch();
       };
 
@@ -3934,6 +3944,11 @@
             $$('#album-view [data-select-album-file]').forEach(box => {
               if (checkedSet.has(box.value)) box.checked = true;
             });
+          }
+          // Keep storyboard metadata from the album response available to the
+          // card hydrator.
+          for (const file of shown) {
+            if (file && file.name && file.storyboard) storyboardMetaByFile.set(file.name, file.storyboard);
           }
           hydrateVideoThumbs(albumView);
         }

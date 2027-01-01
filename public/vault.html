@@ -10,13 +10,13 @@
 <link rel="icon" type="image/png" sizes="512x512" href="/assets/mewpocket-512.png?v=ec75992dced4">
 <link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=1576f9cbf2fe">
 <link rel="preload" as="style" href="/styles.css?v=4aaa97f692e1">
-<link rel="preload" as="style" href="/vault.css?v=804c7236a27a">
+<link rel="preload" as="style" href="/vault.css?v=0ecaa90dda35">
 <link rel="stylesheet" href="/vendor/plyr.css?v=2ee720801746">
 <link rel="stylesheet" href="/styles.css?v=4aaa97f692e1">
-<link rel="stylesheet" href="/timeline.css?v=203aaf99a1b3">
-<link rel="stylesheet" href="/player.css?v=ae9582019b66">
+<link rel="stylesheet" href="/timeline.css?v=121a2dcab2f6">
+<link rel="stylesheet" href="/player.css?v=7a959957f8d5">
 <link rel="stylesheet" href="/vendor/viewer.min.css?v=06ba5232f104">
-<link rel="stylesheet" href="/vault.css?v=804c7236a27a">
+<link rel="stylesheet" href="/vault.css?v=0ecaa90dda35">
 <script src="/vendor/plyr.min.js?v=904225237fbd" defer></script>
 <script src="/vendor/hls.min.js?v=c69eabe34af8" defer></script>
 <script src="/vendor/mpegts.min.js?v=b83dccba1525" defer></script>
@@ -141,6 +141,11 @@
               <option value="size_desc">Largest first</option>
               <option value="size_asc">Smallest first</option>
             </select>
+            <div class="pack-density-group" role="group" aria-label="Card density">
+              <button type="button" class="pack-density-btn" data-pack-density="comfort" aria-pressed="true">Grid</button>
+              <button type="button" class="pack-density-btn" data-pack-density="compact" aria-pressed="false">Compact</button>
+              <button type="button" class="pack-density-btn" data-pack-density="list" aria-pressed="false">List</button>
+            </div>
           </div>
         </div>
         <div class="tabs pack-filter-tabs" role="tablist" aria-label="Filter pack files" id="packFilterTabs">
@@ -401,6 +406,26 @@
       if (avatarEl) avatarEl.textContent = username.slice(0, 1).toUpperCase();
     })
     .catch(function () { /* keep placeholder */ });
+
+  var DENSITY_KEY = 'mwp_vault_density';
+  function applyDensity(mode) {
+    var grid = document.getElementById('packGrid');
+    if (grid) {
+      grid.classList.toggle('is-compact', mode === 'compact');
+      grid.classList.toggle('is-list', mode === 'list');
+    }
+    document.querySelectorAll('[data-pack-density]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-pack-density') === mode));
+    });
+  }
+  try { applyDensity(localStorage.getItem(DENSITY_KEY) || 'comfort'); } catch (e) { applyDensity('comfort'); }
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-pack-density]');
+    if (!btn) return;
+    var mode = btn.getAttribute('data-pack-density') || 'comfort';
+    applyDensity(mode);
+    try { localStorage.setItem(DENSITY_KEY, mode); } catch (err) { /* ignore */ }
+  });
 })();
 </script>
 <script src="/js/vault.js?v=541e2e8cb6fa" defer></script>

@@ -1328,6 +1328,7 @@ function canStartNewWork() {
 const mustQueue = [];   // will not play unless converted: always first
 const optQueue = [];    // already plays as delivered: a ladder or faststart
 const inFlight = new Set();
+const queuedKeys = new Set();
 let activeJobs = 0;
 let peakActive = 0;
 let completedJobs = 0;
@@ -1525,6 +1526,7 @@ function pump() {
     // streams must never delay a video the viewer cannot open at all.
     const job = mustQueue.length ? mustQueue.shift() : optQueue.shift();
     const key = jobKey(job);
+    if (key) queuedKeys.delete(key);
     if (key && inFlight.has(key)) continue;
     if (key) inFlight.add(key);
     activeJobs += 1;
@@ -1551,8 +1553,9 @@ function enqueueDerive(job) {
       .catch(() => {});
     return true;
   }
-  // The boot sweep can race a live upload of the same file: one object, one job.
-  if (key && inFlight.has(key)) return true;
+  // The boot sweep can race a live upload of the same file, and a periodic
+  // resume sweep can meet a job that is already waiting here: one object, one job.
+  if (key && (inFlight.has(key) || queuedKeys.has(key))) return true;
   if (droppable && !canEnqueue(queueDepth(), maxPending())) {
     droppedForCapacity += 1;
     // Only noisy on the first drop, then every 25th: a burst would otherwise
@@ -1589,6 +1592,7 @@ function enqueueDerive(job) {
   // opens and one that does not.
   if (droppable) insertSorted(optQueue);
   else insertSorted(mustQueue);
+  if (key) queuedKeys.add(key);
   try { progress.set(key, { phase: 'queued' }); } catch { /* best-effort */ }
   // Durable copy: if this process dies before the job finishes, the next
   // session finds the row and resumes it (segments included). The pool starts
@@ -1729,7 +1733,7 @@ module.exports = {
   // Test-only hooks: swap the worker and reset the counters between cases.
   __setRunner(fn) { deriveRunner = typeof fn === 'function' ? fn : (job => deriveOnce(job)); },
   __resetPool() {
-    mustQueue.length = 0; optQueue.length = 0; inFlight.clear();
+    mustQueue.length = 0; optQueue.length = 0; inFlight.clear(); queuedKeys.clear();
     activeJobs = 0; peakActive = 0; completedJobs = 0; failedJobs = 0;
     droppedForCapacity = 0;
   },

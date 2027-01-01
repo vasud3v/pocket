@@ -33,8 +33,18 @@
       .mwp-wb-btn.is-active{background:#f472b6;border-color:#f472b6;color:#1b1022;box-shadow:0 4px 14px rgba(244,114,182,.32)}
       .mwp-wb-btn.is-danger{border-color:rgba(248,113,113,.38);color:#fca5a5}
       .mwp-wb-btn.is-danger:hover{background:rgba(248,113,113,.22);border-color:rgba(248,113,113,.65);color:#fff}
+      .mwp-like-btn{position:relative;overflow:visible}
+      .mwp-like-btn .mwp-heart{width:15px;height:15px;display:block;flex:none;transform-origin:center;transition:transform .16s ease}
+      .mwp-like-btn .mwp-heart path{fill:transparent;stroke:currentColor;stroke-width:2;transition:fill .18s ease,stroke .18s ease}
+      .mwp-like-btn.is-active .mwp-heart path{fill:#1b1022;stroke:#1b1022}
+      @keyframes mwpHeartPop{0%{transform:scale(1)}22%{transform:scale(.72)}52%{transform:scale(1.38) rotate(-6deg)}76%{transform:scale(.94) rotate(3deg)}100%{transform:scale(1) rotate(0)}}
+      @keyframes mwpRingBurst{0%{transform:translate(-50%,-50%) scale(.35);opacity:.9}100%{transform:translate(-50%,-50%) scale(2.1);opacity:0}}
+      @keyframes mwpSpark{0%{transform:translate(-50%,-50%) rotate(var(--a)) translateY(0) scale(1);opacity:1}100%{transform:translate(-50%,-50%) rotate(var(--a)) translateY(-22px) scale(0);opacity:0}}
+      .mwp-like-btn.is-pop .mwp-heart{animation:mwpHeartPop .52s cubic-bezier(.22,1,.36,1)}
+      .mwp-like-ring{position:absolute;left:20px;top:50%;width:18px;height:18px;border-radius:999px;border:2px solid #f472b6;pointer-events:none;animation:mwpRingBurst .48s ease-out forwards}
+      .mwp-like-spark{position:absolute;left:20px;top:50%;width:5px;height:5px;border-radius:999px;background:var(--c,#f472b6);pointer-events:none;animation:mwpSpark .52s cubic-bezier(.22,1,.36,1) forwards}
       @media (pointer:coarse){.mwp-wb-btn{min-height:40px;padding:0 14px}}
-      @media (prefers-reduced-motion:reduce){.mwp-wb-btn{transition:none}}
+      @media (prefers-reduced-motion:reduce){.mwp-wb-btn,.mwp-like-btn .mwp-heart{transition:none}.mwp-like-btn.is-pop .mwp-heart,.mwp-like-ring,.mwp-like-spark{animation:none;display:none}}
     `;
     document.head.appendChild(s);
   }
@@ -144,7 +154,41 @@
 
     const likeBtn = document.createElement('button');
     likeBtn.type = 'button';
-    likeBtn.className = 'mwp-wb-btn';
+    likeBtn.className = 'mwp-wb-btn mwp-like-btn';
+    const heartSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    heartSvg.setAttribute('viewBox', '0 0 24 24');
+    heartSvg.setAttribute('aria-hidden', 'true');
+    heartSvg.setAttribute('class', 'mwp-heart');
+    const heartPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    heartPath.setAttribute('d', 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z');
+    heartSvg.appendChild(heartPath);
+    const likeText = document.createElement('span');
+    likeBtn.append(heartSvg, likeText);
+
+    const fireLikeBurst = () => {
+      likeBtn.classList.remove('is-pop');
+      void likeBtn.offsetWidth;
+      likeBtn.classList.add('is-pop');
+      const ring = document.createElement('span');
+      ring.className = 'mwp-like-ring';
+      likeBtn.appendChild(ring);
+      const colors = ['#f472b6', '#fb7185', '#f9a8d4', '#fde047', '#e879f9', '#fda4af'];
+      const sparks = [];
+      for (let i = 0; i < 6; i += 1) {
+        const sp = document.createElement('span');
+        sp.className = 'mwp-like-spark';
+        sp.style.setProperty('--a', `${i * 60 + 15}deg`);
+        sp.style.setProperty('--c', colors[i % colors.length]);
+        likeBtn.appendChild(sp);
+        sparks.push(sp);
+      }
+      setTimeout(() => {
+        likeBtn.classList.remove('is-pop');
+        ring.remove();
+        sparks.forEach(sp => sp.remove());
+      }, 560);
+    };
+
     const LIKE_KEY = 'mwp_likes';
     const LATER_KEY = 'mwp_watch_later';
     const readArr = (k) => { try { const a = JSON.parse(localStorage.getItem(k) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
@@ -155,13 +199,15 @@
       const liked = readArr(LIKE_KEY).includes(rawName);
       likeBtn.classList.toggle('is-active', liked);
       likeBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
-      likeBtn.textContent = liked ? '♥ Liked' : '♡ Like';
+      likeText.textContent = liked ? 'Liked' : 'Like';
     };
     likeBtn.addEventListener('click', () => {
       const arr = readArr(LIKE_KEY);
-      const next = arr.includes(rawName) ? arr.filter(x => x !== rawName) : [...arr, rawName];
+      const nowLiked = !arr.includes(rawName);
+      const next = nowLiked ? [...arr, rawName] : arr.filter(x => x !== rawName);
       writeArr(LIKE_KEY, next);
       syncLike();
+      if (nowLiked) fireLikeBurst();
     });
     syncLike();
 
@@ -185,31 +231,7 @@
     });
     syncLater();
 
-    right.append(likeBtn, laterBtn, ccBtn, txBtn, boostBtn, copyBtn);
-
-    // 1-click Picture-in-Picture (PiP) floating mini-player + keyboard shortcut 'I'
-    if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
-      const pipBtn = document.createElement('button');
-      pipBtn.type = 'button';
-      pipBtn.className = 'mwp-wb-btn';
-      pipBtn.textContent = 'PiP';
-      pipBtn.title = 'Pop out floating mini-player (I)';
-      const togglePip = async () => {
-        try {
-          if (document.pictureInPictureElement === video) await document.exitPictureInPicture();
-          else await video.requestPictureInPicture();
-        } catch { /* user gesture or codec unsupported */ }
-      };
-      pipBtn.addEventListener('click', togglePip);
-      video.addEventListener('enterpictureinpicture', () => pipBtn.classList.add('is-active'));
-      video.addEventListener('leavepictureinpicture', () => pipBtn.classList.remove('is-active'));
-      document.addEventListener('keydown', (e) => {
-        const tag = (e.target && e.target.tagName || '').toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || e.ctrlKey || e.metaKey || e.altKey) return;
-        if (e.key && e.key.toLowerCase() === 'i') { e.preventDefault(); togglePip(); }
-      });
-      right.appendChild(pipBtn);
-    }
+    right.append(likeBtn, laterBtn);
 
     // Direct Delete button on Vault watch page (owner-only action, confirmed)
     if (isVault && fileName) {
@@ -291,11 +313,9 @@
           if (!peaks.length) return;
           peaks.sort((a, b) => a.idx - b.idx);
           const chips = document.createElement('div');
-          chips.className = 'mwp-wb-group';
-          chips.style.marginTop = '8px';
-          chips.style.padding = '0 4px';
+          chips.className = 'mwp-wb-group mwp-hl-bar';
           const lbl = document.createElement('span');
-          lbl.className = 'mwp-wb-badge';
+          lbl.className = 'mwp-hl-label';
           lbl.textContent = 'Most replayed';
           chips.appendChild(lbl);
           for (const p of peaks) {

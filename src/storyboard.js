@@ -47,7 +47,7 @@ const JPEG_SHEET_Q = '4';
 const MAX_DOWNLOAD_BYTES = 260 * 1024 * 1024;
 const MAX_ACTIVE_JOBS = 2;
 const FRAME_TIMEOUT_MS = 45 * 1000;
-const PROBE_TIMEOUT_MS = 20 * 1000;
+const PROBE_TIMEOUT_MS = 45 * 1000;
 const NET_RW_TIMEOUT_US = 20 * 1000 * 1000;
 const TILE_VF = `scale=${TILE_W}:${TILE_H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${TILE_W}:${TILE_H},setsar=1`;
 const FAILURE_TTL_MS = 10 * 60 * 1000;
@@ -449,19 +449,28 @@ async function extractFrames(name, dir, source, info, layout) {
       const i = cursor++;
       if (i >= layout.count) return;
       const t = Math.min(Math.max(0, (i + 0.5) * interval), Math.max(0, info.duration - 0.08));
-      try {
-        await runFfmpeg([
-          '-y', '-threads', '0', '-filter_threads', '1',
-          ...netArgs,
-          '-ss', t.toFixed(3), '-i', source.url || source.path,
-          '-map', '0:V:0?', '-frames:v', '1', '-an', '-vf', TILE_VF, '-sn', '-dn',
-          '-q:v', JPEG_FRAME_Q, framePath(i),
-        ], FRAME_TIMEOUT_MS);
-        missing.delete(i);
-      } catch (err) {
-        // One bad seek must not throw away the whole sheet; the hole is
-        // filled from a neighbour below.
-        console.warn(`[storyboard] ${name} frame ${i} failed: ${err.message}`);
+      // One retry hides a transient network or busy-origin hiccup; only a frame
+      // that fails twice is left to the neighbour fill below.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await runFfmpeg([
+            '-y', '-threads', '0', '-filter_threads', '1',
+            ...netArgs,
+            '-ss', t.toFixed(3), '-i', source.url || source.path,
+            '-map', '0:V:0?', '-frames:v', '1', '-an', '-vf', TILE_VF, '-sn', '-dn',
+            '-q:v', JPEG_FRAME_Q, framePath(i),
+          ], FRAME_TIMEOUT_MS);
+          missing.delete(i);
+          break;
+        } catch (err) {
+          if (attempt === 0) {
+            await new Promise(resolve => setTimeout(resolve, 400));
+            continue;
+          }
+          // One bad seek must not throw away the whole sheet; the hole is
+          // filled from a neighbour below.
+          console.warn(`[storyboard] ${name} frame ${i} failed: ${err.message}`);
+        }
       }
     }
   };
@@ -471,6 +480,55 @@ async function extractFrames(name, dir, source, info, layout) {
   for (const i of missing) {
     const nearest = extracted.reduce((best, cur) => (Math.abs(cur - i) < Math.abs(best - i) ? cur : best), extracted[0]);
     await fsp.copyFile(framePath(nearest), framePath(i));
+  }
+}
+
+// Snapshot a Discord-backed HLS playlist to a local file with absolute segment
+// URLs. ffmpeg then reads the playlist and its segments straight from the CDN
+// instead of asking this origin for the playlist once per frame — which failed
+// on a busy encoder with "Error opening input ... 127.0.0.1 ... m3u8".
+async function snapshotHlsPlaylist(row, resolved, dir) {
+  const base = String(resolved && resolved.url || '');
+  if (!/^https?:\/\//i.test(base)) return null;
+  try {
+    const match = /\/discord\/(\d+)\.m3u8(?:\?|$)/.exec(base);
+    if (match && row && row.name) {
+      const quality = Number(match[1]);
+      const segs = await require('./discordHlsStore').listDiscordHlsSegments(row.name, quality);
+      const hlsDiscord = require('./hlsDiscord');
+      if (Array.isArray(segs) && segs.length) {
+        const sorted = [...segs].sort((a, b) => Number(a.seg_index) - Number(b.seg_index));
+        const maxDur = Math.max(1, Math.ceil(sorted.reduce((m, s) => Math.max(m, Number(s.duration_sec) || 0), 0)));
+        const lines = ['#EXTM3U', '#EXT-X-VERSION:3', `#EXT-X-TARGETDURATION:${maxDur}`,
+          '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD'];
+        let complete = true;
+        for (const seg of sorted) {
+          const url = await hlsDiscord.resolveSegmentUrl(seg, { ttlMs: 3 * 60 * 60 * 1000 }).catch(() => null);
+          if (!url) { complete = false; break; }
+          lines.push(`#EXTINF:${(Number(seg.duration_sec) || 0).toFixed(3)},`);
+          lines.push(url);
+        }
+        if (complete) {
+          lines.push('#EXT-X-ENDLIST');
+          const file = path.join(dir, 'source.m3u8');
+          await fsp.writeFile(file, lines.join('\n') + '\n');
+          return file;
+        }
+      }
+    }
+    // Fallback: fetch the playlist once and make its segment paths absolute.
+    const res = await fetch(base, { headers: resolved.headers || {}, signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (!text.includes('#EXTM3U')) return null;
+    const rewritten = text.split(/\r?\n/)
+      .map(line => (!line || line.startsWith('#') ? line : new URL(line, base).toString()))
+      .join('\n');
+    const file = path.join(dir, 'source.m3u8');
+    await fsp.writeFile(file, rewritten + '\n');
+    return file;
+  } catch {
+    return null;
   }
 }
 
@@ -484,14 +542,28 @@ async function generate(name, row) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-sb-'));
   try {
     const resolved = await resolveSource(fresh);
-    const remote = resolved.url && /^https?:\/\//i.test(resolved.url)
+    // Discord HLS sources are snapshotted to a local playlist so frame seeks do
+    // not hit this busy origin for the playlist every time.
+    let localPlaylist = null;
+    if (resolved.isHls) localPlaylist = await snapshotHlsPlaylist(fresh, resolved, dir);
+    const localSource = localPlaylist ? { path: localPlaylist } : null;
+    const remote = !localSource && resolved.url && /^https?:\/\//i.test(resolved.url)
       ? { url: resolved.url, headers: resolved.headers || {} }
       : null;
     // Probe without downloading. The whole file used to be pulled down before
     // any work started, which alone could take a minute for a large or remote
     // source; ffprobe reads only the container header/index over HTTP.
-    let info = remote ? await probeRemote(remote) : null;
-    let source = remote;
+    let info = null;
+    if (localSource) {
+      try { info = await derivative.probeMedia(localSource.path); } catch { info = null; }
+      if (!info || !(Number(info.duration) > 0) || !info.width || !info.height) info = null;
+    }
+    if (!info && remote) {
+      info = await probeRemote(remote);
+      // One retry covers a probe timeout while the machine is busy encoding.
+      if (!info) info = await probeRemote(remote);
+    }
+    let source = localSource || remote;
     if (!info) {
       // No remote probe: download once and probe the local file.
       const localPath = path.join(dir, 'source.bin');
@@ -508,7 +580,9 @@ async function generate(name, row) {
     // Streaming asks the host for only the byte ranges the seeks need. When
     // the host will not serve ranges (or drops under parallel reads) the whole
     // file is downloaded once and extracted locally.
-    if (remote) {
+    if (localSource) {
+      await extractFrames(name, dir, localSource, info, layout);
+    } else if (remote) {
       try {
         await extractFrames(name, dir, remote, info, layout);
       } catch (err) {
@@ -608,6 +682,33 @@ async function loadMeta(name) {
       return hit;
     }
   } catch { /* cache optional */ }
+  // Sheets stored on Discord (video_storyboards in Supabase) are the durable
+  // copy. Check them BEFORE scheduling any work: without this lookup a fresh
+  // process (or another machine) saw no local meta and re-rendered a sheet that
+  // was already stored, so every page visit could start a new generation.
+  if (process.env.DISCORD_STORYBOARDS !== '0') {
+    try {
+      const disc = await require('./storyboardDiscord').loadStoryboardMeta(name);
+      if (disc && disc.ready) {
+        const meta = {
+          name,
+          cols: Number(disc.cols) || SHEET_COLS,
+          rows: Number(disc.rows) || SHEET_ROWS,
+          count: Number(disc.count) || 0,
+          sheetCount: Array.isArray(disc.sheets) && disc.sheets.length ? disc.sheets.length : 1,
+          tileW: TILE_W,
+          tileH: TILE_H,
+          duration: Number(disc.duration) || 0,
+          interval: Number(disc.interval) || 0,
+          version: String(disc.version || 'v1'),
+          provider: 'discord',
+        };
+        metaMem.set(name, meta);
+        cache.set(META_CACHE_PREFIX + name, meta, META_CACHE_TTL_SECONDS).catch(() => {});
+        return meta;
+      }
+    } catch { /* fall through to the legacy lookups */ }
+  }
   try {
     const { getStorage } = require('./storage');
     const storage = getStorage();
@@ -902,7 +1003,11 @@ async function pruneOrphans({ limit = 25, exists } = {}) {
   const check = typeof exists === 'function'
     ? exists
     : async name => {
-      const row = await db.getFile(name).catch(() => null);
+      // A failed metadata lookup must keep the sheet, not delete it: a short
+      // Supabase outage during the prune sweep used to make every sheet look
+      // orphaned and wipe the local cache.
+      let row;
+      try { row = await db.getFile(name); } catch { return true; }
       if (!row) return false;
       if (row.expires_at && row.expires_at <= Date.now()) return false;
       return isVideoRow(row);
@@ -910,8 +1015,8 @@ async function pruneOrphans({ limit = 25, exists } = {}) {
   const verdicts = new Map();
   const alive = async name => {
     if (verdicts.has(name)) return verdicts.get(name);
-    let ok = false;
-    try { ok = Boolean(await check(name)); } catch { ok = false; }
+    let ok = true;
+    try { ok = Boolean(await check(name)); } catch { ok = true; }
     verdicts.set(name, ok);
     return ok;
   };

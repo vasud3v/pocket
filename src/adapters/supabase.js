@@ -699,16 +699,25 @@ async function enqueueConversion({ name, plan, size }) {
   const now = Date.now();
   const existing = await first('conversion_jobs', { name: `eq.${name}`, limit: 1 });
   const normalizedPlan = unwrapJson(plan);
-  const row = {
-    name,
-    plan: normalizedPlan ? JSON.stringify(normalizedPlan) : null,
-    size: Number(size) || 0,
-    state: existing && existing.state === 'done' ? 'done' : 'pending',
-    lease_until: 0,
-    updated_at: now,
-  };
-  if (existing) await patch('conversion_jobs', { name: `eq.${name}` }, row);
-  else await insert('conversion_jobs', { ...row, attempts: 0, created_at: now });
+  const planJson = normalizedPlan ? JSON.stringify(normalizedPlan) : null;
+  const bytes = Number(size) || 0;
+  if (existing) {
+    // A resume sweep can re-enqueue a job another worker already holds.
+    // Clearing a live lease or reopening a finished row made the sweep restart
+    // running encodes and queue the same file again on every tick.
+    const leased = existing.state === 'running' && Number(existing.lease_until) > now;
+    const row = { plan: planJson, size: bytes, updated_at: now };
+    if (!leased && existing.state !== 'done') {
+      row.state = 'pending';
+      row.lease_until = 0;
+    }
+    await patch('conversion_jobs', { name: `eq.${name}` }, row);
+    return;
+  }
+  await insert('conversion_jobs', {
+    name, plan: planJson, size: bytes, state: 'pending', lease_until: 0,
+    attempts: 0, created_at: now, updated_at: now,
+  });
 }
 
 async function claimConversion(name, leaseMs = 90 * 1000) {

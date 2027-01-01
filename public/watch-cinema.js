@@ -146,38 +146,11 @@
   }
 
   function injectTopbarControls() {
-    const bar = document.querySelector('.watch-topbar');
-    if (!bar || document.getElementById('mwpTopbarTools')) return;
-    const back = bar.querySelector('.watch-topbar-back');
-    const group = document.createElement('div');
-    group.id = 'mwpTopbarTools';
-    group.className = 'watch-topbar-tools';
-
-    const makeBtn = (id, label, title, onClick, pressed = false) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.id = id;
-      b.className = 'watch-topbar-btn';
-      b.textContent = label;
-      b.title = title;
-      b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
-      b.addEventListener('click', onClick);
-      return b;
-    };
-
+    // Topbar controls (Lights / Theater / ? / Back) intentionally omitted for a
+    // cleaner cinema chrome. Keyboard shortcuts (T, L, ?, Shift+C) still work.
     const isTheater = (() => {
       try { return localStorage.getItem(THEATER_KEY) === '1'; } catch { return false; }
     })();
-
-    group.append(
-      makeBtn('mwpLightsBtn', 'Lights', 'Dim lights (L)', toggleLights, false),
-      makeBtn('mwpTheaterBtn', 'Theater', 'Theater mode (T)', toggleTheater, isTheater),
-      makeBtn('mwpKeysBtn', '?', 'Keyboard shortcuts (?)', toggleShortcuts, false),
-    );
-    if (back) {
-      group.appendChild(back);
-    }
-    bar.appendChild(group);
     if (isTheater) applyTheater(true);
   }
 

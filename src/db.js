@@ -1530,10 +1530,17 @@ function enqueueConversion({ name, plan, size }) {
     ON CONFLICT(name) DO UPDATE SET
       plan = excluded.plan,
       size = excluded.size,
-      state = CASE WHEN conversion_jobs.state = 'done' THEN conversion_jobs.state ELSE 'pending' END,
-      lease_until = 0,
+      state = CASE
+        WHEN conversion_jobs.state = 'done' THEN conversion_jobs.state
+        WHEN conversion_jobs.state = 'running' AND conversion_jobs.lease_until > ? THEN conversion_jobs.state
+        ELSE 'pending'
+      END,
+      lease_until = CASE
+        WHEN conversion_jobs.state = 'running' AND conversion_jobs.lease_until > ? THEN conversion_jobs.lease_until
+        ELSE 0
+      END,
       updated_at = excluded.updated_at
-  `).run(name, normalizedPlan ? JSON.stringify(normalizedPlan) : null, Number(size) || 0, now, now);
+  `).run(name, normalizedPlan ? JSON.stringify(normalizedPlan) : null, Number(size) || 0, now, now, now, now);
 }
 
 function claimConversion(name, leaseMs = 90 * 1000) {

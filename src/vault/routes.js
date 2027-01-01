@@ -862,15 +862,14 @@ function register(app) {
 <title>${title} · Vault · MewPocket</title>
 <link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
 <link rel="stylesheet" href="/vendor/plyr.css?v=3.7.8">
-<link rel="stylesheet" href="/timeline.css?v=mewpocket-11">
-<link rel="stylesheet" href="/player.css?v=mewpocket-18">
-<link rel="stylesheet" href="/watch-cinema.css?v=1">
+<link rel="stylesheet" href="/timeline.css?v=mewpocket-12">
+<link rel="stylesheet" href="/player.css?v=mewpocket-19">
+<link rel="stylesheet" href="/watch-cinema.css?v=3">
 </head>
 <body class="watch-page">
 <main>
 <header class="watch-topbar">
   <a class="watch-brand" href="/vault"><img src="/assets/mewpocket.svg?v=2" alt=""><span>MewPocket Vault</span></a>
-  <a class="watch-topbar-back" href="/vault">&lsaquo; Back to Vault</a>
 </header>
 <figure>
 <video class="plyr-player" controls playsinline preload="auto" data-mwp-file="${esc(name)}"${mimeAttr}${origAttr} src="${esc(streamUrl)}"></video>
@@ -883,9 +882,9 @@ function register(app) {
 <script src="/timeline.js?v=mewpocket-14" defer></script>
 <script src="/subtitles-ui.js?v=1" defer></script>
 <script src="/upscaler.js?v=2" defer></script>
-<script src="/watch-bar.js?v=3" defer></script>
-<script src="/recommendations.js?v=3" defer></script>
-<script src="/watch-cinema.js?v=1" defer></script>
+<script src="/watch-bar.js?v=5" defer></script>
+<script src="/recommendations.js?v=6" defer></script>
+<script src="/watch-cinema.js?v=2" defer></script>
 <script src="/player-init.js?v=19" defer></script>
 <script nonce="${nonce}">
 document.addEventListener('DOMContentLoaded',function(){

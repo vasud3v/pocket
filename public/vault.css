@@ -10,12 +10,58 @@
   --vault-ok: #8fd6a6;
   --vault-warn: #e6c07a;
 }
+html, body { overflow-x: clip; }
+:root[data-theme="dark"] body {
+  background:
+    radial-gradient(1100px 480px at 50% -14%, rgba(244, 114, 182, 0.08) 0%, rgba(124, 58, 160, 0.05) 38%, transparent 72%),
+    var(--background);
+}
 
 .vault-panel {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
+}
+
+.vault-panel .library-card {
+  border-radius: 16px;
+  border-color: color-mix(in oklch, var(--border) 86%, transparent);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.08);
+}
+:root[data-theme="dark"] .vault-panel .library-card {
+  background: color-mix(in oklch, var(--card) 92%, #0c0713);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+}
+
+.pack-density-group {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+.pack-density-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 650;
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.pack-density-btn[aria-pressed="true"] {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+@media (hover: hover) {
+  .item:hover { background: color-mix(in oklch, var(--secondary) 48%, transparent); }
+  .transfer:hover { border-color: color-mix(in oklch, var(--primary) 42%, var(--border)); }
 }
 
 .vault-panel [hidden] { display: none !important; }
@@ -194,6 +240,9 @@
 }
 .inline-error p { flex: 1 1 220px; margin: 0; }
 .inline-error a { color: var(--error-text); text-decoration: underline; }
+#itemsPanel:has(#libraryError:not([hidden])) #libraryLoading { display: none; }
+.vault-usage:has(#usageError:not([hidden])) #usagePeriod,
+.vault-usage:has(#usageError:not([hidden])) .usage-block { opacity: 0.45; }
 
 /* Add form */
 .add-form {
@@ -331,8 +380,11 @@
   grid-template-columns: 44px minmax(0, 1fr) auto;
   gap: 14px;
   align-items: center;
-  padding: 14px 4px;
+  padding: 13px 10px;
+  margin-inline: -10px;
+  border-radius: 12px;
   border-top: 1px solid var(--border);
+  transition: background-color .15s ease;
 }
 .item:first-child { border-top: 0; }
 .type-tile {
@@ -420,8 +472,9 @@
   background: var(--background);
 }
 .plan-card.current {
-  border-color: var(--primary);
-  background: color-mix(in oklch, var(--primary) 8%, var(--card));
+  border-color: color-mix(in oklch, var(--primary) 70%, var(--border));
+  background: color-mix(in oklch, var(--primary) 9%, var(--card));
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--primary) 22%, transparent), 0 10px 26px rgba(0, 0, 0, 0.14);
 }
 .plan-name { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .plan-name h3 { margin: 0; color: var(--foreground); font-size: 15px; }

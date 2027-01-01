@@ -26,6 +26,7 @@
 //            DERIVATIVE_CONCURRENCY (default 3 — NVENC sessions are cheap)
 
 require('./bootstrap');
+require('./src/loadEnv').load();
 
 // Announce as a worker unless the operator explicitly set a mode.
 if (!process.env.NODE_MODE) process.env.NODE_MODE = 'worker';

@@ -34,11 +34,11 @@
    The progress container
    -------------------------------------------------------------------------- */
 .mwp-tl {
-  --mwp-tl-accent: #ff0033;
-  --mwp-tl-accent-deep: #cc0029;
-  --mwp-tl-focus: #ffffff;
+  --mwp-tl-accent: #f472b6;
+  --mwp-tl-accent-deep: #db2777;
+  --mwp-tl-focus: #fdf2f8;
   --mwp-tl-ink: #160f19;
-  --plyr-focus-visible-color: #ffffff;
+  --plyr-focus-visible-color: #fdf2f8;
   position: relative;
   height: 30px;
   cursor: pointer;
@@ -98,12 +98,12 @@
 /* Thumb: Plyr keeps it positioned; we add an accent halo on hover. */
 .plyr .mwp-tl > input[type="range"]:hover::-webkit-slider-thumb,
 .plyr .mwp-tl > input[type="range"]:active::-webkit-slider-thumb {
-  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(255, 0, 51, 0.26),
+  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(244, 114, 182, 0.30),
     0 2px 6px rgba(0, 0, 0, 0.5) !important;
 }
 .plyr .mwp-tl > input[type="range"]:hover::-moz-range-thumb,
 .plyr .mwp-tl > input[type="range"]:active::-moz-range-thumb {
-  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(255, 0, 51, 0.26),
+  box-shadow: 0 0 0 1px rgba(22, 15, 25, 0.45), 0 0 0 6px rgba(244, 114, 182, 0.30),
     0 2px 6px rgba(0, 0, 0, 0.5) !important;
 }
 
