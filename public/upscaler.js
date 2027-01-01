@@ -22,6 +22,7 @@
   'use strict';
 
   const PREF_KEY = 'mwp_upscale';
+  const STRENGTH_KEY = 'mwp_upscale_strength';
   const MODE_ORDER = ['off', 'crisp', 'cas'];
   const MAX_CANVAS_W = 3840;
   const MAX_CANVAS_H = 2160;
@@ -136,7 +137,23 @@
     try { localStorage.setItem(PREF_KEY, MODE_ORDER.includes(mode) ? mode : 'off'); } catch { /* ignore */ }
   }
 
-  // AMD FidelityFX-inspired Contrast Adaptive Sharpening (CAS) GLSL fragment shader.
+  function loadStrength() {
+    try {
+      const n = Number(localStorage.getItem(STRENGTH_KEY));
+      return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.75;
+    } catch {
+      return 0.75;
+    }
+  }
+
+  function saveStrength(val) {
+    try { localStorage.setItem(STRENGTH_KEY, String(Math.min(1, Math.max(0, val)))); } catch { /* ignore */ }
+  }
+
+  // Single-pass WebGL2 enhancer:
+  //   1. Edge-aware de-block / compression-noise smoothing (flat regions only)
+  //   2. AMD FidelityFX Contrast Adaptive Sharpening (halo-free edge detail)
+  //   3. Gentle shadow lift + micro-contrast for muddy/compressed dark scenes
   const VERT_SRC = `
     attribute vec2 a_pos;
     varying vec2 v_uv;
@@ -156,6 +173,8 @@
 
     vec3 fetch(vec2 uv) { return texture2D(u_tex, clamp(uv, vec2(0.0), vec2(1.0))).rgb; }
 
+    float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
     void main() {
       vec3 c = fetch(v_uv);
       vec3 n = fetch(v_uv + vec2(0.0, -u_texel.y));
@@ -163,14 +182,27 @@
       vec3 w = fetch(v_uv + vec2(-u_texel.x, 0.0));
       vec3 e = fetch(v_uv + vec2( u_texel.x, 0.0));
 
-      vec3 mn = min(min(min(n, s), min(w, e)), c);
-      vec3 mx = max(max(max(n, s), max(w, e)), c);
+      // 1. Subtle edge-aware de-blocking on flat/low-contrast areas only.
+      vec3 avg4 = (n + s + w + e) * 0.25;
+      float diff = length(c - avg4);
+      float flatMask = 1.0 - smoothstep(0.015, 0.07, diff);
+      vec3 base = mix(c, avg4, flatMask * 0.28 * u_sharpness);
 
-      // Contrast-adaptive weight prevents ringing/halos on already sharp edges.
+      // 2. Contrast Adaptive Sharpening (prevents ringing/halos on sharp edges).
+      vec3 mn = min(min(min(n, s), min(w, e)), base);
+      vec3 mx = max(max(max(n, s), max(w, e)), base);
       vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
       amp = sqrt(amp);
-      vec3 wgt = -amp * mix(0.16, 0.30, u_sharpness);
-      vec3 outCol = (c + (n + s + w + e) * wgt) / (1.0 + 4.0 * wgt);
+      vec3 wgt = -amp * mix(0.10, 0.30, u_sharpness);
+      vec3 outCol = (base + (n + s + w + e) * wgt) / (1.0 + 4.0 * wgt);
+
+      // 3. Gentle shadow lift + vibrance for compressed dark scenes.
+      float y = luma(outCol);
+      float shadowLift = (1.0 - smoothstep(0.0, 0.32, y)) * 0.035 * u_sharpness;
+      outCol = clamp(outCol + vec3(shadowLift), 0.0, 1.0);
+      float y2 = luma(outCol);
+      outCol = mix(vec3(y2), outCol, 1.0 + 0.08 * u_sharpness);
+
       gl_FragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
     }
   `;
@@ -246,7 +278,9 @@
     wrapper.appendChild(canvas);
 
     let mode = loadPref();
+    let strength = loadStrength();
     let compare = false;
+    let comparePos = 50;
     let glCtx = null;
     let rafId = null;
     let rvfcId = null;
@@ -257,6 +291,10 @@
     const buttons = new Map();
     let hintEl = null;
     let compareBtn = null;
+    let strengthWrap = null;
+    let strengthInput = null;
+    let strengthVal = null;
+    let divider = null;
 
     if (sectionEl) {
       const title = document.createElement('h2');
@@ -290,11 +328,69 @@
         syncUi();
       });
 
+      strengthWrap = document.createElement('div');
+      strengthWrap.className = 'vc-upscale-strength';
+      strengthWrap.hidden = true;
+      const strengthLbl = document.createElement('span');
+      strengthLbl.className = 'vc-cc-offset-label';
+      strengthLbl.textContent = 'Strength';
+      strengthInput = document.createElement('input');
+      strengthInput.type = 'range';
+      strengthInput.min = '0';
+      strengthInput.max = '100';
+      strengthInput.step = '5';
+      strengthInput.value = String(Math.round(strength * 100));
+      strengthInput.className = 'vc-upscale-range';
+      strengthInput.setAttribute('aria-label', 'HD Boost strength');
+      strengthVal = document.createElement('span');
+      strengthVal.className = 'vc-upscale-val';
+      strengthVal.textContent = `${Math.round(strength * 100)}%`;
+      strengthInput.addEventListener('input', () => {
+        strength = Math.min(1, Math.max(0, Number(strengthInput.value) / 100));
+        strengthVal.textContent = `${Math.round(strength * 100)}%`;
+        saveStrength(strength);
+        if (mode === 'cas' && glCtx) drawFrame();
+      });
+      strengthWrap.append(strengthLbl, strengthInput, strengthVal);
+
+      divider = document.createElement('div');
+      divider.className = 'mwp-upscale-divider';
+      divider.hidden = true;
+      divider.setAttribute('role', 'slider');
+      divider.setAttribute('aria-label', 'Drag to compare before and after');
+      divider.setAttribute('aria-valuemin', '5');
+      divider.setAttribute('aria-valuemax', '95');
+      divider.setAttribute('aria-valuenow', '50');
+      wrapper.appendChild(divider);
+
+      const moveDivider = (clientX) => {
+        const rect = wrapper.getBoundingClientRect();
+        if (!rect.width) return;
+        comparePos = Math.min(95, Math.max(5, ((clientX - rect.left) / rect.width) * 100));
+        canvas.style.clipPath = `inset(0 0 0 ${comparePos.toFixed(1)}%)`;
+        divider.style.left = `${comparePos.toFixed(1)}%`;
+        divider.setAttribute('aria-valuenow', String(Math.round(comparePos)));
+      };
+      let dragging = false;
+      divider.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        try { divider.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+        e.stopPropagation();
+      });
+      divider.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        moveDivider(e.clientX);
+        e.stopPropagation();
+      });
+      const stopDrag = () => { dragging = false; };
+      divider.addEventListener('pointerup', stopDrag);
+      divider.addEventListener('pointercancel', stopDrag);
+
       hintEl = document.createElement('p');
       hintEl.className = 'vc-loop-hint vc-upscale-hint';
       hintEl.textContent = '';
 
-      sectionEl.append(title, grid, compareBtn, hintEl);
+      sectionEl.append(title, grid, strengthWrap, compareBtn, hintEl);
       sectionEl.hidden = false;
     }
 
@@ -330,11 +426,24 @@
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       }
       root.classList.toggle('mwp-upscale-crisp', mode === 'crisp');
+      const showCas = mode === 'cas';
+      if (strengthWrap) strengthWrap.hidden = !showCas;
       if (compareBtn) {
-        compareBtn.hidden = mode !== 'cas';
-        compareBtn.classList.toggle('is-selected', compare && mode === 'cas');
+        compareBtn.hidden = !showCas;
+        compareBtn.classList.toggle('is-selected', compare && showCas);
       }
-      canvas.classList.toggle('is-compare', compare && mode === 'cas');
+      const showCompare = compare && showCas;
+      canvas.classList.toggle('is-compare', showCompare);
+      if (showCompare) {
+        canvas.style.clipPath = `inset(0 0 0 ${comparePos.toFixed(1)}%)`;
+        if (divider) {
+          divider.hidden = false;
+          divider.style.left = `${comparePos.toFixed(1)}%`;
+        }
+      } else {
+        canvas.style.clipPath = '';
+        if (divider) divider.hidden = true;
+      }
     }
 
     function drawFrame() {
@@ -356,7 +465,7 @@
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         gl.uniform2f(uTexel, 1 / Math.max(1, video.videoWidth || target.width), 1 / Math.max(1, video.videoHeight || target.height));
-        gl.uniform1f(uSharpness, 0.90);
+        gl.uniform1f(uSharpness, strength);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       } catch (err) {
         // SecurityError (tainted canvas) or driver error -> fail safe to Sharpen!
@@ -483,6 +592,7 @@
         document.removeEventListener('visibilitychange', onVis);
         root.classList.remove('mwp-upscale-crisp');
         try { canvas.remove(); } catch { /* ignore */ }
+        if (divider) { try { divider.remove(); } catch { /* ignore */ } }
       },
     };
     video._mwpUpscaler = api;

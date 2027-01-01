@@ -1136,8 +1136,52 @@ dialog:has(.plyr:fullscreen) .player-foot {
 }
 
 .mwp-upscale-canvas.is-compare {
-  clip-path: inset(0 0 0 50%);
-  border-left: 1px solid rgba(255, 255, 255, 0.75);
+  border-left: 0;
+}
+
+.mwp-upscale-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  transform: translateX(-50%);
+  z-index: 3;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.mwp-upscale-divider::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.65);
+}
+
+.vc-upscale-strength {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.vc-upscale-range {
+  flex: 1;
+  accent-color: var(--vc-accent);
+  height: 14px;
+  cursor: pointer;
+}
+
+.vc-upscale-val {
+  min-width: 28px;
+  text-align: right;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.8);
+  font-variant-numeric: tabular-nums;
 }
 
 .plyr .plyr__captions {
