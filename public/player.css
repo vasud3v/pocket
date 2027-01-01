@@ -944,3 +944,180 @@ dialog:has(.plyr:fullscreen) .player-foot {
   color: var(--vc-accent);
   font-weight: 600;
 }
+
+/* ==========================================================================
+   Subtitles (CC) & Interactive Transcript Drawer
+   ========================================================================== */
+.vc-cc-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.vc-cc-option.vc-cc-generate {
+  grid-column: 1 / -1;
+}
+
+.vc-cc-tools,
+.vc-cc-sizes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.vc-cc-offset-label {
+  flex: 1;
+  text-align: center;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+.vc-cc-mini {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.88);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.vc-cc-mini:hover,
+.vc-cc-mini.is-selected {
+  background: var(--vc-accent);
+  border-color: var(--vc-accent);
+  color: #fff;
+}
+
+.vc-cc-tx {
+  margin-left: auto;
+}
+
+.mwp-cc-sm video::cue { font-size: 0.85em; }
+.mwp-cc-md video::cue { font-size: 1.05em; }
+.mwp-cc-lg video::cue { font-size: 1.3em; }
+
+.mwp-tx-drawer {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: min(380px, calc(100vw - 32px));
+  z-index: 10050;
+  display: flex;
+  flex-direction: column;
+  background: rgba(13, 10, 18, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  color: #f4eef8;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(14px);
+  overflow: hidden;
+  font-family: inherit;
+}
+
+.mwp-tx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.mwp-tx-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mwp-tx-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mwp-tx-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  text-decoration: none;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mwp-tx-btn:hover { background: rgba(255, 255, 255, 0.18); }
+
+.mwp-tx-close {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.mwp-tx-close:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+
+.mwp-tx-search {
+  margin: 10px 14px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff;
+  font-size: 12px;
+  outline: none;
+}
+
+.mwp-tx-search:focus { border-color: #ff0033; }
+
+.mwp-tx-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mwp-tx-cue {
+  display: grid;
+  grid-template-columns: 46px 1fr;
+  gap: 8px;
+  text-align: left;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.mwp-tx-cue:hover { background: rgba(255, 255, 255, 0.08); }
+.mwp-tx-cue.is-active { background: rgba(255, 0, 51, 0.2); }
+
+.mwp-tx-time {
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mwp-tx-empty {
+  padding: 18px 12px;
+  margin: 0;
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 12px;
+  text-align: center;
+}

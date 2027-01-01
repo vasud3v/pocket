@@ -892,6 +892,7 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 <script src="/vendor/hls.min.js?v=1.6.15" defer></script>
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
 <script src="/timeline.js?v=mewpocket-14" defer></script>
+<script src="/subtitles-ui.js?v=1" defer></script>
 <script src="/player-init.js?v=19" defer></script>
 <script nonce="${nonce}">
 document.addEventListener('DOMContentLoaded',function(){

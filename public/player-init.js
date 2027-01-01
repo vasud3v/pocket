@@ -227,7 +227,15 @@
     syncLoop(null);
     root.addEventListener('mwp-loop-state', event => syncLoop(event.detail));
 
-    panel.append(header, speedGrid, qualitySection, loopSection);
+    // Subtitles / CC section (populated asynchronously by subtitles-ui.js)
+    const ccSection = document.createElement('div');
+    ccSection.className = 'vc-settings-section vc-cc-section';
+    ccSection.hidden = true;
+    if (window.MewSubtitles && typeof window.MewSubtitles.mount === 'function') {
+      try { window.MewSubtitles.mount(root, video, ccSection); } catch { /* optional */ }
+    }
+
+    panel.append(header, speedGrid, qualitySection, ccSection, loopSection);
     root.appendChild(panel);
 
     function syncSpeed() {
@@ -889,6 +897,15 @@
           const index = options.findIndex(o => o.classList.contains('is-selected'));
           options[(index + 1) % options.length].click();
         }
+      } else if (key === 'c' && video._mwpSubtitles) {
+        event.preventDefault();
+        video._mwpSubtitles.toggle();
+      } else if (key === '[' && video._mwpSubtitles) {
+        event.preventDefault();
+        video._mwpSubtitles.nudgeOffset(-0.5);
+      } else if (key === ']' && video._mwpSubtitles) {
+        event.preventDefault();
+        video._mwpSubtitles.nudgeOffset(0.5);
       }
     });
   }

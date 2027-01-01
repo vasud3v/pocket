@@ -1041,6 +1041,14 @@ jobs:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
       if: matrix.leg.role == 'hub'
+    - name: Cache TinyASR models (optional subtitles)
+      if: matrix.leg.role == 'hub'
+      continue-on-error: true
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/tinyasr-models
+        key: tinyasr-models-v1
+        restore-keys: tinyasr-models-
     - name: Stamp static asset versions
       if: matrix.leg.role == 'hub'
       shell: pwsh

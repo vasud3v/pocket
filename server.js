@@ -632,6 +632,13 @@ app.get('/api/heatmap/:name', asyncRoute(heatmap.handleGet));
 const heatmapThrottle = makeThrottle({ windowMs: 60_000, max: 120, name: 'heatmap' });
 app.post('/api/heatmap/:name', heatmapThrottle, express.json({ limit: '8kb' }), asyncRoute(heatmap.handlePost));
 
+// Automatic TinyASR & embedded subtitles + spoken-word search.
+require('./src/subtitles/routes').registerSubtitles(app, {
+  isPublicFileRow,
+  makeThrottle,
+  asyncRoute,
+});
+
 // Personal API tokens for ShareX and scripts: list, create, revoke.
 apiTokens.register(app);
 
@@ -1642,6 +1649,7 @@ ${media}
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
 <script src="/timeline.js?v=mewpocket-14" defer></script>
+<script src="/subtitles-ui.js?v=1" defer></script>
 <script src="/player-init.js?v=19" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.

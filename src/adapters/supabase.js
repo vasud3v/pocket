@@ -172,6 +172,133 @@ async function updateDiscordHlsSegment(id, row) {
   return patch('discord_hls_segments', { id: `eq.${id}` }, body);
 }
 
+// Video subtitles (TinyASR + embedded tracks). All reads/writes go through
+// request() so GitHub runner curl transport applies automatically.
+async function listSubtitles(fileName) {
+  return rawSelect(
+    'video_subtitles',
+    `file_name=eq.${encodeURIComponent(fileName)}&order=source.desc,lang.asc`,
+  );
+}
+
+async function getSubtitle(fileName, lang, source = null) {
+  const params = {
+    file_name: `eq.${fileName}`,
+    lang: `eq.${lang}`,
+    limit: 1,
+  };
+  if (source) params.source = `eq.${source}`;
+  return first('video_subtitles', params);
+}
+
+async function saveSubtitle(row) {
+  const now = Date.now();
+  const body = {
+    file_name: String(row.file_name),
+    lang: String(row.lang || 'und'),
+    label: String(row.label || row.lang || 'Auto'),
+    source: String(row.source || 'tinyasr'),
+    status: String(row.status || 'pending'),
+    updated_at: Number(row.updated_at) || now,
+  };
+  if (row.vtt_content !== undefined) body.vtt_content = row.vtt_content;
+  if (row.transcript_text !== undefined) body.transcript_text = row.transcript_text;
+  if (row.speech_ratio !== undefined) body.speech_ratio = row.speech_ratio;
+  if (row.word_count !== undefined) body.word_count = Number(row.word_count) || 0;
+  if (row.duration_s !== undefined) body.duration_s = Number(row.duration_s) || 0;
+  if (row.engine_version !== undefined) body.engine_version = row.engine_version;
+  if (row.locked_by !== undefined) body.locked_by = row.locked_by;
+  if (row.locked_at !== undefined) body.locked_at = row.locked_at;
+  if (row.attempts !== undefined) body.attempts = Number(row.attempts) || 0;
+  if (row.last_error !== undefined) body.last_error = row.last_error;
+  if (row.created_at !== undefined) body.created_at = Number(row.created_at) || now;
+  const rows = await request('POST', 'video_subtitles', {
+    body,
+    query: 'on_conflict=file_name,lang,source',
+    prefer: 'resolution=merge-duplicates,return=representation',
+  });
+  return Array.isArray(rows) ? (rows[0] || null) : rows;
+}
+
+async function updateSubtitle(id, row = {}) {
+  const body = { updated_at: Date.now() };
+  for (const key of [
+    'label', 'status', 'vtt_content', 'transcript_text', 'speech_ratio',
+    'word_count', 'duration_s', 'engine_version', 'locked_by', 'locked_at',
+    'attempts', 'last_error',
+  ]) {
+    if (row[key] !== undefined) body[key] = row[key];
+  }
+  const rows = await patch('video_subtitles', { id: `eq.${id}` }, body);
+  return Array.isArray(rows) ? (rows[0] || null) : rows;
+}
+
+async function deleteSubtitle(fileName, lang = null, source = null) {
+  const params = { file_name: `eq.${fileName}` };
+  if (lang) params.lang = `eq.${lang}`;
+  if (source) params.source = `eq.${source}`;
+  const deleted = await remove('video_subtitles', params);
+  return Array.isArray(deleted) ? deleted.length : 0;
+}
+
+async function claimNextSubtitleJob(workerId, { leaseMs = 15 * 60 * 1000, maxAttempts = 3 } = {}) {
+  const now = Date.now();
+  const staleBefore = now - leaseMs;
+  const candidates = await rawSelect(
+    'video_subtitles',
+    `attempts=lt.${maxAttempts}&or=(status.eq.pending,and(status.eq.running,locked_at.lt.${staleBefore}))&order=updated_at.asc&limit=1`,
+  );
+  const job = Array.isArray(candidates) ? candidates[0] : null;
+  if (!job) return null;
+  const updated = await request('PATCH', 'video_subtitles', {
+    query: `id=eq.${encodeURIComponent(job.id)}&or=(status.eq.pending,and(status.eq.running,locked_at.lt.${staleBefore}))`,
+    body: {
+      status: 'running',
+      locked_by: String(workerId),
+      locked_at: now,
+      attempts: (Number(job.attempts) || 0) + 1,
+      updated_at: now,
+    },
+    prefer: 'return=representation',
+  });
+  return Array.isArray(updated) && updated[0] ? updated[0] : null;
+}
+
+async function searchSubtitles(query, { ownerHash = null, publicOnly = false, limit = 25 } = {}) {
+  const term = String(query || '').trim();
+  if (!term) return [];
+  const cap = Math.max(1, Math.min(100, Number(limit) || 25));
+  const safeTerm = term.replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
+  const tsQuery = safeTerm ? safeTerm.split(/\s+/).filter(Boolean).join(' & ') : '';
+  const queryFilter = tsQuery
+    ? `search_vec=wfts(simple).${encodeURIComponent(safeTerm)}`
+    : `transcript_text=ilike.*${encodeURIComponent(term)}*`;
+  const rows = await rawSelect(
+    'video_subtitles',
+    `select=file_name,lang,label,source,word_count,duration_s,transcript_text,vtt_content,files!inner(original_name,visibility,owner_hash)&status=eq.ready&${queryFilter}&limit=${cap}`,
+  );
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter(r => {
+      const f = r.files || {};
+      if (ownerHash) return f.owner_hash === ownerHash;
+      if (publicOnly) return (f.visibility || 'public') === 'public';
+      return true;
+    })
+    .map(r => ({
+      file_name: r.file_name,
+      lang: r.lang,
+      label: r.label,
+      source: r.source,
+      word_count: r.word_count,
+      duration_s: r.duration_s,
+      transcript_text: r.transcript_text,
+      vtt_content: r.vtt_content,
+      original_name: r.files ? r.files.original_name : null,
+      visibility: r.files ? r.files.visibility : 'public',
+    }));
+}
+
 function aliveFilter(now = Date.now()) {
   // PostgREST OR syntax; encoded once by q() via a raw marker below.
   return `or=(expires_at.is.null,expires_at.gt.${now})`;
@@ -1688,6 +1815,8 @@ module.exports = {
   recordFile, getFile, filesByOwner, filesByOwnerPage, libraryStats, usageByOwner, deleteFilesOwnedBy, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
   listDiscordHlsSegments, saveDiscordHlsSegment, getDiscordHlsSegment, updateDiscordHlsSegment,
+  listSubtitles, getSubtitle, saveSubtitle, updateSubtitle, deleteSubtitle,
+  claimNextSubtitleJob, searchSubtitles,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,

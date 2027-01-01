@@ -140,6 +140,29 @@ function getDb() {
       created_at     INTEGER NOT NULL,
       UNIQUE (file_name, quality, seg_index)
     );
+    CREATE TABLE IF NOT EXISTS video_subtitles (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_name       TEXT NOT NULL,
+      lang            TEXT NOT NULL DEFAULT 'und',
+      label           TEXT NOT NULL DEFAULT 'Auto',
+      source          TEXT NOT NULL DEFAULT 'tinyasr',
+      status          TEXT NOT NULL DEFAULT 'pending',
+      vtt_content     TEXT,
+      transcript_text TEXT,
+      speech_ratio    REAL,
+      word_count      INTEGER NOT NULL DEFAULT 0,
+      duration_s      INTEGER NOT NULL DEFAULT 0,
+      engine_version  TEXT,
+      locked_by       TEXT,
+      locked_at       INTEGER,
+      attempts        INTEGER NOT NULL DEFAULT 0,
+      last_error      TEXT,
+      created_at      INTEGER NOT NULL,
+      updated_at      INTEGER NOT NULL,
+      UNIQUE (file_name, lang, source)
+    );
+    CREATE INDEX IF NOT EXISTS idx_video_subtitles_file ON video_subtitles(file_name, status);
+    CREATE INDEX IF NOT EXISTS idx_video_subtitles_claim ON video_subtitles(status, locked_at);
     CREATE TABLE IF NOT EXISTS nodes (
       node_id        TEXT PRIMARY KEY,
       hostname       TEXT NOT NULL,
@@ -1357,6 +1380,147 @@ function updateDiscordHlsSegment(id, row) {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Video subtitles (TinyASR + embedded tracks)
+// ---------------------------------------------------------------------------
+function listSubtitles(fileName) {
+  return getDb().prepare(
+    'SELECT id, file_name, lang, label, source, status, speech_ratio, word_count, duration_s, engine_version, attempts, last_error, created_at, updated_at, vtt_content, transcript_text FROM video_subtitles WHERE file_name = ? ORDER BY CASE source WHEN \'uploaded\' THEN 0 WHEN \'embedded\' THEN 1 WHEN \'tinyasr\' THEN 2 ELSE 3 END, lang ASC',
+  ).all(String(fileName));
+}
+
+function getSubtitle(fileName, lang, source = null) {
+  if (source) {
+    return getDb().prepare(
+      'SELECT * FROM video_subtitles WHERE file_name = ? AND lang = ? AND source = ? LIMIT 1',
+    ).get(String(fileName), String(lang), String(source)) || null;
+  }
+  return getDb().prepare(
+    'SELECT * FROM video_subtitles WHERE file_name = ? AND lang = ? ORDER BY CASE source WHEN \'uploaded\' THEN 0 WHEN \'embedded\' THEN 1 WHEN \'tinyasr\' THEN 2 ELSE 3 END LIMIT 1',
+  ).get(String(fileName), String(lang)) || null;
+}
+
+function saveSubtitle(row) {
+  const now = Date.now();
+  const fileName = String(row.file_name);
+  const lang = String(row.lang || 'und');
+  const source = String(row.source || 'tinyasr');
+  getDb().prepare(`
+    INSERT INTO video_subtitles (
+      file_name, lang, label, source, status, vtt_content, transcript_text,
+      speech_ratio, word_count, duration_s, engine_version, locked_by, locked_at,
+      attempts, last_error, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(file_name, lang, source) DO UPDATE SET
+      label = excluded.label,
+      status = excluded.status,
+      vtt_content = COALESCE(excluded.vtt_content, video_subtitles.vtt_content),
+      transcript_text = COALESCE(excluded.transcript_text, video_subtitles.transcript_text),
+      speech_ratio = COALESCE(excluded.speech_ratio, video_subtitles.speech_ratio),
+      word_count = COALESCE(excluded.word_count, video_subtitles.word_count),
+      duration_s = COALESCE(excluded.duration_s, video_subtitles.duration_s),
+      engine_version = COALESCE(excluded.engine_version, video_subtitles.engine_version),
+      locked_by = excluded.locked_by,
+      locked_at = excluded.locked_at,
+      attempts = COALESCE(excluded.attempts, video_subtitles.attempts),
+      last_error = excluded.last_error,
+      updated_at = excluded.updated_at
+  `).run(
+    fileName, lang, String(row.label || lang), source, String(row.status || 'pending'),
+    row.vtt_content !== undefined ? row.vtt_content : null,
+    row.transcript_text !== undefined ? row.transcript_text : null,
+    row.speech_ratio !== undefined && row.speech_ratio !== null ? Number(row.speech_ratio) : null,
+    Number(row.word_count) || 0,
+    Number(row.duration_s) || 0,
+    row.engine_version || null,
+    row.locked_by || null,
+    row.locked_at != null ? Number(row.locked_at) : null,
+    Number(row.attempts) || 0,
+    row.last_error || null,
+    Number(row.created_at) || now,
+    Number(row.updated_at) || now,
+  );
+  return getSubtitle(fileName, lang, source);
+}
+
+function updateSubtitle(id, patch = {}) {
+  const allowed = [
+    'label', 'status', 'vtt_content', 'transcript_text', 'speech_ratio',
+    'word_count', 'duration_s', 'engine_version', 'locked_by', 'locked_at',
+    'attempts', 'last_error',
+  ];
+  const sets = [];
+  const values = [];
+  for (const key of allowed) {
+    if (patch[key] !== undefined) {
+      sets.push(`${key} = ?`);
+      values.push(patch[key]);
+    }
+  }
+  sets.push('updated_at = ?');
+  values.push(Date.now());
+  values.push(id);
+  getDb().prepare(`UPDATE video_subtitles SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+  return getDb().prepare('SELECT * FROM video_subtitles WHERE id = ? LIMIT 1').get(id) || null;
+}
+
+function deleteSubtitle(fileName, lang = null, source = null) {
+  if (lang && source) {
+    return getDb().prepare('DELETE FROM video_subtitles WHERE file_name = ? AND lang = ? AND source = ?')
+      .run(String(fileName), String(lang), String(source)).changes;
+  }
+  if (lang) {
+    return getDb().prepare('DELETE FROM video_subtitles WHERE file_name = ? AND lang = ?')
+      .run(String(fileName), String(lang)).changes;
+  }
+  return getDb().prepare('DELETE FROM video_subtitles WHERE file_name = ?').run(String(fileName)).changes;
+}
+
+function claimNextSubtitleJob(workerId, { leaseMs = 15 * 60 * 1000, maxAttempts = 3 } = {}) {
+  const now = Date.now();
+  const staleBefore = now - leaseMs;
+  const candidate = getDb().prepare(`
+    SELECT * FROM video_subtitles
+    WHERE attempts < ?
+      AND (status = 'pending' OR (status = 'running' AND COALESCE(locked_at, 0) < ?))
+    ORDER BY updated_at ASC
+    LIMIT 1
+  `).get(maxAttempts, staleBefore);
+  if (!candidate) return null;
+  const info = getDb().prepare(`
+    UPDATE video_subtitles
+    SET status = 'running', locked_by = ?, locked_at = ?, attempts = attempts + 1, updated_at = ?
+    WHERE id = ?
+      AND (status = 'pending' OR (status = 'running' AND COALESCE(locked_at, 0) < ?))
+  `).run(String(workerId), now, now, candidate.id, staleBefore);
+  if (!info.changes) return null;
+  return getDb().prepare('SELECT * FROM video_subtitles WHERE id = ? LIMIT 1').get(candidate.id) || null;
+}
+
+function searchSubtitles(query, { ownerHash = null, publicOnly = false, limit = 25 } = {}) {
+  const term = String(query || '').trim();
+  if (!term) return [];
+  const cap = Math.max(1, Math.min(100, Number(limit) || 25));
+  const args = [`%${term}%`];
+  let filter = `s.status = 'ready' AND s.transcript_text LIKE ?`;
+  if (ownerHash) {
+    filter += ' AND f.owner_hash = ?';
+    args.push(String(ownerHash));
+  } else if (publicOnly) {
+    filter += " AND COALESCE(f.visibility, 'public') = 'public'";
+  }
+  args.push(cap);
+  return getDb().prepare(`
+    SELECT s.file_name, s.lang, s.label, s.source, s.word_count, s.duration_s,
+           s.transcript_text, s.vtt_content, f.original_name, f.visibility
+    FROM video_subtitles s
+    JOIN files f ON f.name = s.file_name
+    WHERE ${filter}
+    ORDER BY s.updated_at DESC
+    LIMIT ?
+  `).all(...args);
+}
+
 function enqueueConversion({ name, plan, size }) {
   const now = Date.now();
   const normalizedPlan = unwrapJson(plan);
@@ -2106,6 +2270,8 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   expiredFiles, deleteFileRows, purgeExpiredFiles, recentFiles,
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
   listDiscordHlsSegments, saveDiscordHlsSegment, getDiscordHlsSegment, updateDiscordHlsSegment,
+  listSubtitles, getSubtitle, saveSubtitle, updateSubtitle, deleteSubtitle,
+  claimNextSubtitleJob, searchSubtitles,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,

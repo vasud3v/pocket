@@ -1250,6 +1250,23 @@ async function deriveOnce(job) {
         console.warn(`[derivative] hls for ${job.name || key} failed: ${err.message}`);
       }
     }
+    // Best-effort subtitle sidecar while the local file is still on disk
+    // (zero extra download). Always tries embedded text tracks first (0 CPU),
+    // then TinyASR when available. Never fails video encoding.
+    if (job.name && process.env.SUBTITLE_AUTO !== '0') {
+      try {
+        const subInput = locals.get(primary.key || previewKey) || input;
+        const sRes = await require('./subtitles/worker').processLocalVideo(job.name, subInput, {
+          allowAsr: process.env.SUBTITLE_ASR !== '0',
+          queueIfUnavailable: process.env.SUBTITLE_QUEUE_WHEN_UNAVAILABLE === '1',
+        });
+        if (sRes && sRes.tracks && sRes.tracks.length) {
+          console.log(`[derivative] subtitles for ${job.name}: ${sRes.mode} (${sRes.tracks.map(t => `${t.lang}:${t.source}`).join(', ')})`);
+        }
+      } catch (err) {
+        console.warn(`[derivative] subtitles for ${job.name} skipped: ${err.message}`);
+      }
+    }
     renditions.sort((a, b) => (b.height || 0) - (a.height || 0));
     console.log(`[derivative] ${job.name || key} via ${mode} (${decision.reason}, crf ${decision.crf || '-'}, ${renditions.length} rendition(s), ${Math.round(outputBytes / 1024)} KiB${dropOriginal ? ', original redundant' : ''})`);
     return {
