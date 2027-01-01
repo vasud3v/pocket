@@ -278,22 +278,56 @@ async function resolveSource(row) {
   const storage = getStorage();
   // Prefer the smallest H.264 rendition when a ladder exists.
   let quality;
+  let discordQuality = null;
   try {
     const list = JSON.parse(row.preview_renditions || '[]');
     if (Array.isArray(list)) {
       const h264 = list
         .filter(r => r && Number(r.height) > 0 && !r.codec)
         .sort((a, b) => Number(a.height) - Number(b.height));
-      if (h264.length) quality = Number(h264[0].height);
+      if (h264.length) {
+        quality = Number(h264[0].height);
+        if (h264[0].hls && h264[0].hls.provider === 'discord') {
+          discordQuality = quality;
+        }
+      }
     }
   } catch { quality = undefined; }
-  const resolved = await storage.resolveRequest(row, { method: 'GET', quality });
-  let url = String(resolved.url || '');
-  if (url.startsWith('/')) {
-    const base = String(config.baseUrl || `http://127.0.0.1:${process.env.PORT || 3000}`).replace(/\/+$/, '');
-    url = base + url;
+
+  // After HF copies are deleted (original_dropped=true) and migrated to Discord HLS,
+  // generate storyboard frames straight from the lowest-quality Discord HLS playlist
+  // instead of hitting a 404 on the removed HF object.
+  if (discordQuality && row.name) {
+    const isPublic = !row.vault_item_id && (row.visibility || 'public') === 'public';
+    if (isPublic) {
+      const base = String(config.baseUrl || `http://127.0.0.1:${process.env.PORT || 3000}`).replace(/\/+$/, '');
+      return {
+        url: `${base}/api/hls/${encodeURIComponent(row.name)}/discord/${discordQuality}.m3u8`,
+        headers: {},
+        isHls: true,
+      };
+    }
   }
-  return { url, headers: resolved.headers || {} };
+
+  try {
+    const resolved = await storage.resolveRequest(row, { method: 'GET', quality });
+    let url = String(resolved.url || '');
+    if (url.startsWith('/')) {
+      const base = String(config.baseUrl || `http://127.0.0.1:${process.env.PORT || 3000}`).replace(/\/+$/, '');
+      url = base + url;
+    }
+    return { url, headers: resolved.headers || {} };
+  } catch (err) {
+    if (discordQuality && row.name) {
+      const base = String(config.baseUrl || `http://127.0.0.1:${process.env.PORT || 3000}`).replace(/\/+$/, '');
+      return {
+        url: `${base}/api/hls/${encodeURIComponent(row.name)}/discord/${discordQuality}.m3u8`,
+        headers: {},
+        isHls: true,
+      };
+    }
+    throw err;
+  }
 }
 
 async function downloadSource(resolved, dest) {
