@@ -524,14 +524,14 @@ async function transcodeVideo(input, output, sizeBytes, probe, decision, onProgr
       // more bytes. The preset then follows the session clock: slow when the
       // encode fits with room to spare, medium when it does not, fast only when
       // the session is nearly over and the alternative is no conversion at all.
-      preset: presetForRemainingBudget(plan, meta),
+      preset: presetForRemainingBudget(plan, meta, sizeBytes),
       crf: String(plan.crf),
       maxrateKbps: plan.maxrateKbps,
       tonemap: plan.tonemap,
       avSyncAnalysis: syncCheck,
       fps: meta && meta.fps,
     }),
-    timeoutMs: attemptBudgetMs(sizeBytes, 9000, 5 * MINUTE, 60 * MINUTE),
+    timeoutMs: attemptBudgetMs(sizeBytes, 9000, 5 * MINUTE, 180 * MINUTE),
   });
   let lastErr = null;
   for (const attempt of attempts) {
@@ -798,7 +798,7 @@ async function encodeInSegments({ job, access, input, output, decision, probe, d
         }
       }
       const args = resumable.segmentArgs(input, local, window.start, window.length, baseArgs);
-      await runFfmpegArgs(args, attemptBudgetMs(job.size, 9000, 5 * MINUTE, 60 * MINUTE), {
+      await runFfmpegArgs(args, attemptBudgetMs(job.size, 9000, 5 * MINUTE, 180 * MINUTE), {
         onOutTime: seconds => {
           if (typeof onPercent === 'function' && window.length > 0) {
             const within = Math.min(1, seconds / window.length);
@@ -1389,9 +1389,15 @@ function estimatedEncodeMs({ durationSeconds, height, fps, preset, threads } = {
 // matched quality, but only worth it when the encode still finishes with room
 // to spare. Half the remaining session is the ceiling, so an encode can be
 // interrupted, resumed in segments, and still leave time to upload.
-function presetForRemainingBudget(plan, meta) {
+const LARGE_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
+
+function presetForRemainingBudget(plan, meta, sizeBytes = 0) {
   const envPreset = (process.env.DERIVATIVE_X264_PRESET || '').trim();
   if (envPreset && envPreset !== 'auto') return envPreset;
+  // For giant files (>2 GiB, typically 4K/HEVC on CPU-only runners), use
+  // superfast at the same CRF so visual quality stays high while cutting
+  // encode time ~2-3x and preventing 60-min timeout loops.
+  if (envPreset !== 'auto' && Number(sizeBytes) >= LARGE_VIDEO_BYTES) return 'superfast';
   // On ephemeral CPU runners, default to veryfast for 3-5x faster turnaround.
   // Opt into the legacy budget-based slow/medium/fast ladder with DERIVATIVE_X264_PRESET=auto.
   if (envPreset !== 'auto') return (plan && plan.preset) || 'veryfast';
