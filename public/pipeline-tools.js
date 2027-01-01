@@ -14,9 +14,10 @@
     const s = document.createElement('style');
     s.id = STYLE_ID;
     s.textContent = `
-      .mwp-pt-pill{position:fixed;right:16px;bottom:16px;z-index:9900;display:flex;gap:6px;padding:6px;border-radius:999px;background:rgba(15,12,22,.92);border:1px solid rgba(255,255,255,.16);box-shadow:0 10px 30px rgba(0,0,0,.45);backdrop-filter:blur(10px)}
-      .mwp-pt-btn{appearance:none;border:0;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;color:#f6f0fa;background:rgba(255,255,255,.08);cursor:pointer}
-      .mwp-pt-btn:hover{background:rgba(244,114,182,.28)}
+      .mwp-pt-pill{position:fixed;left:16px;right:auto;bottom:16px;z-index:9900;display:flex;align-items:center;gap:6px;padding:6px;border-radius:999px;background:rgba(15,12,22,.94);border:1px solid rgba(255,255,255,.2);box-shadow:0 12px 32px rgba(0,0,0,.5);backdrop-filter:blur(12px)}
+      .mwp-pt-btn{appearance:none;border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:7px 14px;font-size:12.5px;font-weight:600;line-height:1.1;color:#ffffff;background:rgba(255,255,255,.09);cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease}
+      .mwp-pt-btn:hover,.mwp-pt-btn:focus-visible{background:rgba(244,114,182,.26);border-color:rgba(244,114,182,.65);outline:none}
+      @media (max-width:600px){.mwp-pt-pill{left:10px;bottom:10px;padding:5px}.mwp-pt-btn{padding:6px 10px;font-size:11.5px}}
       .mwp-pt-overlay{position:fixed;inset:0;z-index:10100;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:16px}
       .mwp-pt-modal{width:min(640px,100%);max-height:82vh;display:flex;flex-direction:column;border-radius:16px;background:rgba(14,11,20,.97);border:1px solid rgba(255,255,255,.16);color:#f6f0fa;box-shadow:0 24px 70px rgba(0,0,0,.65);overflow:hidden;font-family:inherit}
       .mwp-pt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(255,255,255,.1)}
@@ -73,11 +74,11 @@
     const tabStatus = document.createElement('button');
     tabStatus.type = 'button';
     tabStatus.className = 'mwp-pt-tab';
-    tabStatus.textContent = 'Pipeline';
+    tabStatus.textContent = 'Video Status';
     const tabSearch = document.createElement('button');
     tabSearch.type = 'button';
     tabSearch.className = 'mwp-pt-tab';
-    tabSearch.textContent = 'Transcript Search';
+    tabSearch.textContent = 'Search Video Speech';
     tabs.append(tabStatus, tabSearch);
 
     const closeBtn = document.createElement('button');
@@ -229,12 +230,16 @@
     const b1 = document.createElement('button');
     b1.type = 'button';
     b1.className = 'mwp-pt-btn';
-    b1.textContent = 'Pipeline';
+    b1.title = 'Check video encoding, Discord migration, and subtitle status';
+    b1.setAttribute('aria-label', 'Video Status: check encoding, Discord, and subtitle progress');
+    b1.textContent = '⚙ Video Status';
     b1.addEventListener('click', () => openModal('status'));
     const b2 = document.createElement('button');
     b2.type = 'button';
     b2.className = 'mwp-pt-btn';
-    b2.textContent = 'Transcript Search';
+    b2.title = 'Search spoken words inside video subtitles and jump to that moment';
+    b2.setAttribute('aria-label', 'Search Video Speech: search spoken words inside video subtitles');
+    b2.textContent = '⌕ Search Speech';
     b2.addEventListener('click', () => openModal('search'));
     pill.append(b1, b2);
     document.body.appendChild(pill);
