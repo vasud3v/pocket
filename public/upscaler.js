@@ -259,14 +259,14 @@
     if (sectionEl) {
       const title = document.createElement('h2');
       title.className = 'vc-settings-title';
-      title.textContent = 'Enhance (GPU)';
+      title.textContent = 'Video Clarity';
 
       const grid = document.createElement('div');
       grid.className = 'vc-upscale-options';
       grid.setAttribute('role', 'group');
-      grid.setAttribute('aria-label', 'Video enhance mode');
+      grid.setAttribute('aria-label', 'Video clarity');
 
-      const labels = { off: 'Off', crisp: 'Crisp', cas: 'CAS HD' };
+      const labels = { off: 'Off', crisp: 'Sharpen', cas: 'HD Boost' };
       for (const m of MODE_ORDER) {
         const b = document.createElement('button');
         b.type = 'button';
@@ -281,7 +281,7 @@
       compareBtn = document.createElement('button');
       compareBtn.type = 'button';
       compareBtn.className = 'vc-cc-mini vc-upscale-compare-btn';
-      compareBtn.textContent = 'Compare Split';
+      compareBtn.textContent = 'Before / After';
       compareBtn.hidden = true;
       compareBtn.addEventListener('click', () => {
         compare = !compare;
@@ -357,10 +357,10 @@
         gl.uniform1f(uSharpness, 0.72);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       } catch (err) {
-        // SecurityError (tainted canvas) or driver error -> fail safe to Crisp!
+        // SecurityError (tainted canvas) or driver error -> fail safe to Sharpen!
         teardownGl();
         mode = 'crisp';
-        syncHint('CORS blocked GPU shader — switched to Crisp');
+        syncHint('Using safe Sharpen mode for this video');
         syncUi();
         return;
       }
@@ -368,7 +368,7 @@
       if (watchdog.record(elapsed)) {
         const next = stepDownMode(mode);
         setMode(next, false);
-        syncHint(`Slow GPU (${Math.round(elapsed)}ms) — stepped down to ${next}`);
+        syncHint('Lowered boost to keep playback smooth');
       }
     }
 
@@ -394,7 +394,7 @@
       if (!isCorsSafeUrl(src, window.location.origin)) {
         mode = 'crisp';
         teardownGl();
-        syncHint('Cross-origin stream — using safe Crisp mode');
+        syncHint('Using safe Sharpen mode');
         syncUi();
         return;
       }
@@ -404,7 +404,7 @@
       );
       if (resCheck.skip) {
         teardownGl();
-        syncHint(resCheck.reason === 'already_hd_4k' ? 'Already HD/4K — skipping GPU pass' : 'Source already sharp for this size');
+        syncHint('Already sharp enough');
         syncUi();
         return;
       }
@@ -412,7 +412,7 @@
       if (!glCtx) {
         mode = 'crisp';
         teardownGl();
-        syncHint('WebGL unavailable — using Crisp mode');
+        syncHint('Using safe Sharpen mode');
         syncUi();
         return;
       }
@@ -420,7 +420,7 @@
       canvas.hidden = false;
       drawFrame();
       scheduleNext();
-      syncHint('WebGL2 CAS active (0 server CPU)');
+      syncHint('HD Boost is on');
     }
 
     function setMode(next, persist) {
@@ -431,7 +431,7 @@
         startCas();
       } else {
         teardownGl();
-        if (mode === 'crisp') syncHint('Safe zero-CORS enhance active');
+        if (mode === 'crisp') syncHint('Sharper picture is on');
         else syncHint('');
       }
       syncUi();
