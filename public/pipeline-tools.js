@@ -93,13 +93,9 @@
     tabs.className = 'mwp-pt-tabs';
     const tabStatus = document.createElement('button');
     tabStatus.type = 'button';
-    tabStatus.className = 'mwp-pt-tab';
+    tabStatus.className = 'mwp-pt-tab is-active';
     tabStatus.textContent = 'Video Status';
-    const tabSearch = document.createElement('button');
-    tabSearch.type = 'button';
-    tabSearch.className = 'mwp-pt-tab';
-    tabSearch.textContent = 'Search Video Speech';
-    tabs.append(tabStatus, tabSearch);
+    tabs.append(tabStatus);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -117,7 +113,6 @@
 
     function renderStatus() {
       tabStatus.classList.add('is-active');
-      tabSearch.classList.remove('is-active');
       body.replaceChildren();
       const loading = document.createElement('p');
       loading.className = 'mwp-pt-empty';
@@ -198,65 +193,8 @@
         });
     }
 
-    function renderSearch() {
-      tabSearch.classList.add('is-active');
-      tabStatus.classList.remove('is-active');
-      body.replaceChildren();
-      const input = document.createElement('input');
-      input.type = 'search';
-      input.className = 'mwp-pt-input';
-      input.placeholder = 'Search spoken words inside videos...';
-      const resultsEl = document.createElement('div');
-      const hint = document.createElement('p');
-      hint.className = 'mwp-pt-empty';
-      hint.textContent = 'Type at least 2 characters to search transcripts.';
-      resultsEl.appendChild(hint);
-      body.append(input, resultsEl);
-      input.focus();
-
-      let timer = null;
-      input.addEventListener('input', () => {
-        clearTimeout(timer);
-        const q = input.value.trim();
-        if (q.length < 2) {
-          resultsEl.replaceChildren(hint);
-          return;
-        }
-        timer = setTimeout(() => {
-          const scope = window.location.pathname.includes('vault') ? '&scope=mine' : '';
-          fetch(`/api/subtitles/search?q=${encodeURIComponent(q)}${scope}`, { credentials: 'same-origin' })
-            .then(r => (r.ok ? r.json() : { results: [] }))
-            .then(data => {
-              resultsEl.replaceChildren();
-              const hits = Array.isArray(data.results) ? data.results : [];
-              if (!hits.length) {
-                const empty = document.createElement('p');
-                empty.className = 'mwp-pt-empty';
-                empty.textContent = 'No matching spoken words found.';
-                resultsEl.appendChild(empty);
-                return;
-              }
-              for (const h of hits) {
-                const a = document.createElement('a');
-                a.className = 'mwp-pt-hit';
-                a.href = h.watchUrl;
-                const st = document.createElement('strong');
-                st.textContent = `${h.originalName || h.fileName} · ${fmtSec(h.t)}`;
-                const sp = document.createElement('span');
-                sp.textContent = h.snippet || '';
-                a.append(st, sp);
-                resultsEl.appendChild(a);
-              }
-            })
-            .catch(() => {});
-        }, 250);
-      });
-    }
-
     tabStatus.addEventListener('click', renderStatus);
-    tabSearch.addEventListener('click', renderSearch);
-    if (initialTab === 'search') renderSearch();
-    else renderStatus();
+    renderStatus();
   }
 
   function mountPill() {
@@ -277,14 +215,7 @@
     b1.setAttribute('aria-label', 'Video Status: check encoding, Discord, and subtitle progress');
     b1.textContent = '⚙ Video Status';
     b1.addEventListener('click', () => openModal('status'));
-    const b2 = document.createElement('button');
-    b2.type = 'button';
-    b2.className = 'mwp-pt-btn';
-    b2.title = 'Search spoken words inside video subtitles and jump to that moment';
-    b2.setAttribute('aria-label', 'Search Video Speech: search spoken words inside video subtitles');
-    b2.textContent = '⌕ Search Speech';
-    b2.addEventListener('click', () => openModal('search'));
-    pill.append(b1, b2);
+    pill.append(b1);
     // Mount cleanly inside the header/nav if available so nothing overlaps cards.
     const navHost = document.querySelector('header nav, .topbar, .site-nav, .vault-head-actions');
     if (navHost) {
