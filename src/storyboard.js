@@ -298,7 +298,7 @@ async function resolveSource(row) {
   // generate storyboard frames straight from the lowest-quality Discord HLS playlist
   // instead of hitting a 404 on the removed HF object.
   if (discordQuality && row.name) {
-    const isPublic = !row.vault_item_id && (row.visibility || 'public') === 'public';
+    const isPublic = Boolean(row.album_shared) || (!row.vault_item_id && (row.visibility || 'public') === 'public');
     if (isPublic) {
       const base = String(config.baseUrl || `http://127.0.0.1:${process.env.PORT || 3000}`).replace(/\/+$/, '');
       return {
