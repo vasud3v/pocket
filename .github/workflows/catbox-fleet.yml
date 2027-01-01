@@ -354,7 +354,7 @@ jobs:
             PG_READY=1
             break
           fi
-          sleep 2
+          sleep 1
         done
         if [ "$PG_READY" -ne 1 ]; then
           echo "  Postgres not ready  skipping migrations"
@@ -640,7 +640,7 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
       if: matrix.leg.role == 'hub'
     - name: Install dependencies
-      run: npm ci
+      run: npm ci --prefer-offline --no-audit --no-fund
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets.HUB_TAILSCALE_AUTH_KEY }}'
@@ -1158,7 +1158,7 @@ jobs:
         VAULT_URL_SECRET: '${{ secrets.HUB_NODE_UPLOAD_SECRET }}'
       run: |
         # Install libtorrent (qBittorrent/seedbox C++ engine) as primary, aria2c as secondary.
-        try { python -m pip install --quiet libtorrent } catch { Write-Host "[vault] libtorrent pip install skipped" }
+        try { python -m pip install --quiet --no-cache-dir --disable-pip-version-check libtorrent } catch { Write-Host "[vault] libtorrent pip install skipped" }
         # Install aria2c (fast C++ torrent/magnet engine); falls back to WebTorrent if unavailable.
         if (-not (Get-Command aria2c -ErrorAction SilentlyContinue)) {
           try {
@@ -1451,7 +1451,7 @@ jobs:
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
       if: matrix.leg.role == 'spoke'
     - name: Install dependencies
-      run: npm ci
+      run: npm ci --prefer-offline --no-audit --no-fund
       env:
         GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         TAILSCALE_AUTH_KEY: '${{ secrets[format(''S{0}_TAILSCALE_AUTH_KEY'', matrix.leg.idx)] }}'
@@ -1782,7 +1782,7 @@ jobs:
         BACKUP_ENCRYPTION_KEY: '${{ secrets.HUB_BACKUP_KEY }}'
       run: |
         # Install libtorrent (qBittorrent/seedbox C++ engine) as primary, aria2c as secondary.
-        try { python -m pip install --quiet libtorrent } catch { Write-Host "[vault] libtorrent pip install skipped" }
+        try { python -m pip install --quiet --no-cache-dir --disable-pip-version-check libtorrent } catch { Write-Host "[vault] libtorrent pip install skipped" }
         # Install aria2c (fast C++ torrent/magnet engine); falls back to WebTorrent if unavailable.
         if (-not (Get-Command aria2c -ErrorAction SilentlyContinue)) {
           try {
