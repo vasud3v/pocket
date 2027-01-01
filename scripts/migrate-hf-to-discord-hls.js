@@ -104,8 +104,10 @@ async function main() {
     throw new Error('No HF accounts configured (HF_ACCOUNTS).');
   }
 
-  const dhsRows = await sbGet(sb, 'discord_hls_segments?select=file_name,quality&limit=10000');
-  const alreadyMigrated = new Set((dhsRows || []).map(r => r.file_name));
+  function isAlreadyOnDiscord(row) {
+    const rends = parseRenditions(row);
+    return rends.some(r => r && r.hls && r.hls.provider === 'discord');
+  }
 
   let rows;
   if (args.name) {
@@ -117,9 +119,13 @@ async function main() {
     );
   }
 
+  // Determine completion from files.preview_renditions (hls.provider === 'discord'),
+  // NOT from discord_hls_segments presence: PostgREST caps GET at 1000 rows AND
+  // a single partial segment from a failed run would otherwise permanently skip
+  // resuming that video (existing segments are reused idempotently on resume).
   const targets = (rows || []).filter(r => {
     if (!r || !r.name || !r.account_id) return false;
-    if (!args.name && alreadyMigrated.has(r.name)) return false;
+    if (!args.name && isAlreadyOnDiscord(r)) return false;
     return Boolean(r.preview_key || parseRenditions(r).length);
   });
   const selected = args.limit > 0 ? targets.slice(0, args.limit) : targets;
