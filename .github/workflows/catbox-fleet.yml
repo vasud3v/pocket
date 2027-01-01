@@ -1049,6 +1049,23 @@ jobs:
         path: ${{ runner.temp }}/tinyasr-models
         key: tinyasr-models-v1
         restore-keys: tinyasr-models-
+    - name: Install TinyASR CLI (optional subtitles)
+      if: matrix.leg.role == 'hub'
+      continue-on-error: true
+      shell: pwsh
+      run: |
+        $binDir = "$env:RUNNER_TEMP\tinyasr-bin"
+        if (Test-Path "$binDir\tinyasr.exe") {
+          $binDir >> $env:GITHUB_PATH
+          Write-Host "TinyASR cached binary found."
+          exit 0
+        }
+        if (Get-Command tinyasr -ErrorAction SilentlyContinue) {
+          Write-Host "TinyASR already on PATH."
+          exit 0
+        }
+        Write-Host "::notice::TinyASR binary not pre-installed; embedded subtitle extraction stays active and browser WASM fallback is available."
+        exit 0
     - name: Stamp static asset versions
       if: matrix.leg.role == 'hub'
       shell: pwsh

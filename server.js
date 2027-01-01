@@ -639,6 +639,12 @@ require('./src/subtitles/routes').registerSubtitles(app, {
   asyncRoute,
 });
 
+// Live pipeline status panel + manual lossless A/V sync shift endpoint.
+require('./src/pipelineApi').registerPipelineRoutes(app, {
+  makeThrottle,
+  asyncRoute,
+});
+
 // Personal API tokens for ShareX and scripts: list, create, revoke.
 apiTokens.register(app);
 
