@@ -104,7 +104,28 @@ async function main() {
     throw new Error('No HF accounts configured (HF_ACCOUNTS).');
   }
 
-  function isAlreadyOnDiscord(row) {
+const COOLDOWN_PATH = path.join(os.tmpdir(), 'mwp-migrate-cooldown.json');
+const COOLDOWN_MS = 60 * 60 * 1000; // skip a failing file for 1h so it never blocks the queue
+
+function loadCooldown() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(COOLDOWN_PATH, 'utf8'));
+    const now = Date.now();
+    const clean = {};
+    for (const [k, until] of Object.entries(raw || {})) {
+      if (Number(until) > now) clean[k] = Number(until);
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveCooldown(map) {
+  try { fs.writeFileSync(COOLDOWN_PATH, JSON.stringify(map)); } catch { /* ignore */ }
+}
+
+function isAlreadyOnDiscord(row) {
     const rends = parseRenditions(row);
     return rends.some(r => r && r.hls && r.hls.provider === 'discord');
   }
@@ -119,6 +140,8 @@ async function main() {
     );
   }
 
+  const cooldown = args.name ? {} : loadCooldown();
+
   // Determine completion from files.preview_renditions (hls.provider === 'discord'),
   // NOT from discord_hls_segments presence: PostgREST caps GET at 1000 rows AND
   // a single partial segment from a failed run would otherwise permanently skip
@@ -126,6 +149,7 @@ async function main() {
   const targets = (rows || []).filter(r => {
     if (!r || !r.name || !r.account_id) return false;
     if (!args.name && isAlreadyOnDiscord(r)) return false;
+    if (!args.name && cooldown[r.name]) return false;
     return Boolean(r.preview_key || parseRenditions(r).length);
   });
   const selected = args.limit > 0 ? targets.slice(0, args.limit) : targets;
@@ -210,10 +234,19 @@ async function main() {
           original_dropped: true,
         });
       }
+      if (cooldown[row.name]) {
+        delete cooldown[row.name];
+        saveCooldown(cooldown);
+      }
       ok += 1;
     } catch (err) {
       failed += 1;
       console.error(`[migrate] FAILED ${row.name}: ${err.message}`);
+      if (!args.name) {
+        cooldown[row.name] = Date.now() + COOLDOWN_MS;
+        saveCooldown(cooldown);
+        console.warn(`[migrate] cooled down ${row.name} for 60m so other videos continue migrating`);
+      }
     } finally {
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
