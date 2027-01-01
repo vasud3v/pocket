@@ -50,12 +50,11 @@ const NOT_PLAYABLE_VIDEO = /^(mkv|avi|wmv|asf|flv|f4v|mpg|mpeg|mpe|m2v|ts|mts|m2
 // high-bitrate, and that is exactly the file that stalls on a phone.
 const FASTSTART_SKIP_BYTES = 120 * 1024 * 1024;
 
-// A conversion is only worth doing while it finishes in minutes. Above this the
-// runner would spend an hour decoding and the queue behind it would stall, so
-// the original is served instead (it still plays in Chrome and in VLC).
+// Conversion ceiling (default 10 GiB) so large 4K/HEVC videos are transcoded
+// to universal H.264 yuv420p instead of playing black in browsers.
 const MAX_CONVERT_BYTES = Number(process.env.DERIVATIVE_MAX_SOURCE_BYTES) > 0
   ? Number(process.env.DERIVATIVE_MAX_SOURCE_BYTES)
-  : 1536 * 1024 * 1024;
+  : 10 * 1024 * 1024 * 1024;
 
 function derivativePlan({ mime, originalName, size, expiresAt } = {}) {
   if (!config.large.derivativesEnabled) return null;

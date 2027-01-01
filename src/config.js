@@ -235,16 +235,13 @@ const config = {
     // needs an ffmpeg binary on PATH (or HF_FFMPEG_PATH). Off with HF_DERIVATIVES=off.
     derivativesEnabled: process.env.HF_DERIVATIVES !== 'off',
     ffmpegPath: process.env.HF_FFMPEG_PATH || 'ffmpeg',
-    // Planning ceiling for derivative work. It used to be 500 MiB, which left
-    // every video above that size with no plan at all - and therefore no way to
-    // play: a 700 MB .ts or .mkv stayed unplayable forever. The ceiling now
-    // matches the conversion budget below (DERIVATIVE_MAX_SOURCE_BYTES, 1.5 GiB),
-    // and the per-file time budget still bounds the CPU any single file can use.
+    // Planning ceiling for derivative work (default 10 GiB so large 4K/HEVC
+    // releases are automatically converted to universal H.264 yuv420p).
     derivativeMaxBytes: parseSize(
       process.env.HF_DERIV_MAX_SIZE,
       Number(process.env.DERIVATIVE_MAX_SOURCE_BYTES) > 0
         ? Number(process.env.DERIVATIVE_MAX_SOURCE_BYTES)
-        : 1536 * 1024 ** 2,
+        : 10 * 1024 ** 3,
     ),
     publicBase: process.env.HF_PUBLIC_BASE || 'https://huggingface.co/buckets',
     presignTtlSeconds: Math.max(300, parseInt(process.env.HF_PRESIGN_TTL || '21600', 10) || 21600),
