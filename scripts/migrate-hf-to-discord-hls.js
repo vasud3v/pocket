@@ -105,7 +105,32 @@ async function main() {
   }
 
 const COOLDOWN_PATH = path.join(os.tmpdir(), 'mwp-migrate-cooldown.json');
+const LOCK_DIR = path.join(os.tmpdir(), 'mwp-migrate-locks');
 const COOLDOWN_MS = 60 * 60 * 1000; // skip a failing file for 1h so it never blocks the queue
+const LOCK_STALE_MS = 30 * 60 * 1000;
+
+function tryLockVideo(name) {
+  try {
+    fs.mkdirSync(LOCK_DIR, { recursive: true });
+    const lockFile = path.join(LOCK_DIR, `${String(name).replace(/[^a-zA-Z0-9._-]/g, '_')}.lock`);
+    if (fs.existsSync(lockFile)) {
+      const stat = fs.statSync(lockFile);
+      if (Date.now() - stat.mtimeMs < LOCK_STALE_MS) return null;
+      fs.rmSync(lockFile, { force: true });
+    }
+    const fd = fs.openSync(lockFile, 'wx');
+    fs.writeSync(fd, String(process.pid));
+    fs.closeSync(fd);
+    return lockFile;
+  } catch {
+    return null;
+  }
+}
+
+function unlockVideo(lockFile) {
+  if (!lockFile) return;
+  try { fs.rmSync(lockFile, { force: true }); } catch { /* ignore */ }
+}
 
 function loadCooldown() {
   try {
@@ -146,10 +171,21 @@ function isAlreadyOnDiscord(row) {
   // NOT from discord_hls_segments presence: PostgREST caps GET at 1000 rows AND
   // a single partial segment from a failed run would otherwise permanently skip
   // resuming that video (existing segments are reused idempotently on resume).
+  function isVideoLocked(name) {
+    try {
+      const lockFile = path.join(LOCK_DIR, `${String(name).replace(/[^a-zA-Z0-9._-]/g, '_')}.lock`);
+      if (!fs.existsSync(lockFile)) return false;
+      return (Date.now() - fs.statSync(lockFile).mtimeMs) < LOCK_STALE_MS;
+    } catch {
+      return false;
+    }
+  }
+
   const targets = (rows || []).filter(r => {
     if (!r || !r.name || !r.account_id) return false;
     if (!args.name && isAlreadyOnDiscord(r)) return false;
     if (!args.name && cooldown[r.name]) return false;
+    if (!args.name && isVideoLocked(r.name)) return false;
     return Boolean(r.preview_key || parseRenditions(r).length);
   });
   const selected = args.limit > 0 ? targets.slice(0, args.limit) : targets;
@@ -166,9 +202,15 @@ function isAlreadyOnDiscord(row) {
   let ok = 0;
   let failed = 0;
   for (const row of selected) {
+    const lockFile = tryLockVideo(row.name);
+    if (!lockFile) {
+      console.log(`[migrate] skipping ${row.name}: locked by another parallel worker`);
+      continue;
+    }
     const account = pool.get(row.account_id);
     if (!account) {
       console.warn(`[migrate] skipping ${row.name}: unknown HF account ${row.account_id}`);
+      unlockVideo(lockFile);
       failed += 1;
       continue;
     }
@@ -248,6 +290,7 @@ function isAlreadyOnDiscord(row) {
         console.warn(`[migrate] cooled down ${row.name} for 60m so other videos continue migrating`);
       }
     } finally {
+      unlockVideo(lockFile);
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
   }

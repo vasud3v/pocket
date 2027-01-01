@@ -2479,12 +2479,13 @@ if (enableConversionSweep) {
     // (preview_status = 'ready') to Discord HLS one at a time inside the
     // existing hub runner — zero extra GitHub Actions workflows or queue slots.
     if (process.env.DISCORD_HLS_MIGRATE !== '0') {
-      let migrating = false;
-      const migrateTick = () => {
-        if (migrating) return;
+      const migrateConcurrency = Math.max(1, Math.min(3, Number(process.env.DISCORD_HLS_MIGRATE_CONCURRENCY) || 2));
+      let activeMigrations = 0;
+      const spawnOneMigration = () => {
+        if (activeMigrations >= migrateConcurrency) return;
         const scriptPath = path.join(__dirname, 'scripts', 'migrate-hf-to-discord-hls.js');
         if (!fs.existsSync(scriptPath)) return;
-        migrating = true;
+        activeMigrations += 1;
         const { spawn } = require('child_process');
         const child = spawn(process.execPath, [scriptPath, '--limit', '1', '--drop-hf'], {
           stdio: 'inherit',
@@ -2492,12 +2493,15 @@ if (enableConversionSweep) {
         });
         child.on('error', err => {
           console.warn('[discord-hls-migrate] spawn failed:', err.message);
-          migrating = false;
+          activeMigrations = Math.max(0, activeMigrations - 1);
         });
         child.on('close', code => {
           if (code && code !== 0) console.warn(`[discord-hls-migrate] exited ${code}`);
-          migrating = false;
+          activeMigrations = Math.max(0, activeMigrations - 1);
         });
+      };
+      const migrateTick = () => {
+        while (activeMigrations < migrateConcurrency) spawnOneMigration();
       };
       setTimeout(migrateTick, 60 * 1000).unref();
       setInterval(migrateTick, 2 * 60 * 1000).unref();
