@@ -406,6 +406,15 @@ async function storeResult(name, meta, sheetPaths) {
     if (buffers[index]) rememberSheet(name, index, buffers[index]);
   }
   if (buffers.some(Boolean)) metaMem.set(name, meta);
+  // Persist sheets to Discord in the background (independent of HF pool or
+  // local disk availability) so thumbnails survive every restart forever.
+  if (process.env.DISCORD_STORYBOARDS !== '0' && buffers.some(Boolean)) {
+    require('./storyboardDiscord').saveSheetsToDiscord({
+      fileName: name,
+      meta,
+      sheetBuffers: buffers,
+    }).catch(() => {});
+  }
   try {
     await fsp.mkdir(localDir(), { recursive: true });
     const localSheets = [];
@@ -728,6 +737,11 @@ function publicMeta(meta) {
 // still work; the warm sweep counts only the newly scheduled ones.
 async function warm(name) {
   if (!NAME_RE.test(String(name || ''))) return false;
+  if (process.env.DISCORD_STORYBOARDS !== '0') {
+    try {
+      if (await require('./storyboardDiscord').loadStoryboardMeta(name)) return 'ready';
+    } catch { /* keep going */ }
+  }
   try {
     if (await loadMeta(name)) return 'ready';
   } catch { /* keep going */ }
@@ -745,16 +759,23 @@ async function warm(name) {
 // Warm the newest videos that do not have a sheet yet. The periodic sweep in
 // server.js calls this; tests can pass an explicit `rows` list instead of the
 // adapter's recentFiles(). Returns how many renders were newly scheduled.
-async function runWarmSweep({ batch = 6, scan = 30, rows } = {}) {
+async function runWarmSweep({ batch = 10, scan = 200, rows } = {}) {
   let list = rows;
   if (!Array.isArray(list)) {
     if (typeof db.recentFiles !== 'function') return 0;
     list = await db.recentFiles(scan);
   }
+  let backed = new Set();
+  if (process.env.DISCORD_STORYBOARDS !== '0') {
+    try {
+      backed = await require('./storyboardDiscord').listBackedFileNames();
+    } catch { /* non-fatal */ }
+  }
   let scheduled = 0;
   for (const row of list || []) {
     if (scheduled >= batch) break;
     if (!isVideoRow(row)) continue;
+    if (backed.has(row.name)) continue;
     if ((await warm(row.name)) === 'scheduled') scheduled += 1;
   }
   sweepStats.warmLastRunAt = Date.now();
@@ -764,6 +785,13 @@ async function runWarmSweep({ batch = 6, scan = 30, rows } = {}) {
 
 async function handleMeta(req, res) {
   const name = String(req.params.name || '');
+  if (process.env.DISCORD_STORYBOARDS !== '0' && NAME_RE.test(name)) {
+    const discMeta = await require('./storyboardDiscord').loadStoryboardMeta(name).catch(() => null);
+    if (discMeta) {
+      res.setHeader('Cache-Control', 'private, max-age=60');
+      return res.status(200).json(discMeta);
+    }
+  }
   const result = await stateFor(name);
   if (result.state === 'missing') {
     res.setHeader('Cache-Control', 'no-store');
@@ -788,11 +816,29 @@ async function handleSheet(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
   const meta = await loadMeta(name);
-  if (!meta) return res.status(404).type('text/plain').send('Not found.');
   const index = Math.max(0, Math.floor(Number((req.query || {}).i) || 0));
+  if (!meta) {
+    if (process.env.DISCORD_STORYBOARDS !== '0') {
+      const discUrl = await require('./storyboardDiscord').resolveSheetUrl(name, index).catch(() => null);
+      if (discUrl && /^https?:\/\//i.test(discUrl)) {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.redirect(302, discUrl);
+      }
+    }
+    return res.status(404).type('text/plain').send('Not found.');
+  }
   if (index >= sheetCountOf(meta)) return res.status(404).type('text/plain').send('Not found.');
   const buf = await loadSheet(name, meta, index);
-  if (!buf) return res.status(404).type('text/plain').send('Not found.');
+  if (!buf) {
+    if (process.env.DISCORD_STORYBOARDS !== '0') {
+      const discUrl = await require('./storyboardDiscord').resolveSheetUrl(name, index).catch(() => null);
+      if (discUrl && /^https?:\/\//i.test(discUrl)) {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.redirect(302, discUrl);
+      }
+    }
+    return res.status(404).type('text/plain').send('Not found.');
+  }
   const etag = `"sb-${name}-${meta.version}-${index}"`;
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');

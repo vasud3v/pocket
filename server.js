@@ -1684,7 +1684,6 @@ ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/subtitles-ui.js?v=1" defer></script>
 <script src="/upscaler.js?v=2" defer></script>
 <script src="/watch-bar.js?v=3" defer></script>
-<script src="/continue-watching.js?v=2" defer></script>
 <script src="/recommendations.js?v=3" defer></script>
 <script src="/player-init.js?v=19" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
@@ -2381,15 +2380,15 @@ if (!config.nodeMode) {
 // caps concurrency itself), newest first, so a big library warms up without a
 // burst of ffmpeg work or blocking a live request.
 if (!config.nodeMode) {
-  const STORYBOARD_SWEEP_EVERY_MS = 10 * 60 * 1000;
-  const STORYBOARD_SWEEP_BATCH = 6;
+  const STORYBOARD_SWEEP_EVERY_MS = 3 * 60 * 1000;
+  const STORYBOARD_SWEEP_BATCH = 10;
   let storyboardSweeping = false;
   const storyboardSweep = async () => {
     if (storyboardSweeping) return;
     storyboardSweeping = true;
     try {
       if (!(await require('./src/derivative').hasFfmpeg())) return;
-      await storyboard.runWarmSweep({ batch: STORYBOARD_SWEEP_BATCH, scan: 30 });
+      await storyboard.runWarmSweep({ batch: STORYBOARD_SWEEP_BATCH, scan: 200 });
     } catch (err) {
       console.warn('storyboard warm sweep failed:', err.message);
     } finally {

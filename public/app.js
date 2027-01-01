@@ -3827,7 +3827,7 @@
       // leave the neutral placeholder in place if it never materialises. Only
       // cards near the viewport are polled, and nothing here blocks or plays
       // media.
-      const STORYBOARD_RETRY_MS = [900, 1800, 3500, 3500, 4000];
+      const STORYBOARD_RETRY_MS = [900, 1800, 3000, 4500, 6000, 8000, 10000, 12000, 15000];
       const hydrateVideoThumb = node => {
         const name = node.dataset.videoThumb;
         if (!name || node.dataset.thumbState === 'working' || node.dataset.thumbState === 'done') return;
