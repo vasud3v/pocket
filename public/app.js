@@ -1096,13 +1096,13 @@
 
     const topArtwork = document.createElement('img');
     topArtwork.className = `legacy-artwork top-left-waifu ${suffix}`;
-    topArtwork.dataset.fallback = '/assets/waifu/top-left/plum-peek.webp?v=43b906c469e3';
+    topArtwork.dataset.fallback = '/assets/waifu/top-left/upside-down-twin-tails-01.webp';
     topArtwork.alt = '';
     topArtwork.setAttribute('aria-hidden', 'true');
 
     const bottomArtwork = document.createElement('img');
     bottomArtwork.className = `legacy-artwork bottom-right-waifu ${suffix}`;
-    bottomArtwork.dataset.fallback = '/assets/waifu/kasuga/Adult_Commons-tan_with_a_camera.png?v=9e8d40048851';
+    bottomArtwork.dataset.fallback = '/assets/mewpocket-qts/1363382418078.png';
     bottomArtwork.alt = '';
     bottomArtwork.setAttribute('aria-hidden', 'true');
 
@@ -1134,8 +1134,10 @@
   }
 
   function artworkCollection() {
-    try { return localStorage.getItem('mewpocket.artwork') === 'classic' ? 'classic' : 'kasuga'; }
-    catch { return 'kasuga'; }
+    try {
+      const choice = localStorage.getItem('mewpocket.artwork');
+      return choice === 'kasuga' || choice === 'classic' ? choice : 'all';
+    } catch { return 'all'; }
   }
 
   async function readArtwork(classic) {
@@ -1147,6 +1149,18 @@
       .filter(entry => typeof entry?.src === 'string' && (entry.src.startsWith('/assets/waifu/') ||
         (classic && entry.src.startsWith('/assets/mewpocket-qts/'))));
     return { revision: manifest.revision, tops: entries('topLeft'), bottoms: entries('bottomRight') };
+  }
+
+  async function readAllArtwork() {
+    const results = await Promise.allSettled([readArtwork(false), readArtwork(true)]);
+    const loaded = results.filter(result => result.status === 'fulfilled').map(result => result.value);
+    if (!loaded.length) throw new Error('Artwork manifests unavailable');
+    const unique = list => [...new Map(list.map(item => [item.src, item])).values()];
+    return {
+      revision: loaded.map(item => item.revision).join('+'),
+      tops: unique(loaded.flatMap(item => item.tops)),
+      bottoms: unique(loaded.flatMap(item => item.bottoms))
+    };
   }
 
   window.addEventListener('hashchange', () => {
@@ -1218,10 +1232,12 @@
   }
 
   async function initArtworkRotation(corners) {
-    const classic = artworkCollection() === 'classic';
+    const collection = artworkCollection();
     let pair;
     try {
-      const { revision, tops, bottoms } = await readArtwork(classic);
+      const { revision, tops, bottoms } = collection === 'all'
+        ? await readAllArtwork()
+        : await readArtwork(collection === 'classic');
       // Advance through all bottom images once per cycle. Choose a different
       // portrait for the upper corner, skipping the character already shown.
       const key = 'mewpocket-cycle:' + revision;
@@ -1287,7 +1303,7 @@
       intro: 'Pick the upload method that fits, then share the link you receive.',
       body: `<section class="tool-section" id="corner-art"><h2>Corner artwork</h2>
         <label for="art-collection">Illustrations on this device</label>
-        <select class="select-small" id="art-collection"><option value="kasuga">Plum &amp; Kasuga</option><option value="classic">Classic collection</option></select>
+        <select class="select-small" id="art-collection"><option value="all">All artwork</option><option value="classic">Classic collection</option><option value="kasuga">Plum &amp; Kasuga</option></select>
         <p>The bottom-right illustration changes on each page load. <a href="/#artwork">Browse all artwork</a> · <a href="/">View homepage</a> · <a href="/legal.php#artwork">Artist credits</a></p></section>
         <section class="tool-section"><h2>Upload from your device</h2><ol><li>Open the <a href="/">upload page</a>.</li><li>Tap the upload area or drag a file onto it.</li><li>Wait for the completion message, then copy the generated link.</li></ol><p>Small files upload without an account; larger files require one. Files ending in <code>.exe</code>, <code>.scr</code>, <code>.doc</code>, or <code>.jar</code> are blocked.</p></section>
         <section class="tool-section"><h2>Upload from a URL</h2><ol><li>Choose <strong>Upload via URL</strong>.</li><li>Paste a direct HTTP or HTTPS link to a file.</li><li>Choose <strong>Upload</strong> and wait while the server fetches it.</li></ol><p>The source must allow the server to fetch the file without a login. URL uploads are limited to ${formatBytes(MAX_FILE_BYTES)} and share the blocked-file rules with device uploads.</p></section>
@@ -1308,7 +1324,7 @@
         <section class="policy-section"><h2>Cookies and security</h2><p>The app uses cookies to keep signed-in sessions working and to associate uploads with an account. Passwords are stored as password hashes rather than readable passwords. This does not make shared file links private or guarantee that the service is secure against every threat.</p><p>Files are served to anyone with their link. This is not a malware scanner, private vault, backup guarantee, or encrypted end-to-end file transfer system. Use a service designed for your security needs when those protections are required.</p></section>
         <section class="policy-section"><h2>File limits and availability</h2><p>Small files upload without an account; larger files require one and are subject to the limit shown on the upload page. The application blocks <code>.exe</code>, <code>.scr</code>, <code>.doc</code>, and <code>.jar</code> files. The service may be unavailable, links may stop working, and files may be removed or become unavailable. Keep a separate copy of important files.</p></section>
         <section class="policy-section" id="artwork"><h2>Corner artwork</h2>
-          <p>Plum, the default top-left character, was created for Mew Pocket using AI. The default bottom-right illustrations are by <a href="https://en.wikipedia.org/wiki/User:Kasuga">Kasuga</a> via Wikimedia Commons.</p>
+          <p>The default rotation combines the Classic and Plum &amp; Kasuga collections. Plum, the top-left character in Plum &amp; Kasuga, was created for Mew Pocket using AI. That collection's bottom-right illustrations are by <a href="https://en.wikipedia.org/wiki/User:Kasuga">Kasuga</a> via Wikimedia Commons.</p>
           <ul><li><a href="https://commons.wikimedia.org/wiki/File:Adult_Wikipe-tan.png">Adult Wikipe-tan</a>,
           <a href="https://commons.wikimedia.org/wiki/File:Adult_Commons-tan.png">Adult Commons-tan</a> and
           <a href="https://commons.wikimedia.org/wiki/File:Adult_Commons-tan_with_a_camera.png">Adult Commons-tan with a camera</a>
