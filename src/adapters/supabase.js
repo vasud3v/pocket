@@ -264,6 +264,16 @@ async function claimNextSubtitleJob(workerId, { leaseMs = 15 * 60 * 1000, maxAtt
   return Array.isArray(updated) && updated[0] ? updated[0] : null;
 }
 
+async function renewSubtitleLease(id, workerId) {
+  const now = Date.now();
+  const updated = await request('PATCH', 'video_subtitles', {
+    query: `id=eq.${encodeURIComponent(id)}&status=eq.running`,
+    body: { locked_by: String(workerId), locked_at: now, updated_at: now },
+    prefer: 'return=representation',
+  });
+  return Array.isArray(updated) ? updated.length : 0;
+}
+
 async function searchSubtitles(query, { ownerHash = null, publicOnly = false, limit = 25 } = {}) {
   const term = String(query || '').trim();
   if (!term) return [];
@@ -1825,7 +1835,7 @@ module.exports = {
   findFileByObjectKey, storageUsage, hfBytesForOwner, setFilePreview, findFilesByPreviewStatus, findFilesNeedingPreview,
   listDiscordHlsSegments, saveDiscordHlsSegment, getDiscordHlsSegment, updateDiscordHlsSegment,
   listSubtitles, getSubtitle, saveSubtitle, updateSubtitle, deleteSubtitle,
-  claimNextSubtitleJob, searchSubtitles,
+  claimNextSubtitleJob, renewSubtitleLease, searchSubtitles,
   getHeatmap, saveHeatmap,
   findReclaimable, markReclaimChecked, listFailedConversions,
   enqueueConversion, claimConversion, heartbeatConversion, setConversionState,

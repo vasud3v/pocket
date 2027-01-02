@@ -1497,6 +1497,16 @@ function claimNextSubtitleJob(workerId, { leaseMs = 15 * 60 * 1000, maxAttempts 
   return getDb().prepare('SELECT * FROM video_subtitles WHERE id = ? LIMIT 1').get(candidate.id) || null;
 }
 
+function renewSubtitleLease(id, workerId) {
+  const now = Date.now();
+  const info = getDb().prepare(`
+    UPDATE video_subtitles
+    SET locked_at = ?, locked_by = ?, updated_at = ?
+    WHERE id = ? AND status = 'running' AND (locked_by = ? OR locked_by IS NULL)
+  `).run(now, String(workerId), now, Number(id), String(workerId));
+  return info.changes || 0;
+}
+
 function searchSubtitles(query, { ownerHash = null, publicOnly = false, limit = 25 } = {}) {
   const term = String(query || '').trim();
   if (!term) return [];

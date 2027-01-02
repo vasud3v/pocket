@@ -33,9 +33,17 @@ async function deleteSubtitle(fileName, lang = null, source = null) {
   return db.deleteSubtitle(fileName, lang, source);
 }
 
-async function claimNextSubtitleJob(workerId, { leaseMs = 15 * 60 * 1000, maxAttempts = 3 } = {}) {
+async function claimNextSubtitleJob(workerId, { leaseMs = 30 * 60 * 1000, maxAttempts = 3 } = {}) {
   if (typeof db.claimNextSubtitleJob !== 'function') return null;
   return db.claimNextSubtitleJob(workerId, { leaseMs, maxAttempts });
+}
+
+async function renewSubtitleLease(id, workerId) {
+  if (typeof db.renewSubtitleLease === 'function') return db.renewSubtitleLease(id, workerId);
+  if (typeof db.updateSubtitle === 'function') {
+    return db.updateSubtitle(id, { locked_by: String(workerId), locked_at: Date.now(), updated_at: Date.now() });
+  }
+  return 0;
 }
 
 async function searchSubtitles(query, { ownerHash = null, publicOnly = false, limit = 25 } = {}) {
@@ -50,5 +58,6 @@ module.exports = {
   updateSubtitle,
   deleteSubtitle,
   claimNextSubtitleJob,
+  renewSubtitleLease,
   searchSubtitles,
 };

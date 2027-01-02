@@ -20,6 +20,7 @@
 const fs = require('fs');
 const fsp = require('fs').promises;
 const os = require('os');
+const { mkdtemp } = require('./tmp');
 const path = require('path');
 
 const DEFAULT_SEGMENT_SECONDS = 120;
@@ -96,7 +97,7 @@ function concatArgs(listPath, out) {
 }
 
 function makeWorkDir() {
-  return fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-seg-'));
+  return mkdtemp('catbox-seg-');
 }
 
 function localPartPath(dir, index) {

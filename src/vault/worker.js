@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const { tmpRoot } = require('../tmp');
 const { openVaultSource, extensionOf } = require('./fetch');
 const { openMagnetSource, isMagnetUrl, isTorrentUrl, parseMagnet } = require('./magnet');
 const { openAria2Source, hasAria2 } = require('./aria2');
@@ -27,7 +28,7 @@ let activeWorkerStats = {
 };
 
 function vaultTempDir() {
-  const dir = process.env.VAULT_TEMP_DIR || os.tmpdir();
+  const dir = process.env.VAULT_TEMP_DIR || tmpRoot();
   try { fs.mkdirSync(dir, { recursive: true }); } catch { /* ignore */ }
   return dir;
 }

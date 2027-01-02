@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const os = require('os');
+const { tmpRoot } = require('../tmp');
 const { backupFile, DEFAULT_CHUNK_BYTES } = require('./engine');
 
 function envInt(name, fallback) {
@@ -43,7 +44,7 @@ async function sbRequest(cfg, method, pathAndQuery, { body, prefer } = {}) {
 function hasEnoughDisk(minBytes) {
   if (!(minBytes > 0) || typeof fs.statfsSync !== 'function') return true;
   try {
-    const stat = fs.statfsSync(os.tmpdir());
+    const stat = fs.statfsSync(tmpRoot());
     return Number(stat.bavail) * Number(stat.bsize) >= minBytes;
   } catch {
     return true;

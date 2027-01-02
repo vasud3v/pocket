@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const os = require('os');
+const { tmpRoot } = require('../tmp');
 const path = require('path');
 const crypto = require('crypto');
 const { VaultError } = require('./errors');
@@ -354,7 +355,7 @@ async function openMagnetSource(options = {}) {
   });
   client.on('error', () => { /* handled per transfer */ });
 
-  const baseTmp = process.env.VAULT_TEMP_DIR || os.tmpdir();
+  const baseTmp = process.env.VAULT_TEMP_DIR || tmpRoot();
   const workDir = (!InjectedClient && baseTmp)
     ? path.join(baseTmp, `mewpocket-wt-${crypto.randomBytes(6).toString('hex')}`)
     : null;

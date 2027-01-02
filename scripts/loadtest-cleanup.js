@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { mkdtempSync, tmpRoot } = require('../src/tmp');
 
 const BASE = process.env.CATBOX_BASE || 'https://api.mew-pocket.de5.net';
 const PREFIXES = process.argv[2]
@@ -58,14 +59,14 @@ async function deleteUsers(env, usernames) {
 
 (async () => {
   const env = readEnv();
-  const files = fs.readdirSync(os.tmpdir())
+  const files = fs.readdirSync(tmpRoot())
     .filter(name => name.endsWith('-result.json') && PREFIXES.some(p => name.startsWith(p + '-')))
     .sort();
   console.log(`found ${files.length} load-test result files`);
   let totalDeleted = 0, totalFailed = 0;
   const usernames = new Set();
   for (const file of files) {
-    const data = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), file), 'utf8'));
+    const data = JSON.parse(fs.readFileSync(path.join(tmpRoot(), file), 'utf8'));
     const byOwner = new Map();
     const accounts = new Map((data.accounts || []).map(a => [a.i, a]));
     for (const r of (data.results || [])) {

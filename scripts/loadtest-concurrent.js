@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const { mkdtempSync, tmpRoot } = require('../src/tmp');
 
 const BASE = process.env.CATBOX_BASE || 'https://api.mew-pocket.de5.net';
 const USERS = parseInt(process.argv[2] || '20', 10);
@@ -170,7 +171,7 @@ function stats(values) {
   };
   console.log(JSON.stringify(summary, null, 2));
 
-  fs.writeFileSync(path.join(os.tmpdir(), `${RUN}-result.json`),
+  fs.writeFileSync(path.join(tmpRoot(), `${RUN}-result.json`),
     JSON.stringify({ summary, accounts, results, rows }, null, 2));
-  console.log(`\nresult written to ${os.tmpdir()}\\${RUN}-result.json`);
+  console.log(`\nresult written to ${path.join(tmpRoot(), `${RUN}-result.json`)}`);
 })().catch(err => { console.error('FATAL', err); process.exit(1); });

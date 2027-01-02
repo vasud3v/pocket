@@ -8,6 +8,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
+const { mkdtemp } = require('./tmp');
 const path = require('path');
 const { config } = require('./config');
 const hlsDiscord = require('./hlsDiscord');
@@ -173,7 +174,7 @@ async function saveSheetsToDiscord({ fileName, meta, sheetBuffers, discordStorag
   }
   if (inFlightUploads.has(fileName)) return { saved: 0, skipped: 'in_flight' };
   inFlightUploads.add(fileName);
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mwp-sb-disc-'));
+  const dir = await mkdtemp('mwp-sb-disc-');
   let saved = 0;
   try {
     for (let i = 0; i < sheetBuffers.length; i += 1) {

@@ -14,6 +14,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
+const { mkdtemp } = require('./tmp');
 const path = require('path');
 const { spawn } = require('child_process');
 const { config } = require('./config');
@@ -278,7 +279,7 @@ async function packageRow(row) {
   const db = require('./dbAdapter');
   const candidates = h264Renditions(row);
   if (!candidates.length) return { ok: false, reason: 'no-renditions' };
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-dhls-job-'));
+  const dir = await mkdtemp('catbox-dhls-job-');
   try {
     // Smallest rendition first so the first Discord segments appear sooner.
     candidates.sort((a, b) => Number(a.height) - Number(b.height));

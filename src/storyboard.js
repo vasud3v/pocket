@@ -23,6 +23,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
+const { mkdtemp } = require('./tmp');
 const path = require('path');
 const { spawn } = require('child_process');
 const { config } = require('./config');
@@ -539,7 +540,7 @@ async function generate(name, row) {
   const lockKey = `sb:lock:${name}`;
   const locked = await cache.lock(lockKey, 120).catch(() => true);
   if (!locked) return null;
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-sb-'));
+  const dir = await mkdtemp('catbox-sb-');
   try {
     const resolved = await resolveSource(fresh);
     // Discord HLS sources are snapshotted to a local playlist so frame seeks do

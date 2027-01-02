@@ -21,6 +21,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
+const { mkdtemp } = require('./tmp');
 const db = require('./dbAdapter');
 const progress = require('./derivativeProgress');
 const resumable = require('./resumableEncode');
@@ -1023,7 +1024,7 @@ async function deriveOnce(job) {
       return { skip: true, reason: 'already-streamable' };
     }
   }
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-deriv-'));
+  const dir = await mkdtemp('catbox-deriv-');
   try {
     const input = path.join(dir, plan.kind === 'video' ? 'source.mov' : 'source.heic');
     const outExt = plan.previewExt || (plan.kind === 'image' ? 'jpg' : 'mp4');

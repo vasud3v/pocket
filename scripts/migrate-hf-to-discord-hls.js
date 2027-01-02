@@ -104,8 +104,9 @@ async function main() {
     throw new Error('No HF accounts configured (HF_ACCOUNTS).');
   }
 
-const COOLDOWN_PATH = path.join(os.tmpdir(), 'mwp-migrate-cooldown.json');
-const LOCK_DIR = path.join(os.tmpdir(), 'mwp-migrate-locks');
+const { tmpRoot } = require('../src/tmp');
+const COOLDOWN_PATH = path.join(tmpRoot(), 'mwp-migrate-cooldown.json');
+const LOCK_DIR = path.join(tmpRoot(), 'mwp-migrate-locks');
 const COOLDOWN_MS = 60 * 60 * 1000; // skip a failing file for 1h so it never blocks the queue
 const LOCK_STALE_MS = 30 * 60 * 1000;
 
@@ -218,7 +219,7 @@ function isAlreadyOnDiscord(row) {
       failed += 1;
       continue;
     }
-    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mwp-dhsmig-'));
+    const dir = await fsp.mkdtemp(path.join(tmpRoot(), 'mwp-dhsmig-'));
     try {
       let rends = parseRenditions(row).filter(r => r && r.key && !r.codec);
       if (!rends.length && row.preview_key) {

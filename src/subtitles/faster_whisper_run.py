@@ -40,10 +40,11 @@ def main():
                 pcm = wf.readframes(wf.getnframes())
                 audio_input = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
+    compute_type = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
     model = WhisperModel(
         args.model,
         device="cpu",
-        compute_type="int8",
+        compute_type=compute_type,
         cpu_threads=max(1, args.threads),
         download_root=os.environ.get("WHISPER_CACHE_DIR") or None,
     )

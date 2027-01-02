@@ -112,6 +112,28 @@ jobs:
       if: matrix.leg.role == 'supabase'
       shell: bash
       run: node scripts/stamp-assets.js
+
+    - name: Force temp/work storage to D: (Windows hub/spoke)
+      if: matrix.leg.role != 'supabase' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $d = 'D:\mewpocket-tmp'
+        if (-not (Test-Path 'D:\')) { $d = Join-Path $env:RUNNER_TEMP 'mewpocket-tmp' }
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+        "MEWPOCKET_TMPDIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "SUBTITLE_TMPDIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "VAULT_TEMP_DIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "TMP=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "TEMP=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "TINYASR_MODEL_DIR=$d\tinyasr-models" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "WHISPER_CACHE_DIR=$d\whisper-models" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "WHISPER_MODEL=${{ vars.HUB_WHISPER_MODEL || 'base' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "WHISPER_MAX_DURATION_SEC=${{ vars.HUB_WHISPER_MAX_DURATION_SEC || '14400' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        $drive = Split-Path -Qualifier $d
+        $dn = $drive.TrimEnd(':')
+        $free = if (Get-PSDrive $dn -ErrorAction SilentlyContinue) { [math]::Round((Get-PSDrive $dn).Free/1GB,1) } else { '?' }
+        Write-Host "Temp storage forced to $d ($drive free=$free GB)"
+
     - name: Deploy edge Worker (Cloudflare)
       if: matrix.leg.role == 'supabase'
       shell: bash
@@ -1046,8 +1068,8 @@ jobs:
       continue-on-error: true
       uses: actions/cache@v4
       with:
-        path: ${{ runner.temp }}/tinyasr-models
-        key: tinyasr-models-v1
+        path: D:\mewpocket-tmp\tinyasr-models
+        key: tinyasr-models-v1-${{ runner.os }}
         restore-keys: tinyasr-models-
     - name: Install TinyASR CLI (optional subtitles)
       if: matrix.leg.role == 'hub'

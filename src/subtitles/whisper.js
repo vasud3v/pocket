@@ -1,140 +1,416 @@
 'use strict';
 
-// faster-whisper CPU subtitle engine (hub + all 4 spokes).
-// - Zero Rust compilation: runs via Python `faster-whisper` (int8 CPU, Silero VAD).
-// - Auto-detects 99 languages with word-level timestamps.
-// - Works on local MP4/TS files AND remote Discord HLS .m3u8 URLs (extracts 16 kHz mono WAV).
-
 const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 const { config } = require('../config');
 const vtt = require('./vtt');
-const { labelForLang, normalizeLang } = require('./embedded');
+const { normalizeLang } = require('./embedded');
+const { mkdtemp, tmpRoot } = require('../tmp');
 
-const RUNNER_SCRIPT = path.join(__dirname, 'faster_whisper_run.py');
-const MIN_SPEECH_RATIO = 0.01;
+let _probe = null; // { python, available, checkedAt }
 
-let cachedPython = undefined;
-let cachedHasFfmpeg = undefined;
-
-function hasFfmpegBinary() {
-  if (cachedHasFfmpeg !== undefined) return cachedHasFfmpeg;
-  const bin = (config.large && config.large.ffmpegPath) || 'ffmpeg';
-  try {
-    execFileSync(bin, ['-version'], { stdio: 'ignore', timeout: 5_000 });
-    cachedHasFfmpeg = true;
-  } catch {
-    cachedHasFfmpeg = false;
-  }
-  return cachedHasFfmpeg;
+function which(bin) {
+  return new Promise((resolve) => {
+    const cmd = process.platform === 'win32' ? 'where' : 'which';
+    const child = spawn(cmd, [bin], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.on('close', (code) => {
+      if (code !== 0) return resolve(null);
+      const line = out.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      resolve(line || null);
+    });
+    child.on('error', () => resolve(null));
+  });
 }
 
-function findPythonWithWhisper() {
-  if (cachedPython !== undefined) return cachedPython;
+async function findPythonWithWhisper() {
+  const now = Date.now();
+  if (_probe && now - _probe.checkedAt < 10 * 60 * 1000) return _probe.python;
   const candidates = process.platform === 'win32'
     ? ['python', 'python3', 'py']
     : ['python3', 'python'];
   for (const bin of candidates) {
-    try {
-      execFileSync(bin, ['-c', 'import faster_whisper'], { stdio: 'ignore', timeout: 10_000 });
-      cachedPython = bin;
-      return cachedPython;
-    } catch { /* try next */ }
+    const found = await which(bin);
+    if (!found) continue;
+    const ok = await new Promise((resolve) => {
+      const child = spawn(found, ['-c', 'import faster_whisper, json; print("ok")'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.on('close', (code) => resolve(code === 0 && out.includes('ok')));
+      child.on('error', () => resolve(false));
+    });
+    if (ok) {
+      _probe = { python: found, available: true, checkedAt: now };
+      return found;
+    }
   }
-  cachedPython = null;
+  _probe = { python: null, available: false, checkedAt: now };
   return null;
 }
 
-function isAvailable() {
-  return Boolean(findPythonWithWhisper()) && hasFfmpegBinary();
+async function hasFasterWhisper() {
+  return Boolean(await findPythonWithWhisper());
 }
 
-function resetCacheForTest() {
-  cachedPython = undefined;
-  cachedHasFfmpeg = undefined;
+function ffmpegBinPath() {
+  return (config.large && config.large.ffmpegPath) || 'ffmpeg';
 }
 
-function formatWhisperOutput(rawJson, fallbackLang = 'und') {
-  const data = typeof rawJson === 'string' ? JSON.parse(rawJson) : (rawJson || {});
-  const lang = normalizeLang(data.language || fallbackLang || 'und');
-  const duration = Number(data.duration) || 0;
-  const speechSeconds = Number(data.speech_seconds) || 0;
-  const words = Array.isArray(data.words) ? data.words : [];
-  const speechRatio = duration > 0 ? Math.min(1, speechSeconds / duration) : (words.length ? 1 : 0);
-
-  if (!words.length || (duration > 0 && speechRatio < MIN_SPEECH_RATIO)) {
-    return {
-      status: 'no_speech',
-      lang,
-      label: labelForLang(lang, 'Auto'),
-      source: 'tinyasr',
-      speech_ratio: Number(speechRatio.toFixed(4)),
-      word_count: 0,
-      duration_s: Math.ceil(duration),
-      engine_version: `faster-whisper-${process.env.WHISPER_MODEL || 'base'}`,
-    };
-  }
-
-  const cues = vtt.buildCuesFromWords(words);
-  const vttContent = vtt.formatCuesToVtt(cues);
-  const transcriptText = vtt.buildTranscriptText(cues);
-  return {
-    status: 'ready',
-    lang,
-    label: labelForLang(lang, 'Auto'),
-    source: 'tinyasr',
-    vtt_content: vttContent,
-    transcript_text: transcriptText,
-    speech_ratio: Number(speechRatio.toFixed(4)),
-    word_count: vtt.countWords(transcriptText),
-    duration_s: Math.ceil(duration),
-    engine_version: `faster-whisper-${process.env.WHISPER_MODEL || 'base'}`,
-  };
+function ffprobeBinPath() {
+  const p = ffmpegBinPath();
+  return p.replace(/ffmpeg(\.exe)?$/i, (m) => (m.toLowerCase().includes('.exe') ? 'ffprobe.exe' : 'ffprobe'));
 }
 
-function runCapture(bin, args, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    const out = [];
-    let err = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try { child.kill('SIGKILL'); } catch { /* ignore */ }
-      reject(new Error(`${bin} timed out after ${Math.round(timeoutMs / 1000)}s`));
-    }, timeoutMs);
-    child.stdout.on('data', d => out.push(d));
-    child.stderr.on('data', d => { err = (err + d.toString()).slice(-2048); });
-    child.on('error', e => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(e);
+async function probeDurationSeconds(inputPath, { inputHeaders = null } = {}) {
+  try {
+    const args = ['-v', 'error'];
+    const isRemote = /^https?:\/\//i.test(String(inputPath || ''));
+    if (isRemote && inputHeaders) {
+      const hdr = Object.entries(inputHeaders).map(([k, v]) => `${k}: ${v}`).join('\r\n') + '\r\n';
+      args.push('-headers', hdr);
+    }
+    args.push('-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', String(inputPath));
+    const out = await new Promise((resolve) => {
+      const child = spawn(ffprobeBinPath(), args, { stdio: ['ignore', 'pipe', 'ignore'] });
+      let buf = '';
+      child.stdout.on('data', (d) => { buf += d; });
+      child.on('close', (code) => resolve(code === 0 ? buf : ''));
+      child.on('error', () => resolve(''));
     });
-    child.on('close', code => {
-      if (settled) return;
-      settled = true;
+    const n = Number(String(out).trim());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+async function statSize(inputPath) {
+  try {
+    if (/^https?:\/\//i.test(String(inputPath || ''))) return null;
+    const st = await fsp.stat(String(inputPath));
+    return st.isFile() ? Number(st.size) || 0 : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getFreeBytes(dir) {
+  try {
+    if (fs.promises.statfs) {
+      const s = await fs.promises.statfs(dir);
+      return Number(s.bavail) * Number(s.bsize);
+    }
+  } catch {}
+  return null;
+}
+
+function estimateWavBytes(durationSec) {
+  // 16kHz mono 16-bit PCM + small WAV header
+  if (!durationSec || !Number.isFinite(durationSec) || durationSec <= 0) return null;
+  return Math.ceil(durationSec * 16000 * 2 + 4096);
+}
+
+async function ensureDiskSpace(dir, neededBytes, label) {
+  if (!neededBytes || neededBytes <= 0) return;
+  const free = await getFreeBytes(dir);
+  if (free == null) return; // can't determine -> don't block
+  const headroom = Math.max(256 * 1024 * 1024, Math.floor(neededBytes * 0.15)); // 15% or 256MB
+  if (free < neededBytes + headroom) {
+    const err = new Error(`insufficient disk space for ${label}: need ~${Math.ceil((neededBytes + headroom) / (1024 * 1024))}MB free, have ${Math.ceil(free / (1024 * 1024))}MB on ${dir}`);
+    err.code = 'insufficient_disk';
+    throw err;
+  }
+}
+
+function spawnCollect(bin, args, { timeoutMs = 10 * 60 * 1000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      const err = new Error(`${path.basename(bin)} timed out after ${Math.round(timeoutMs / 1000)}s`);
+      err.code = 'timeout';
+      reject(err);
+    }, timeoutMs);
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      if (stdout.length > 10 * 1024 * 1024) stdout = stdout.slice(-10 * 1024 * 1024);
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d;
+      if (stderr.length > 512 * 1024) stderr = stderr.slice(-512 * 1024);
+    });
+    child.on('error', (err) => {
       clearTimeout(timer);
-      if (code === 0) resolve(Buffer.concat(out).toString('utf8'));
-      else reject(new Error(`${bin} exited ${code}: ${err.slice(-300)}`));
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) return resolve({ stdout, stderr });
+      const err = new Error(`${path.basename(bin)} exited ${code}: ${stderr.trim().slice(-500)}`);
+      err.code = code;
+      err.stderr = stderr;
+      reject(err);
     });
   });
 }
 
+async function extractAudioWavSegment(inputPath, wavPath, { ffmpegBin, inputHeaders = null, ss = 0, t = null, timeoutMs = 15 * 60 * 1000 } = {}) {
+  const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y'];
+  const isRemote = /^https?:\/\//i.test(String(inputPath || ''));
+  if (isRemote && inputHeaders) {
+    const hdr = Object.entries(inputHeaders).map(([k, v]) => `${k}: ${v}`).join('\r\n') + '\r\n';
+    args.push('-headers', hdr);
+  }
+  // Seek before input for local files (fast). For remote, seek before input too (works for HTTP range) then also safe.
+  if (ss > 0) args.push('-ss', String(ss));
+  args.push('-i', String(inputPath));
+  if (t != null) args.push('-t', String(t));
+  args.push('-vn', '-sn', '-dn', '-map', '0:a:0?', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wavPath);
+  await spawnCollect(ffmpegBin, args, { timeoutMs });
+}
+
+function classifyError(err) {
+  const msg = String((err && err.message) || err || '').toLowerCase();
+  if (!msg) return 'unknown';
+  if (msg.includes('no space left') || msg.includes('insufficient disk')) return 'disk_full';
+  if (msg.includes('timed out') || (err && err.code === 'timeout')) return 'timeout';
+  if (msg.includes('not installed') || msg.includes('whisper_unavailable')) return 'unavailable';
+  return 'error';
+}
+
+function computeChunkSeconds(durationSec) {
+  // 10 min chunks: good balance of overhead vs memory/time bound.
+  // Smaller for very long files to keep per-chunk under timeout.
+  if (durationSec && durationSec > 3 * 3600) return 300; // 5 min for >3h
+  return 600;
+}
+
+function computePerChunkTimeoutMs(chunkSec) {
+  // CPU whisper can be slower than realtime on small runners; give generous headroom.
+  const factorMs = Number(process.env.WHISPER_TIMEOUT_FACTOR_MS_PER_SEC || 12000); // 12s processing budget per 1s audio
+  const base = Math.max(5 * 60 * 1000, Math.round(chunkSec * factorMs));
+  const cap = Number(process.env.WHISPER_CHUNK_TIMEOUT_MS || 25 * 60 * 1000);
+  return Math.min(cap, base);
+}
+
+function computeMaxDurationSec() {
+  const n = Number(process.env.WHISPER_MAX_DURATION_SEC || 4 * 3600); // default 4 hours
+  return Number.isFinite(n) && n > 0 ? n : 4 * 3600;
+}
+
+function wordsToVtt(words) {
+  const cues = [];
+  let cur = null;
+  const flush = () => { if (cur && cur.text.trim()) cues.push(cur); cur = null; };
+  for (const w of (Array.isArray(words) ? words : [])) {
+    const token = String(w && w.word != null ? w.word : '').trim();
+    if (!token) continue;
+    const start = Math.max(0, Number(w.start) || 0);
+    const end = Math.max(start + 0.05, Number(w.end) || (start + 0.4));
+    if (!cur) cur = { start, end, text: token };
+    else {
+      cur.text += (cur.text ? ' ' : '') + token;
+      cur.end = end;
+    }
+    const dur = cur.end - cur.start;
+    const punct = /[.!?…]$/.test(token);
+    if (dur >= 5 || (punct && dur >= 1.2) || cur.text.length >= 90) flush();
+  }
+  flush();
+  return vtt.formatCuesToVtt(cues);
+}
+
+async function runWhisperPython(py, wavPath, { lang, timeoutMs }) {
+  const script = path.join(__dirname, 'faster_whisper_run.py');
+  const threads = Math.max(1, Math.min(os.cpus().length, Number(process.env.WHISPER_THREADS || os.cpus().length || 2)));
+  const args = [script, '--input', wavPath, '--lang', String(lang || 'auto'), '--threads', String(threads)];
+  if (process.env.WHISPER_MODEL) args.push('--model', process.env.WHISPER_MODEL);
+  const res = await spawnCollect(py, args, { timeoutMs });
+  const line = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
+  let parsed;
+  try { parsed = JSON.parse(line); } catch {
+    const err = new Error('faster-whisper returned invalid JSON');
+    err.code = 'bad_json';
+    throw err;
+  }
+  return parsed;
+}
+
+async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = null, timeoutMs = 20 * 60 * 1000, heartbeat = null } = {}) {
+  const py = await findPythonWithWhisper();
+  if (!py) {
+    const err = new Error('faster-whisper is not installed');
+    err.code = 'whisper_unavailable';
+    throw err;
+  }
+  const tmpDir = await mkdtemp('mwp-fw-');
+  try {
+    const ffmpegBin = ffmpegBinPath();
+    const inputStr = String(inputPath || '');
+    const isRemote = /^https?:\/\//i.test(inputStr);
+    const isHlsPlaylist = isRemote && /\.m3u8(\?|$)/i.test(inputStr);
+    const localSize = await statSize(inputStr);
+    const durationSec = await probeDurationSeconds(inputStr, { inputHeaders });
+    const maxDur = computeMaxDurationSec();
+    if (durationSec && durationSec > maxDur) {
+      const err = new Error(`media too long for automatic subtitles (${Math.round(durationSec)}s > ${maxDur}s limit)`);
+      err.code = 'too_long';
+      throw err;
+    }
+
+    // Disk preflight (estimate). For remote unknown duration, estimate from local size if any.
+    let estSeconds = durationSec;
+    if (!estSeconds && localSize) {
+      // rough fallback: assume ~1 Mbps average -> bytes/125000 sec, clamp 60..maxDur
+      estSeconds = Math.max(60, Math.min(maxDur, localSize / 125000));
+    }
+    const estWav = estimateWavBytes(estSeconds || 600); // default 10 min if unknown
+    await ensureDiskSpace(tmpDir, estWav, 'whisper audio extraction');
+
+    // Decide chunking
+    const chunkSec = computeChunkSeconds(durationSec || estSeconds || 0);
+    const totalSec = durationSec || estSeconds || 0;
+    const useChunking = !isHlsPlaylist && (totalSec > chunkSec || (!durationSec && localSize && localSize > 200 * 1024 * 1024));
+
+    if (isHlsPlaylist) {
+      // HLS: extract whole stream to wav (existing behavior) but with disk preflight + dynamic timeout.
+      const wavPath = path.join(tmpDir, 'audio.wav');
+      const extractTimeout = Math.min(30 * 60 * 1000, Math.max(10 * 60 * 1000, Math.round((totalSec || 1200) * 2000)));
+      await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, timeoutMs: extractTimeout });
+      if (heartbeat) await heartbeat({ phase: 'transcribe' });
+      const perTimeout = computePerChunkTimeoutMs(totalSec || 1200);
+      const parsed = await runWhisperPython(py, wavPath, { lang, timeoutMs: Math.max(timeoutMs, perTimeout) });
+      return normalizeWhisperResult(parsed, lang);
+    }
+
+    if (!useChunking) {
+      const wavPath = path.join(tmpDir, 'audio.wav');
+      const extractTimeout = Math.min(20 * 60 * 1000, Math.max(5 * 60 * 1000, Math.round((totalSec || 600) * 1500)));
+      await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, timeoutMs: extractTimeout });
+      if (heartbeat) await heartbeat({ phase: 'transcribe' });
+      const perTimeout = computePerChunkTimeoutMs(totalSec || durationSec || 600);
+      const parsed = await runWhisperPython(py, wavPath, { lang, timeoutMs: Math.max(timeoutMs, perTimeout) });
+      return normalizeWhisperResult(parsed, lang);
+    }
+
+    // Chunked path: extract+transcribe per window, merge.
+    const allWords = [];
+    let speechSeconds = 0;
+    let detectedLang = normalizeLang(lang) || 'und';
+    let chunkCount = 0;
+    const loopLimitSec = durationSec || maxDur;
+    const maxChunks = Math.ceil(Math.min(loopLimitSec, maxDur) / chunkSec) + 2;
+    let consecutiveEmpty = 0;
+    for (let offset = 0; offset < loopLimitSec; offset += chunkSec) {
+      chunkCount++;
+      if (chunkCount > maxChunks) break;
+      const wavPath = path.join(tmpDir, `chunk-${chunkCount}.wav`);
+      const remaining = durationSec ? Math.max(0, durationSec - offset) : chunkSec;
+      const thisLen = durationSec ? Math.min(chunkSec, remaining) : chunkSec;
+      if (thisLen <= 0.5) break;
+      // disk preflight per chunk
+      await ensureDiskSpace(tmpDir, estimateWavBytes(thisLen), `whisper chunk ${chunkCount}`);
+      const extractTimeout = Math.min(15 * 60 * 1000, Math.max(3 * 60 * 1000, Math.round(thisLen * 1500)));
+      await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, ss: offset, t: thisLen, timeoutMs: extractTimeout });
+      if (heartbeat) await heartbeat({ phase: 'transcribe', offset, chunk: chunkCount });
+      const perTimeout = computePerChunkTimeoutMs(thisLen);
+      const parsed = await runWhisperPython(py, wavPath, { lang: detectedLang !== 'und' ? detectedLang : lang, timeoutMs: perTimeout });
+      const chunkLang = normalizeLang(parsed.language) || (normalizeLang(lang) || 'und');
+      if (detectedLang === 'und' && chunkLang !== 'und') detectedLang = chunkLang;
+      speechSeconds += Number(parsed.speech_seconds) || 0;
+      const chunkWords = Array.isArray(parsed.words) ? parsed.words : [];
+      for (const w of chunkWords) {
+        const token = String(w && w.word != null ? w.word : '').trim();
+        if (!token) continue;
+        const start = (Number(w.start) || 0) + offset;
+        const end = (Number(w.end) || 0) + offset;
+        // dedupe overlap (small): skip words that start before last end-0.4s with same token
+        const last = allWords[allWords.length - 1];
+        if (last && token.toLowerCase() === String(last.word).toLowerCase() && Math.abs(start - last.start) < 1.0) continue;
+        allWords.push({ word: token, start: round3(start), end: round3(Math.max(start, end)) });
+      }
+      let wavSize = 0;
+      try { const st = await fsp.stat(wavPath); wavSize = st.size || 0; } catch {}
+      await fsp.rm(wavPath, { force: true }).catch(() => {});
+      if (!durationSec) {
+        if (chunkWords.length === 0) consecutiveEmpty++; else consecutiveEmpty = 0;
+        // unknown duration (e.g. some remotes): stop after 3 empty chunks in a row,
+        // or immediately if ffmpeg produced almost no audio (end of stream).
+        if (wavSize < 4000) break;
+        if (consecutiveEmpty >= 3) break;
+      }
+      if (durationSec && offset + thisLen >= durationSec - 0.5) break;
+      if (chunkCount >= maxChunks) break;
+    }
+
+    const vttText = wordsToVtt(allWords);
+    const cues = vtt.parseVtt(vttText);
+    const fullText = vtt.buildTranscriptText(cues, 4);
+    const durationOut = durationSec ? round2(durationSec) : (allWords.length ? round2(allWords[allWords.length - 1].end) : 0);
+    return {
+      lang: detectedLang,
+      vtt: vttText,
+      text: fullText,
+      wordCount: allWords.length,
+      speechSeconds: round2(speechSeconds),
+      duration: durationOut,
+    };
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function round2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+function round3(n) { return Math.round((Number(n) || 0) * 1000) / 1000; }
+
+function normalizeWhisperResult(parsed, langHint) {
+  const words = Array.isArray(parsed.words) ? parsed.words : [];
+  const cues = [];
+  let cur = null;
+  const flush = () => { if (cur && cur.text.trim()) cues.push(cur); cur = null; };
+  for (const w of words) {
+    const token = String(w && w.word != null ? w.word : '').trim();
+    if (!token) continue;
+    const start = Math.max(0, Number(w.start) || 0);
+    const end = Math.max(start + 0.05, Number(w.end) || (start + 0.4));
+    if (!cur) cur = { start, end, text: token };
+    else { cur.text += (cur.text ? ' ' : '') + token; cur.end = end; }
+    const dur = cur.end - cur.start;
+    const punct = /[.!?…]$/.test(token);
+    if (dur >= 5 || (punct && dur >= 1.2) || cur.text.length >= 90) flush();
+  }
+  flush();
+  const vttText = vtt.formatCuesToVtt(cues);
+  const parsedCues = vtt.parseVtt(vttText);
+  const fullText = vtt.buildTranscriptText(parsedCues, 4);
+  return {
+    lang: normalizeLang(parsed.language) || normalizeLang(langHint) || 'und',
+    vtt: vttText,
+    text: fullText,
+    wordCount: words.length,
+    speechSeconds: round2(parsed.speech_seconds),
+    duration: round2(parsed.duration),
+  };
+}
+
 function makeWavHeader(dataBytes, sampleRate = 16000, channels = 1, bitsPerSample = 16) {
-  const buf = Buffer.alloc(44);
-  const byteRate = sampleRate * channels * (bitsPerSample / 8);
   const blockAlign = channels * (bitsPerSample / 8);
+  const byteRate = sampleRate * blockAlign;
+  const buf = Buffer.alloc(44);
   buf.write('RIFF', 0);
   buf.writeUInt32LE(36 + dataBytes, 4);
   buf.write('WAVE', 8);
   buf.write('fmt ', 12);
-  buf.writeUInt32LE(16, 16);
-  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt32LE(16, 16); // PCM fmt chunk size
+  buf.writeUInt16LE(1, 20);  // PCM
   buf.writeUInt16LE(channels, 22);
   buf.writeUInt32LE(sampleRate, 24);
   buf.writeUInt32LE(byteRate, 28);
@@ -145,139 +421,25 @@ function makeWavHeader(dataBytes, sampleRate = 16000, channels = 1, bitsPerSampl
   return buf;
 }
 
-async function extractAudioFromHlsParallel(m3u8Url, wavPath, { ffmpegBin, inputHeaders = null, concurrency = 6 } = {}) {
-  const hdrs = { 'User-Agent': 'curl/8.5.0', ...(inputHeaders || {}) };
-  const plRes = await fetch(m3u8Url, { headers: hdrs, signal: AbortSignal.timeout(30_000) });
-  if (!plRes.ok) throw new Error(`HLS playlist fetch failed (${plRes.status})`);
-  const plText = await plRes.text();
-  const base = new URL(m3u8Url);
-  const segUrls = plText
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(l => l && !l.startsWith('#'))
-    .map(l => new URL(l, base).toString());
-  if (!segUrls.length) throw new Error('HLS playlist contained no segments');
-
-  const tmpDir = path.dirname(wavPath);
-  const pcmParts = new Array(segUrls.length);
-  let nextIdx = 0;
-
-  const worker = async () => {
-    for (;;) {
-      const i = nextIdx++;
-      if (i >= segUrls.length) return;
-      const segPath = path.join(tmpDir, `seg_${i}.ts`);
-      const pcmPath = path.join(tmpDir, `seg_${i}.pcm`);
-      try {
-        let buf = null;
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          const res = await fetch(segUrls[i], { headers: hdrs, signal: AbortSignal.timeout(60_000) });
-          if (res.ok) {
-            buf = Buffer.from(await res.arrayBuffer());
-            break;
-          }
-          if (attempt === 2) throw new Error(`seg ${i} HTTP ${res.status}`);
-          await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
-        }
-        await fsp.writeFile(segPath, buf);
-        await runCapture(ffmpegBin, [
-          '-hide_banner', '-loglevel', 'error', '-y',
-          '-fflags', '+discardcorrupt', '-ignore_unknown',
-          '-i', segPath,
-          '-map', '0:a:0?',
-          '-vn', '-ac', '1', '-ar', '16000',
-          '-f', 's16le', pcmPath,
-        ], 60_000);
-        const stat = await fsp.stat(pcmPath).catch(() => null);
-        if (stat && stat.size > 0) pcmParts[i] = pcmPath;
-      } finally {
-        await fsp.rm(segPath, { force: true }).catch(() => {});
-      }
-    }
+function formatWhisperOutput(parsed) {
+  const norm = normalizeWhisperResult(parsed, parsed && parsed.language);
+  const isNoSpeech = !norm.wordCount || (Number(parsed && parsed.speech_seconds) <= 0.2 && norm.wordCount === 0);
+  return {
+    status: isNoSpeech ? 'no_speech' : 'ready',
+    lang: norm.lang,
+    vtt_content: norm.vtt,
+    transcript_text: norm.text,
+    word_count: norm.wordCount,
+    duration_s: norm.duration,
+    speech_seconds: norm.speechSeconds,
   };
-
-  const workers = Array.from({ length: Math.min(concurrency, segUrls.length) }, () => worker());
-  await Promise.all(workers);
-
-  let totalBytes = 0;
-  for (const p of pcmParts) {
-    if (!p) continue;
-    const st = await fsp.stat(p).catch(() => null);
-    if (st) totalBytes += st.size;
-  }
-  const fh = await fsp.open(wavPath, 'w');
-  try {
-    await fh.write(makeWavHeader(totalBytes, 16000, 1, 16));
-    for (const p of pcmParts) {
-      if (!p) continue;
-      const chunk = await fsp.readFile(p);
-      await fh.write(chunk);
-      await fsp.rm(p, { force: true }).catch(() => {});
-    }
-  } finally {
-    await fh.close();
-  }
-}
-
-async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = null, timeoutMs = 20 * 60 * 1000 } = {}) {
-  const py = findPythonWithWhisper();
-  if (!py) {
-    const err = new Error('faster-whisper is not installed');
-    err.code = 'whisper_unavailable';
-    throw err;
-  }
-  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mwp-fw-'));
-  const wavPath = path.join(tmpDir, 'audio.wav');
-  try {
-    const ffmpegBin = (config.large && config.large.ffmpegPath) || 'ffmpeg';
-    const inputStr = String(inputPath || '');
-    const isRemote = /^https?:\/\//i.test(inputStr);
-    const isHlsPlaylist = isRemote && /\.m3u8(\?|$)/i.test(inputStr);
-    if (isHlsPlaylist) {
-      await extractAudioFromHlsParallel(inputStr, wavPath, { ffmpegBin, inputHeaders, concurrency: 6 });
-    } else {
-      const isLoopback = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(inputStr);
-      const netArgs = [];
-      if (isRemote) {
-        netArgs.push('-user_agent', 'curl/8.5.0', '-rw_timeout', '30000000');
-        if (!isLoopback) {
-          netArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
-        }
-        if (inputHeaders && typeof inputHeaders === 'object') {
-          const hdrLines = Object.entries(inputHeaders)
-            .filter(([, v]) => v != null && String(v).trim() !== '')
-            .map(([k, v]) => `${k}: ${String(v).replace(/[\r\n]+/g, ' ')}`);
-          if (hdrLines.length) netArgs.push('-headers', `${hdrLines.join('\r\n')}\r\n`);
-        }
-      }
-      await runCapture(ffmpegBin, [
-        '-hide_banner', '-loglevel', 'error', '-y',
-        '-fflags', '+discardcorrupt', '-ignore_unknown',
-        ...netArgs,
-        '-i', inputPath,
-        '-map', '0:a:0?',
-        '-vn', '-ac', '1', '-ar', '16000',
-        '-f', 'wav', wavPath,
-      ], 12 * 60 * 1000);
-    }
-    const jsonStr = await runCapture(py, [
-      RUNNER_SCRIPT,
-      '--input', wavPath,
-      '--lang', lang || 'auto',
-      '--model', process.env.WHISPER_MODEL || 'base',
-    ], timeoutMs);
-    return formatWhisperOutput(jsonStr, lang);
-  } finally {
-    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-  }
 }
 
 module.exports = {
-  isAvailable,
-  findPythonWithWhisper,
-  resetCacheForTest,
-  formatWhisperOutput,
-  makeWavHeader,
-  extractAudioFromHlsParallel,
+  hasFasterWhisper,
   transcribeWithWhisper,
+  probeDurationSeconds,
+  makeWavHeader,
+  formatWhisperOutput,
+  _internals: { computePerChunkTimeoutMs, computeChunkSeconds, ensureDiskSpace, classifyError },
 };

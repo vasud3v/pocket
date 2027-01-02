@@ -11,6 +11,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
+const { mkdtemp, tmpRoot } = require('../tmp');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { config } = require('../config');
@@ -20,7 +21,7 @@ const { labelForLang, normalizeLang } = require('./embedded');
 const CHUNK_SECONDS = 5 * 60;
 const CHUNK_OVERLAP_SECONDS = 10;
 const MIN_SPEECH_RATIO = 0.01;
-const DEFAULT_MODEL_DIR = process.env.TINYASR_MODEL_DIR || path.join(os.tmpdir(), 'tinyasr-models');
+const DEFAULT_MODEL_DIR = process.env.TINYASR_MODEL_DIR || path.join(tmpRoot(), 'tinyasr-models');
 
 let cachedBin = undefined;
 
@@ -167,7 +168,7 @@ async function transcribeWithTinyAsr(inputPath, opts = {}) {
   }
 
   const totalDur = info.duration > 0 ? info.duration : CHUNK_SECONDS;
-  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mwp-asr-'));
+  const tmpDir = await mkdtemp('mwp-asr-');
   const allWords = [];
   let detectedLang = opts.lang && opts.lang !== 'auto' ? normalizeLang(opts.lang) : (info.audioLang || 'und');
   let speechSeconds = 0;

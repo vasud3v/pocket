@@ -224,7 +224,8 @@
     applySizeClass(root, prefs.size);
 
     let tracksData = [];
-    let currentLang = prefs.lang || 'off';
+    // Default to 'auto' so a ready track shows up on first open (user can choose Off; choice is saved).
+    let currentLang = (prefs && typeof prefs.lang === 'string' && prefs.lang) ? prefs.lang : 'auto';
     let offsetSec = 0;
 
     const title = document.createElement('h2');

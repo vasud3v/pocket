@@ -7,6 +7,7 @@
 
 const crypto = require('crypto');
 const os = require('os');
+const { mkdtempSync, tmpRoot } = require('../src/tmp');
 const path = require('path');
 const fs = require('fs');
 const { UploadQueue } = require('../public/upload-queue');
@@ -16,7 +17,7 @@ const COUNT = parseInt(process.argv[2] || '100', 10);
 const SIZE = parseInt(process.argv[3] || String(1024 * 1024), 10);
 const CHUNK = 4 * 1024 * 1024;
 const LABEL = `batch-${Date.now()}`;
-const DIR = fs.mkdtempSync(path.join(os.tmpdir(), `${LABEL}-fixtures-`));
+const DIR = mkdtempSync(`${LABEL}-fixtures-`);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function makeFile(i) {
@@ -138,7 +139,7 @@ async function chunkedUpload(file, { signal, onProgress }) {
   console.log(`completed in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   console.log(JSON.stringify({ ...stats, seconds: +((Date.now() - t0) / 1000).toFixed(1) }, null, 2));
   for (const item of bad.slice(0, 10)) console.log(`  FAIL ${item.label}: ${item.error}`);
-  const resultPath = path.join(os.tmpdir(), `${LABEL}-result.json`);
+  const resultPath = path.join(tmpRoot(), `${LABEL}-result.json`);
   fs.writeFileSync(resultPath, JSON.stringify({
     stats, items: queue.items.map(i => ({ label: i.label, status: i.status, url: i.url, error: i.error })),
   }, null, 2));

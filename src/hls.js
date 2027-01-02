@@ -17,6 +17,7 @@
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
+const { mkdtemp } = require('./tmp');
 const path = require('path');
 const { spawn } = require('child_process');
 const { config } = require('./config');
@@ -224,7 +225,7 @@ function probeCodecs(mediaPath) {
 // Remux one rendition into a single-file fMP4 HLS variant and upload it.
 // Returns the `hls` metadata record stored on the rendition.
 async function packageVariant({ inputPath, mediaKey, name, height, width, duration, putObject }) {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-hls-'));
+  const dir = await mkdtemp('catbox-hls-');
   try {
     const playlistPath = path.join(dir, 'playlist.m3u8');
     const mediaPath = path.join(dir, 'media.m4s');
@@ -327,7 +328,7 @@ async function packageRow(row) {
   const primary = list.find(r => r && !r.codec && r.key === row.preview_key && Number(r.height) > 0)
     || list.find(r => r && !r.codec && Number(r.height) > 0 && r.key);
   if (!primary) return;
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'catbox-hls-job-'));
+  const dir = await mkdtemp('catbox-hls-job-');
   try {
     const local = path.join(dir, 'source.mp4');
     await derivatives.download(account, primary.key, local);

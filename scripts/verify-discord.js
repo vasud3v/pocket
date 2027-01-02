@@ -14,6 +14,7 @@
 
 const fs = require('fs');
 const os = require('os');
+const { mkdtempSync, tmpRoot } = require('../src/tmp');
 const path = require('path');
 const { config } = require('../src/config');
 const { DiscordStorage } = require('../src/storage/discord');
@@ -47,7 +48,7 @@ async function verifyBot(bot, storage) {
   const me = await meRes.json();
   console.log(`  OK token: ${me.username} (id ${me.id})`);
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catbox-verify-'));
+  const dir = mkdtempSync('catbox-verify-');
   const staged = path.join(dir, 'verify.txt');
   const bytes = Buffer.from(`catbox-live-verification-${Date.now()}\n`);
   fs.writeFileSync(staged, bytes);
