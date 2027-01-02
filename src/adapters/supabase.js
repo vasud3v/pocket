@@ -1864,7 +1864,7 @@ async function saveAdminPasskey(row) {
 }
 
 async function updateAdminPasskeyCounter(id, counter, lastUsedAt = Date.now()) {
-  return update('admin_passkeys', { id: `eq.${id}` }, {
+  return patch('admin_passkeys', { id: `eq.${id}` }, {
     counter: Number(counter) || 0,
     last_used_at: Number(lastUsedAt) || Date.now(),
   });
