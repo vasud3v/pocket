@@ -1726,7 +1726,7 @@ function sendWatchPage(req, res, row) {
     if (!hlsMaster && !discordQueued) { try { hls.maybePackageRow(row); } catch { /* background */ } }
   }
   const hlsAttrs = hlsMaster
-    ? ` data-hls="${escHtml(hlsMaster)}" data-mwp-file="${escHtml(row.name)}"`
+    ? ` data-hls="${escHtml(hlsMaster)}"`
     : '';
   // A video that is being converted cannot play yet: say so on the page rather
   // than showing a player that fails silently.
@@ -1801,8 +1801,8 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-12">
-<link rel="stylesheet" href="/player.css?v=mewpocket-20">
-<link rel="stylesheet" href="/watch-cinema.css?v=3">
+<link rel="stylesheet" href="/player.css?v=mewpocket-21">
+<link rel="stylesheet" href="/watch-cinema.css?v=5">
 </head>
 <body class="watch-page">
 <main>
@@ -1819,12 +1819,12 @@ ${media}
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
 <script src="/timeline.js?v=mewpocket-15" defer></script>
-<script src="/subtitles-ui.js?v=5" defer></script>
-<script src="/upscaler.js?v=2" defer></script>
-<script src="/watch-bar.js?v=5" defer></script>
+<script src="/subtitles-ui.js?v=6" defer></script>
+<script src="/upscaler.js?v=3" defer></script>
+<script src="/watch-bar.js?v=6" defer></script>
 <script src="/recommendations.js?v=10" defer></script>
-<script src="/watch-cinema.js?v=2" defer></script>
-<script src="/player-init.js?v=22" defer></script>
+<script src="/watch-cinema.js?v=3" defer></script>
+<script src="/player-init.js?v=23" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){
@@ -3124,50 +3124,80 @@ if (enableConversionSweep) {
   // different queued job atomically via claimNextSubtitleJob(workerId).
   if (process.env.SUBTITLE_WORKER !== '0') {
     let subRunning = false;
+    let subLoggedDiag = false;
     const workerId = String(process.env.NODE_ID || require('os').hostname() || 'node');
+    const resolveSubtitleInput = async (fileName) => {
+      const row = await db.getFile(fileName);
+      if (!row) return null;
+      const rends = (() => {
+        try {
+          const p = typeof row.preview_renditions === 'string' ? JSON.parse(row.preview_renditions) : row.preview_renditions;
+          return Array.isArray(p) ? p : [];
+        } catch { return []; }
+      })();
+      const hubBase = !config.nodeMode
+        ? `http://127.0.0.1:${config.port || process.env.PORT || 3000}`
+        : String(config.controlPlaneUrl || config.baseUrl || `http://127.0.0.1:${config.port || process.env.PORT || 3000}`).replace(/\/+$/, '');
+      const discordR = rends
+        .filter(r => r && r.hls && r.hls.provider === 'discord' && Number(r.height) > 0)
+        .sort((a, b) => Number(a.height) - Number(b.height))[0];
+      if (discordR && (row.album_shared || !row.vault_item_id)) {
+        return {
+          url: `${hubBase}/api/hls/${encodeURIComponent(fileName)}/discord/${Number(discordR.height)}.m3u8`,
+          headers: null,
+        };
+      }
+      try {
+        const resolved = await getStorage().resolveRequest(row, { method: 'GET' });
+        if (resolved && resolved.url) {
+          return { url: String(resolved.url), headers: resolved.headers || null };
+        }
+      } catch (err) {
+        if (!config.nodeMode) throw err;
+      }
+      // Spokes do not carry HF_ACCOUNTS credentials; stream via the hub instead.
+      if (config.nodeMode && hubBase && !row.vault_item_id) {
+        return {
+          url: `${hubBase}/files/${encodeURIComponent(fileName)}?stream=1`,
+          headers: null,
+        };
+      }
+      return null;
+    };
     const subTick = async () => {
       if (subRunning) return;
       const subWorker = require('./src/subtitles/worker');
-      if (!subWorker.hasAsrEngine()) return;
+      if (!subLoggedDiag) {
+        subLoggedDiag = true;
+        try {
+          const diag = await subWorker.getAsrDiagnostics();
+          console.log(`[subtitle-worker] node=${workerId} enabled=${diag.enabled} ffmpeg=${diag.ffmpeg} whisper=${diag.whisper} tinyasr=${diag.tinyasr} model=${diag.model} task=${diag.task}`);
+        } catch (err) {
+          console.warn(`[subtitle-worker] node=${workerId} diagnostics failed: ${err.message}`);
+        }
+      }
+      if (!(await subWorker.hasAsrEngine())) return;
       subRunning = true;
+      let ranJob = false;
       try {
-        await subWorker.runNextQueuedJob({
+        const out = await subWorker.runNextQueuedJob({
           workerId,
-          resolveInputPath: async (fileName) => {
-            const row = await db.getFile(fileName);
-            if (!row) return null;
-            const rends = (() => {
-              try {
-                const p = typeof row.preview_renditions === 'string' ? JSON.parse(row.preview_renditions) : row.preview_renditions;
-                return Array.isArray(p) ? p : [];
-              } catch { return []; }
-            })();
-            const discordR = rends
-              .filter(r => r && r.hls && r.hls.provider === 'discord' && Number(r.height) > 0)
-              .sort((a, b) => Number(a.height) - Number(b.height))[0];
-            if (discordR && (row.album_shared || !row.vault_item_id)) {
-              const base = !config.nodeMode
-                ? `http://127.0.0.1:${config.port || process.env.PORT || 3000}`
-                : String(config.baseUrl || `http://127.0.0.1:${config.port || process.env.PORT || 3000}`).replace(/\/+$/, '');
-              return {
-                url: `${base}/api/hls/${encodeURIComponent(fileName)}/discord/${Number(discordR.height)}.m3u8`,
-                headers: null,
-              };
-            }
-            const resolved = await getStorage().resolveRequest(row, { method: 'GET' });
-            return (resolved && resolved.url)
-              ? { url: String(resolved.url), headers: resolved.headers || null }
-              : null;
-          },
+          resolveInputPath: resolveSubtitleInput,
         });
+        if (out) {
+          ranJob = true;
+          console.log(`[subtitle-worker] node=${workerId} job=${out.jobId} file=${out.fileName || '?'} status=${out.status}${out.error ? ` err=${out.error}` : ''}`);
+        }
       } catch (err) {
         console.warn('[subtitle-worker] tick failed:', err.message);
       } finally {
         subRunning = false;
       }
+      // Drain queue without sleeping 60s when a job just finished.
+      if (ranJob) setTimeout(subTick, 2000).unref();
     };
-    setTimeout(subTick, 3 * 60 * 1000).unref();
-    setInterval(subTick, 60 * 1000).unref();
+    setTimeout(subTick, 30 * 1000).unref();
+    setInterval(subTick, 30 * 1000).unref();
   }
 }
 

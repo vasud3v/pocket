@@ -250,29 +250,39 @@ async function claimNextSubtitleJob(workerId, { leaseMs = 15 * 60 * 1000, maxAtt
   const staleBefore = now - leaseMs;
   const candidates = await rawSelect(
     'video_subtitles',
-    `attempts=lt.${maxAttempts}&or=(status.eq.pending,and(status.eq.running,locked_at.lt.${staleBefore}))&order=updated_at.asc&limit=1`,
+    `attempts=lt.${maxAttempts}&or=(status.eq.pending,and(status.eq.running,locked_at.lt.${staleBefore}))&order=updated_at.asc&limit=10`,
   );
-  const job = Array.isArray(candidates) ? candidates[0] : null;
-  if (!job) return null;
-  const updated = await request('PATCH', 'video_subtitles', {
-    query: `id=eq.${encodeURIComponent(job.id)}&or=(status.eq.pending,and(status.eq.running,locked_at.lt.${staleBefore}))`,
-    body: {
-      status: 'running',
-      locked_by: String(workerId),
-      locked_at: now,
-      attempts: (Number(job.attempts) || 0) + 1,
-      updated_at: now,
-    },
-    prefer: 'return=representation',
-  });
-  return Array.isArray(updated) && updated[0] ? updated[0] : null;
+  if (!Array.isArray(candidates) || !candidates.length) return null;
+  // Shuffle candidates so hub + all spokes don't all contend on row[0].
+  const pool = candidates.slice();
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  for (const job of pool) {
+    const updated = await request('PATCH', 'video_subtitles', {
+      query: `id=eq.${encodeURIComponent(job.id)}&or=(status.eq.pending,and(status.eq.running,locked_at.lt.${staleBefore}))`,
+      body: {
+        status: 'running',
+        locked_by: String(workerId),
+        locked_at: now,
+        attempts: (Number(job.attempts) || 0) + 1,
+        updated_at: now,
+      },
+      prefer: 'return=representation',
+    });
+    if (Array.isArray(updated) && updated[0]) return updated[0];
+  }
+  return null;
 }
 
 async function renewSubtitleLease(id, workerId) {
   const now = Date.now();
   const updated = await request('PATCH', 'video_subtitles', {
-    query: `id=eq.${encodeURIComponent(id)}&status=eq.running`,
-    body: { locked_by: String(workerId), locked_at: now, updated_at: now },
+    query: `id=eq.${encodeURIComponent(id)}&status=eq.running&locked_by=eq.${encodeURIComponent(workerId)}`,
+    body: { locked_at: now, updated_at: now },
     prefer: 'return=representation',
   });
   return Array.isArray(updated) ? updated.length : 0;

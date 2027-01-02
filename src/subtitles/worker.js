@@ -18,6 +18,20 @@ function isJunkCaptionText(text) {
   return /^(thank you for watching|thanks for watching|please subscribe|like and subscribe|subscribe to my channel|subtitles by .*|transcribed by .*|amara org|www \S+|music|applause|laughter)$/.test(cleaned);
 }
 
+async function getAsrDiagnostics() {
+  const ff = await hasFfmpeg();
+  const whisperPy = await hasFasterWhisper();
+  const tinyasr = await hasTinyAsr();
+  return {
+    enabled: Boolean(whisperPy || (tinyasr && ff)),
+    ffmpeg: Boolean(ff),
+    whisper: Boolean(whisperPy),
+    tinyasr: Boolean(tinyasr),
+    model: process.env.WHISPER_MODEL || 'small',
+    task: process.env.WHISPER_TASK || 'translate',
+  };
+}
+
 async function hasAsrEngine() {
   const now = Date.now();
   if (_asrProbe && (now - _asrProbe.checkedAt) < 5 * 60 * 1000) {
@@ -257,12 +271,13 @@ async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath =
     const srcLabel = result.sourceLang && result.sourceLang !== 'en' && result.sourceLang !== 'und'
       ? `from ${labelForLang(result.sourceLang)}`
       : 'Auto';
-    await store.saveSubtitle({
+    const finalStatus = result.wordCount === 0 ? 'no_speech' : 'ready';
+    const saved = await store.saveSubtitle({
       file_name: job.file_name,
       lang: outLang,
       label: labelForLang(outLang, srcLabel),
       source: job.source || 'tinyasr',
-      status: result.wordCount === 0 ? 'no_speech' : 'ready',
+      status: finalStatus,
       vtt_content: result.vtt,
       transcript_text: result.text,
       speech_ratio: result.duration > 0 ? Math.min(1, result.speechSeconds / result.duration) : 0,
@@ -274,7 +289,20 @@ async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath =
       locked_by: null,
       locked_at: null,
     });
-    return { jobId: job.id, status: result.wordCount === 0 ? 'no_speech' : 'ready' };
+    // If Whisper emitted a different language than the queued row (e.g. 'ja'
+    // instead of 'en'), release the original claimed row so it doesn't stay
+    // stuck in status='running' until the lease expires.
+    if (outLang !== job.lang) {
+      await store.updateSubtitle(job.id, {
+        status: finalStatus === 'ready' ? 'ready' : 'no_speech',
+        last_error: finalStatus === 'ready'
+          ? `saved under detected lang=${outLang}`
+          : 'no speech detected',
+        locked_by: null,
+        locked_at: null,
+      }).catch(() => {});
+    }
+    return { jobId: job.id, status: finalStatus, lang: outLang, fileName: job.file_name, saved };
   } catch (err) {
     console.warn(`[subtitles] queued job ${job.file_name} failed: ${err.message}`);
     const errMsg = err && err.message ? String(err.message) : 'transcription failed';
@@ -296,4 +324,5 @@ module.exports = {
   hasTinyAsr,
   hasFasterWhisper,
   hasAsrEngine,
+  getAsrDiagnostics,
 };

@@ -1706,6 +1706,7 @@ jobs:
         DISCORD_CHANNEL_ID=$env:DISCORD_CHANNEL_ID
         SUPABASE_URL=$env:SUPABASE_URL
         SUPABASE_SERVICE_ROLE_KEY=$env:SUPABASE_SERVICE_ROLE_KEY
+        SUPABASE_TRANSPORT=curl
         NODE_UPLOAD_SECRET=$env:NODE_UPLOAD_SECRET
         "@ | Set-Content -Path .env -Encoding utf8
 
