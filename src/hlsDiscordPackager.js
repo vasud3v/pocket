@@ -122,7 +122,12 @@ async function packageAndUploadToDiscord({
   loadExisting = null,
   paceMs = 120,
 }) {
-  const candidates = (renditions || []).filter(r => r && !r.codec && Number(r.height) > 0 && (localFor || (locals && locals.has(r.key))));
+  const candidates = (renditions || []).filter(r => r && !r.codec && (localFor || (locals && locals.has(r.key))));
+  for (const r of candidates) {
+    if (!(Number(r.height) > 0)) {
+      r.height = (probe && Number(probe.height) > 0) ? Math.round(Number(probe.height)) : 720;
+    }
+  }
   if (!fileName || !candidates.length) return { ok: false, verified: false, reason: 'no-renditions' };
 
   const discord = discordStorage || getDiscordStorage();

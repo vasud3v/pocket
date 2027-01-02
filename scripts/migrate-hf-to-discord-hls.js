@@ -235,6 +235,14 @@ function isAlreadyOnDiscord(row) {
         locals.set(r.key, dest);
       }
       const probe = await derivative.probeMedia(locals.get(rends[0].key)).catch(() => null);
+      for (let i = 0; i < rends.length; i++) {
+        if (!(Number(rends[i].height) > 0)) {
+          const p = i === 0 ? probe : await derivative.probeMedia(locals.get(rends[i].key)).catch(() => null);
+          const inferred = Number(p && p.height) > 0 ? Math.round(Number(p.height)) : 720;
+          console.log(`[migrate] ${row.name} rung[${i}] had height=0; using probed/fallback ${inferred}p`);
+          rends[i].height = inferred;
+        }
+      }
       console.log(`[migrate] packaging ${row.name} (${rends.length} rung(s)) -> Discord HLS...`);
       const res = await packageAndUploadToDiscord({
         fileName: row.name,
