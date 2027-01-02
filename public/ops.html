@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="description" content="Aggregate MewPocket node metrics: Discord rate limit, staging disk, upload queue and journal backlog.">
+  <meta name="description" content="Aggregate MewPocket node metrics: storage rate limit, staging disk, upload queue and journal backlog.">
   <title>MewPocket — operations</title>
   <style>
     :root { color-scheme: dark; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -59,7 +59,7 @@
   <p class="sub">Aggregate counters only — no tokens, filenames or user data. Refreshes every 5 seconds.</p>
 
   <div class="grid">
-    <div class="card"><div class="label">Discord 429 rate</div><div class="value" id="rate">—</div><canvas id="rateChart"></canvas></div>
+    <div class="card"><div class="label">Storage 429 rate</div><div class="value" id="rate">—</div><canvas id="rateChart"></canvas></div>
     <div class="card"><div class="label">Staged on disk</div><div class="value" id="disk">—</div><canvas id="diskChart"></canvas></div>
     <div class="card"><div class="label">Upload queue</div><div class="value" id="queue">—</div></div>
     <div class="card"><div class="label">Journal backlog</div><div class="value" id="journal">—</div></div>

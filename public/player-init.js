@@ -1083,6 +1083,25 @@
   // no timeline UI — otherwise every key would act twice.
   if (!window.__mwpPlayerKeys) {
     window.__mwpPlayerKeys = true;
+    let keyToastTimer = null;
+    const showKeyToast = (video, msg) => {
+      try {
+        const host = video && video.closest && video.closest('.plyr');
+        if (!host) return;
+        let el = host.querySelector('.mwp-key-toast');
+        if (!el) {
+          el = document.createElement('div');
+          el.className = 'mwp-key-toast';
+          el.setAttribute('role', 'status');
+          el.setAttribute('aria-live', 'polite');
+          host.appendChild(el);
+        }
+        el.textContent = msg;
+        el.classList.add('is-visible');
+        if (keyToastTimer) clearTimeout(keyToastTimer);
+        keyToastTimer = setTimeout(() => el.classList.remove('is-visible'), 1100);
+      } catch { /* ignore */ }
+    };
     document.addEventListener('keydown', event => {
       if (event.defaultPrevented) return;
       const tag = (event.target && event.target.tagName || '').toLowerCase();
@@ -1098,18 +1117,23 @@
       if (key === 'c' && video._mwpSubtitles) {
         event.preventDefault();
         video._mwpSubtitles.toggle();
+        showKeyToast(video, 'Subtitles toggled');
         return;
       } else if (key === '[' && video._mwpSubtitles) {
         event.preventDefault();
         video._mwpSubtitles.nudgeOffset(-0.5);
+        showKeyToast(video, 'Sync −0.5s');
         return;
       } else if (key === ']' && video._mwpSubtitles) {
         event.preventDefault();
         video._mwpSubtitles.nudgeOffset(0.5);
+        showKeyToast(video, 'Sync +0.5s');
         return;
       } else if (key === 'u' && video._mwpUpscaler) {
         event.preventDefault();
         video._mwpUpscaler.cycle();
+        const mode = video._mwpUpscaler.getMode ? video._mwpUpscaler.getMode() : '';
+        showKeyToast(video, mode === 'cas' ? 'HD Boost: On' : (mode === 'crisp' ? 'Sharpen: On' : 'Video Clarity: Off'));
         return;
       }
       if (video.closest('.plyr') && video.closest('.plyr').querySelector('.mwp-tl')) return;
@@ -1120,12 +1144,15 @@
       } else if (key === 'j') {
         event.preventDefault();
         video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
+        showKeyToast(video, '« 10s');
       } else if (key === 'l') {
         event.preventDefault();
         video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 10);
+        showKeyToast(video, '10s »');
       } else if (key === 'm') {
         event.preventDefault();
         video.muted = !video.muted;
+        showKeyToast(video, video.muted ? 'Muted' : 'Unmuted');
       } else if (key === 'f') {
         event.preventDefault();
         const fsBtn = scope.querySelector('[data-plyr="fullscreen"]');
@@ -1135,7 +1162,9 @@
         if (options.length > 1) {
           event.preventDefault();
           const index = options.findIndex(o => o.classList.contains('is-selected'));
-          options[(index + 1) % options.length].click();
+          const next = options[(index + 1) % options.length];
+          next.click();
+          showKeyToast(video, `Quality: ${next.textContent}`);
         }
       }
     });

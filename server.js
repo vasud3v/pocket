@@ -1903,7 +1903,7 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 </style>
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-13">
 <link rel="stylesheet" href="/player.css?v=mewpocket-23">
-<link rel="stylesheet" href="/watch-cinema.css?v=12">
+<link rel="stylesheet" href="/watch-cinema.css?v=13">
 </head>
 <body class="watch-page">
 <main>
@@ -1925,7 +1925,7 @@ ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/watch-bar.js?v=13" defer></script>
 <script src="/recommendations.js?v=12" defer></script>
 <script src="/watch-cinema.js?v=3" defer></script>
-<script src="/player-init.js?v=31" defer></script>
+<script src="/player-init.js?v=32" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){

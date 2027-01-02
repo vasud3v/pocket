@@ -198,6 +198,36 @@ body.watch-page .mwp-seek-ripple.is-visible {
   transform: translateY(-50%) scale(1);
 }
 
+/* Keyboard shortcut confirmation toast + offscreen card paint virtualization */
+.mwp-key-toast {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-6px);
+  z-index: 6;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: rgba(16, 10, 24, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: #f8f5fc;
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.16s ease;
+}
+.mwp-key-toast.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.mwp-rec-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 240px;
+}
+
 /* Autoplay toggle + inline Reconnecting pill + Up Next countdown card */
 .vc-autoplay-toggle { width: 100%; }
 .mwp-retry-pill {
