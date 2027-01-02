@@ -52,6 +52,7 @@ require('./src/discordDerivative');
 const cache = require('./src/cache');
 const edgePurge = require('./src/edgePurge');
 const uptimeMonitor = require('./src/uptimeMonitor');
+const storyboardHlsBackfill = require('./src/storyboardHlsBackfill');
 
 const app = express();
 app.disable('x-powered-by');
@@ -3403,6 +3404,7 @@ if (require.main === module) {
           return { total: list.length, up: list.filter(n => n && n.status === 'up').length };
         },
       });
+      storyboardHlsBackfill.start();
     }
   });
   // Never let a half-sent body hold a connection indefinitely. The browser
@@ -3415,6 +3417,7 @@ if (require.main === module) {
     if (shuttingDown) return;
     shuttingDown = true;
     uptimeMonitor.stop();
+    storyboardHlsBackfill.stop();
     console.log(`Received ${signal}; shutting down.`);
     const finish = () => {
       if (vaultWorker) {
