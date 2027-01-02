@@ -1802,8 +1802,8 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-12">
-<link rel="stylesheet" href="/player.css?v=mewpocket-21">
-<link rel="stylesheet" href="/watch-cinema.css?v=5">
+<link rel="stylesheet" href="/player.css?v=mewpocket-22">
+<link rel="stylesheet" href="/watch-cinema.css?v=6">
 </head>
 <body class="watch-page">
 <main>
@@ -1822,8 +1822,8 @@ ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/timeline.js?v=mewpocket-15" defer></script>
 <script src="/subtitles-ui.js?v=6" defer></script>
 <script src="/upscaler.js?v=3" defer></script>
-<script src="/watch-bar.js?v=6" defer></script>
-<script src="/recommendations.js?v=10" defer></script>
+<script src="/watch-bar.js?v=7" defer></script>
+<script src="/recommendations.js?v=11" defer></script>
 <script src="/watch-cinema.js?v=3" defer></script>
 <script src="/player-init.js?v=23" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
@@ -3121,6 +3121,25 @@ if (enableConversionSweep) {
     }
   }
 
+// Internal signed source resolver for spoke subtitle workers (supports private/vault files).
+if (!config.nodeMode) {
+  app.get('/api/internal/subtitle-media/:name', async (req, res) => {
+    const secret = process.env.NODE_UPLOAD_SECRET;
+    if (!secret || !util.safeEqual(req.get('X-Catbox-Secret'), secret)) {
+      return res.status(401).json({ error: 'Unauthorized.' });
+    }
+    try {
+      const row = await db.getFile(String(req.params.name || ''));
+      if (!row) return res.status(404).json({ error: 'Not found.' });
+      const resolved = await getStorage().resolveRequest(row, { method: 'GET' });
+      if (!resolved || !resolved.url) return res.status(404).json({ error: 'Source unavailable.' });
+      return res.json({ url: String(resolved.url), headers: resolved.headers || null });
+    } catch (err) {
+      return res.status(502).json({ error: String(err.message || 'Resolve failed').slice(0, 200) });
+    }
+  });
+}
+
   // Parallel subtitle worker across hub + all spokes: each node claims a
   // different queued job atomically via claimNextSubtitleJob(workerId).
   if (process.env.SUBTITLE_WORKER !== '0') {
@@ -3156,12 +3175,28 @@ if (enableConversionSweep) {
       } catch (err) {
         if (!config.nodeMode) throw err;
       }
-      // Spokes do not carry HF_ACCOUNTS credentials; stream via the hub instead.
-      if (config.nodeMode && hubBase && !row.vault_item_id) {
-        return {
-          url: `${hubBase}/files/${encodeURIComponent(fileName)}?stream=1`,
-          headers: null,
-        };
+      // Spokes do not carry HF_ACCOUNTS credentials; ask the hub for a signed
+      // source URL (supports private and vault videos without making them public).
+      if (config.nodeMode && hubBase) {
+        const nodeSecret = process.env.NODE_UPLOAD_SECRET;
+        if (nodeSecret) {
+          try {
+            const r = await fetch(`${hubBase}/api/internal/subtitle-media/${encodeURIComponent(fileName)}`, {
+              headers: { 'X-Catbox-Secret': nodeSecret },
+              signal: AbortSignal.timeout(15_000),
+            });
+            if (r.ok) {
+              const info = await r.json();
+              if (info && info.url) return { url: String(info.url), headers: info.headers || null };
+            }
+          } catch { /* fall through to public stream URL */ }
+        }
+        if (!row.vault_item_id) {
+          return {
+            url: `${hubBase}/files/${encodeURIComponent(fileName)}?stream=1`,
+            headers: null,
+          };
+        }
       }
       return null;
     };

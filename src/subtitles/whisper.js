@@ -176,19 +176,32 @@ function spawnCollect(bin, args, { timeoutMs = 10 * 60 * 1000 } = {}) {
   });
 }
 
-async function extractAudioWavSegment(inputPath, wavPath, { ffmpegBin, inputHeaders = null, ss = 0, t = null, timeoutMs = 15 * 60 * 1000 } = {}) {
+async function extractAudioWavSegment(inputPath, wavPath, { ffmpegBin, inputHeaders = null, ss = 0, t = null, timeoutMs = 15 * 60 * 1000, retries = 3 } = {}) {
   const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y'];
   const isRemote = /^https?:\/\//i.test(String(inputPath || ''));
   if (isRemote && inputHeaders) {
     const hdr = Object.entries(inputHeaders).map(([k, v]) => `${k}: ${v}`).join('\r\n') + '\r\n';
     args.push('-headers', hdr);
   }
+  if (isRemote) {
+    args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
+  }
   // Seek before input for local files (fast). For remote, seek before input too (works for HTTP range) then also safe.
   if (ss > 0) args.push('-ss', String(ss));
   args.push('-i', String(inputPath));
   if (t != null) args.push('-t', String(t));
   args.push('-vn', '-sn', '-dn', '-map', '0:a:0?', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wavPath);
-  await spawnCollect(ffmpegBin, args, { timeoutMs });
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    try {
+      await spawnCollect(ffmpegBin, args, { timeoutMs });
+      return;
+    } catch (err) {
+      const msg = String((err && err.message) || '');
+      const transient = isRemote && /502|503|530|429|econnreset|etimedout|connection reset|end of file|tls|ssl|i\/o error/i.test(msg);
+      if (!transient || attempt === retries) throw err;
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
 }
 
 function classifyError(err) {
@@ -337,19 +350,22 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', task = null, in
     const explicitLang = normalizeLang(lang);
     const hasExplicitLang = Boolean(explicitLang && explicitLang !== 'auto' && explicitLang !== 'und');
     let detectedSourceLang = hasExplicitLang ? explicitLang : 'und';
+    const overlapSec = 10;
+    const stepSec = Math.max(60, chunkSec - overlapSec);
     let chunkCount = 0;
     let droppedForeignTotal = 0;
     let rawWordsTotal = 0;
     const loopLimitSec = durationSec || maxDur;
-    const maxChunks = Math.ceil(Math.min(loopLimitSec, maxDur) / chunkSec) + 2;
+    const maxChunks = Math.ceil(Math.min(loopLimitSec, maxDur) / stepSec) + 2;
     let consecutiveEmpty = 0;
-    for (let offset = 0; offset < loopLimitSec; offset += chunkSec) {
+    for (let offset = 0; offset < loopLimitSec; offset += stepSec) {
       chunkCount++;
       if (chunkCount > maxChunks) break;
       const wavPath = path.join(tmpDir, `chunk-${chunkCount}.wav`);
       const remaining = durationSec ? Math.max(0, durationSec - offset) : chunkSec;
       const thisLen = durationSec ? Math.min(chunkSec, remaining) : chunkSec;
       if (thisLen <= 0.5) break;
+      const cutoffSec = chunkCount === 1 ? 0 : offset + overlapSec / 2;
       // disk preflight per chunk
       await ensureDiskSpace(tmpDir, estimateWavBytes(thisLen), `whisper chunk ${chunkCount}`);
       const extractTimeout = Math.min(15 * 60 * 1000, Math.max(3 * 60 * 1000, Math.round(thisLen * 1500)));
@@ -391,7 +407,9 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', task = null, in
         }
         const start = (Number(w.start) || 0) + offset;
         const end = (Number(w.end) || 0) + offset;
-        // dedupe overlap (small): skip words that start before last end-0.4s with same token
+        // Skip words inside the first half of the overlap region (already covered by previous chunk).
+        if (cutoffSec > 0 && start < cutoffSec) continue;
+        // dedupe overlap: skip words that start close to the previous word with the same token
         const last = allWords[allWords.length - 1];
         if (last && token.toLowerCase() === String(last.word).toLowerCase() && Math.abs(start - last.start) < 1.0) continue;
         allWords.push({ word: token, start: round3(start), end: round3(Math.max(start, end)) });

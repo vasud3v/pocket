@@ -134,11 +134,28 @@ def main():
         return out_words, speech_secs, inf
 
     words, speech_seconds, info = run_pass(True, 0.75)
-    # Fallback: if Silero VAD stripped everything on a noisy/quiet/music-heavy
-    # chunk, retry once without VAD so spoken dialogue is never silently lost.
-    if not words and float(getattr(info, "duration", 0) or 0) > 1.0:
-        sys.stderr.write("[faster_whisper_run] VAD pass returned 0 words; retrying with vad_filter=False\n")
-        words, speech_seconds, info = run_pass(False, 0.85)
+    dur_val = float(getattr(info, "duration", 0) or 0)
+    # Compute lightweight RMS audio energy when available so we only run the
+    # non-VAD fallback on chunks that actually contain audio.
+    has_audio_energy = True
+    try:
+        if hasattr(audio_input, "size") and audio_input.size > 0:
+            rms = float(np.sqrt(np.mean(np.square(audio_input))))
+            has_audio_energy = rms > 0.004
+    except Exception:
+        has_audio_energy = True
+    # Fallback: if Silero VAD stripped everything OR left suspiciously little
+    # speech (< 5% on a > 60s non-silent chunk), retry once without VAD and keep
+    # whichever pass recovered more words.
+    sparse_vad = dur_val > 60.0 and (speech_seconds / dur_val) < 0.05 and has_audio_energy
+    if dur_val > 1.0 and has_audio_energy and (not words or sparse_vad):
+        sys.stderr.write(
+            f"[faster_whisper_run] VAD pass yielded {len(words)} word(s) "
+            f"({speech_seconds:.1f}s/{dur_val:.1f}s); retrying with vad_filter=False\n"
+        )
+        fb_words, fb_speech, fb_info = run_pass(False, 0.85)
+        if len(fb_words) > len(words):
+            words, speech_seconds, info = fb_words, fb_speech, fb_info
 
     source_lang = getattr(info, "language", None) or (lang_arg or "und")
     source_prob = round(float(getattr(info, "language_probability", 0.0) or 0.0), 4)

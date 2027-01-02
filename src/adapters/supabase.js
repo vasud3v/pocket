@@ -245,7 +245,7 @@ async function deleteSubtitle(fileName, lang = null, source = null) {
   return Array.isArray(deleted) ? deleted.length : 0;
 }
 
-async function claimNextSubtitleJob(workerId, { leaseMs = 15 * 60 * 1000, maxAttempts = 3 } = {}) {
+async function claimNextSubtitleJob(workerId, { leaseMs = 10 * 60 * 1000, maxAttempts = 3 } = {}) {
   const now = Date.now();
   const staleBefore = now - leaseMs;
   const candidates = await rawSelect(

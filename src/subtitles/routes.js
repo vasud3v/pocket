@@ -235,7 +235,9 @@ function registerSubtitles(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
     const ctx = await resolveAuthorizedFile(req, res, { requireOwner: true });
     if (!ctx) return;
     const rawLang = req.body && req.body.lang ? String(req.body.lang) : 'auto';
-    const lang = rawLang === 'auto' ? 'und' : normalizeLang(rawLang);
+    const lang = rawLang === 'auto'
+      ? (process.env.WHISPER_TASK === 'transcribe' ? 'und' : 'en')
+      : normalizeLang(rawLang);
     const saved = await store.saveSubtitle({
       file_name: ctx.row.name,
       lang,
