@@ -1823,6 +1823,58 @@ async function vaultSetFileVisibility(name, ownerHash, visibility) {
   return getFile(name);
 }
 
+/* ---------------- admin passkeys (WebAuthn) ---------------- */
+
+function isMissingPasskeyTable(err) {
+  return /Could not find|PGRST205|42P01|does not exist|relation.*admin_passkeys/i.test(String((err && err.message) || err || ''));
+}
+
+async function listAdminPasskeys() {
+  try {
+    return await rawSelectAll('admin_passkeys', 'order=created_at.desc');
+  } catch (err) {
+    if (isMissingPasskeyTable(err)) return [];
+    throw err;
+  }
+}
+
+async function getAdminPasskey(id) {
+  try {
+    return await first('admin_passkeys', { id: `eq.${id}` });
+  } catch (err) {
+    if (isMissingPasskeyTable(err)) return null;
+    throw err;
+  }
+}
+
+async function saveAdminPasskey(row) {
+  await insert('admin_passkeys', {
+    id: String(row.id),
+    label: String(row.label || 'Device').slice(0, 60),
+    public_key: String(row.public_key),
+    counter: Number(row.counter) || 0,
+    device_type: row.device_type || null,
+    backed_up: Boolean(row.backed_up),
+    transports: Array.isArray(row.transports) ? row.transports : [],
+    created_by: row.created_by || null,
+    created_at: Number(row.created_at) || Date.now(),
+    last_used_at: row.last_used_at ? Number(row.last_used_at) : null,
+  });
+  return getAdminPasskey(row.id);
+}
+
+async function updateAdminPasskeyCounter(id, counter, lastUsedAt = Date.now()) {
+  return update('admin_passkeys', { id: `eq.${id}` }, {
+    counter: Number(counter) || 0,
+    last_used_at: Number(lastUsedAt) || Date.now(),
+  });
+}
+
+async function deleteAdminPasskey(id) {
+  const rows = await remove('admin_passkeys', { id: `eq.${id}` });
+  return Array.isArray(rows) ? rows.length : 0;
+}
+
 module.exports = {
   getDb: () => null,
   closeDb: async () => {},
@@ -1861,5 +1913,6 @@ module.exports = {
   vaultGetTransferByIdempotency, vaultGetLiveTransferForItem, vaultStorageBytes, vaultActiveTransferCount,
   vaultEnqueueTransfer, vaultListItemsSince, vaultFilesForItemAll, vaultPurgeItem, vaultTrashItemsOlderThan,
   vaultSetFileVisibility,
+  listAdminPasskeys, getAdminPasskey, saveAdminPasskey, updateAdminPasskeyCounter, deleteAdminPasskey,
   adminQuery, adminCount, adminDelete, adminUpdate,
 };

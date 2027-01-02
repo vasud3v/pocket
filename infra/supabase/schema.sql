@@ -744,3 +744,20 @@ alter table vault_transfers enable row level security;
 alter table vault_transfer_files enable row level security;
 alter table vault_usage enable row level security;
 alter table vault_events enable row level security;
+
+
+-- Admin WebAuthn / Passkey credentials (public keys only; zero biometric data).
+create table if not exists admin_passkeys (
+  id              text primary key,
+  label           text not null default 'Device',
+  public_key      text not null,
+  counter         bigint not null default 0,
+  device_type     text,
+  backed_up       boolean not null default false,
+  transports      text[] not null default '{}',
+  created_by      text,
+  created_at      bigint not null,
+  last_used_at    bigint
+);
+create index if not exists idx_admin_passkeys_created_at on admin_passkeys (created_at desc);
+alter table admin_passkeys enable row level security;

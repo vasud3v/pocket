@@ -33,6 +33,10 @@ function secret() {
   return value && value.length >= 12 ? value : null;
 }
 
+function passkeyOnlyEnabled() {
+  return process.env.ADMIN_PASSKEY_ONLY === '1';
+}
+
 function tokenEnabled() { return Boolean(secret()); }
 
 // The console exists when a token is configured or an account can hold the
@@ -80,21 +84,40 @@ function decode(token) {
 // Constant-time comparison for the raw ADMIN_TOKEN exchange.
 function verifyToken(supplied) {
   const configured = secret();
-  const value = String(supplied || '');
+  const value = String(supplied || '').trim();
   if (!configured || value.length > 512) return false;
-  return equal(value, configured);
+  return equal(value, configured.trim());
+}
+
+function isSecureReq(req) {
+  if (!req) return true;
+  if (req.secure) return true;
+  const proto = String((req.headers && req.headers['x-forwarded-proto']) || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function cookieNameFor(req) {
+  if (process.env.NODE_ENV !== 'production' && !isSecureReq(req)) return 'catadmin';
+  return COOKIE;
 }
 
 function verify(req) {
-  const token = req && parseCookies(req)[COOKIE];
-  const payload = decode(token);
+  const cookies = req ? parseCookies(req) : {};
+  const candidates = [cookies[COOKIE], cookies.catadmin].filter(Boolean);
+  let payload = null;
+  for (const token of candidates) {
+    const decoded = decode(token);
+    if (decoded) { payload = decoded; break; }
+  }
   if (!payload) return null;
   const now = Date.now();
   if (!(Number(payload.exp) > now)) return null;
   if (!(Number(payload.iat) > 0) || now - Number(payload.iat) > ABSOLUTE_MS) return null;
   const bound = sessionId(req);
   if (payload.sid === 'token') {
-    if (bound) return null; // token cookie must not coexist with an account session
+    // Allow token-only sessions when not signed into an account (or when the
+    // token cookie was explicitly issued before an account login).
+    if (!payload.byToken && bound) return null;
   } else if (!bound || payload.sid !== bound) {
     return null;
   }
@@ -106,6 +129,8 @@ function makePayload(req, options = {}) {
   return {
     v: VERSION,
     sid: options.sid || sessionId(req) || 'token',
+    byToken: Boolean(options.byToken),
+    byPasskey: Boolean(options.byPasskey),
     iat: Number(options.iat) || now,
     exp: now + IDLE_MS,
     nonce: crypto.randomBytes(16).toString('hex'),
@@ -115,7 +140,7 @@ function makePayload(req, options = {}) {
 }
 
 function commit(req, res, payload) {
-  if (res) setCookie(res, payload);
+  if (res) setCookie(res, payload, req);
   if (req) {
     req.adminSession = payload;
     req.isAdmin = true;
@@ -132,13 +157,17 @@ function issue(req, res, options = {}) {
   return commit(req, res, payload);
 }
 
-function setCookie(res, value) {
+function setCookie(res, value, req = null) {
   const token = typeof value === 'string' ? value : sign(value);
-  res.append('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=${Math.floor(IDLE_MS / 1000)}`);
+  const name = cookieNameFor(req);
+  const secure = (process.env.NODE_ENV === 'production' || isSecureReq(req)) ? '; Secure' : '';
+  res.append('Set-Cookie', `${name}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict${secure}; Max-Age=${Math.floor(IDLE_MS / 1000)}`);
 }
 
-function clearCookie(res) {
-  res.append('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`);
+function clearCookie(res, req = null) {
+  const secure = (process.env.NODE_ENV === 'production' || isSecureReq(req)) ? '; Secure' : '';
+  res.append('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict${secure}; Max-Age=0`);
+  res.append('Set-Cookie', `catadmin=; Path=/; HttpOnly; SameSite=Strict${secure}; Max-Age=0`);
 }
 
 function refresh(req, res) {
@@ -148,6 +177,14 @@ function refresh(req, res) {
 }
 
 function isAdmin(req) {
+  if (passkeyOnlyEnabled()) {
+    return Boolean(req && req.adminSession && req.adminSession.byPasskey);
+  }
+  if (tokenEnabled()) {
+    // When ADMIN_TOKEN is configured, always require a verified token-issued
+    // operator session even if signed into a role='admin' account.
+    return Boolean(req && req.adminSession && req.adminSession.byToken);
+  }
   return Boolean(req && (req.isAdmin || (req.user && req.user.role === 'admin')));
 }
 
@@ -156,6 +193,16 @@ function middleware(req, res, next) {
   const bound = sessionId(req);
   const byAccount = Boolean(req.user && req.user.role === 'admin');
   req.adminSession = payload;
+  if (passkeyOnlyEnabled()) {
+    req.isAdmin = Boolean(payload && payload.byPasskey);
+    req.adminMethod = req.isAdmin ? 'passkey' : null;
+    return next();
+  }
+  if (tokenEnabled()) {
+    req.isAdmin = Boolean(payload && payload.byToken);
+    req.adminMethod = req.isAdmin ? (payload.byPasskey ? 'passkey' : 'token') : null;
+    return next();
+  }
   req.isAdmin = Boolean(payload || byAccount);
   req.adminMethod = payload ? (payload.sid === 'token' ? 'token' : 'account') : (byAccount ? 'account' : null);
 
@@ -285,7 +332,7 @@ function clearAttempts(req) { bruteForce.clear(clientIp(req), 'admin-token'); }
 
 module.exports = {
   COOKIE, VERSION, IDLE_MS, ABSOLUTE_MS, MFA_MS, TTL_MS,
-  adminEnabled, tokenEnabled, isAdmin,
+  adminEnabled, tokenEnabled, passkeyOnlyEnabled, isAdmin,
   issue, verify, verifyToken, middleware, requireAdmin,
   setCookie, clearCookie, refresh,
   csrfFor, requireCsrf,

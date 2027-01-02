@@ -9,6 +9,7 @@
   },
   "license": "MIT",
   "dependencies": {
+    "@simplewebauthn/server": "^14.2.1",
     "express": "^4.21.2",
     "multer": "^2.0.0",
     "webtorrent": "^3.0.21"

@@ -3,11 +3,20 @@
 const db = require('../dbAdapter');
 const store = require('../subtitleStore');
 const { extractEmbeddedSubtitles, normalizeLang, labelForLang } = require('./embedded');
-const { hasTinyAsr, transcribeWithTinyAsr, isJunkCaptionText } = require('./tinyasr');
+const { isAvailable: hasTinyAsr, transcribeWithTinyAsr } = require('./tinyasr');
 const { hasFasterWhisper, transcribeWithWhisper } = require('./whisper');
 const { parseVtt } = require('./vtt');
 
 let _asrProbe = null; // { whisper, tinyasr, checkedAt }
+
+function isJunkCaptionText(text) {
+  const s = String(text || '').trim();
+  if (!s) return true;
+  if (!/[\p{L}\p{N}]/u.test(s)) return true;
+  const cleaned = s.toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return false;
+  return /^(thank you for watching|thanks for watching|please subscribe|like and subscribe|subscribe to my channel|subtitles by .*|transcribed by .*|amara org|www \S+|music|applause|laughter)$/.test(cleaned);
+}
 
 async function hasAsrEngine() {
   // Fast path: when a model is explicitly configured we trust it without

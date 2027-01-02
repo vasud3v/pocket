@@ -87,7 +87,7 @@
     main { padding: 24px; min-width: 0; }
     h1 { font-size: 22px; margin: 0 0 4px; }
     .lede { color: var(--muted); margin: 0 0 20px; }
-    section[hidden], .view[hidden] { display: none !important; }
+    [hidden], section[hidden], .view[hidden] { display: none !important; }
     .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 12px; margin: 0 0 18px; }
     .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
     .card .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
@@ -162,6 +162,22 @@
       .kv dd { margin-bottom: 8px; }
       .toolbar input[type="search"] { max-width: none; }
     }
+    .vault-form { display: grid; gap: 12px; max-width: 520px; }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .orphan-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .m-0 { margin: 0; }
+    .value.val-sm { font-size: 18px; }
+    .value.val-xs { font-size: 16px; }
+    .passkey-cta { width: 100%; margin-bottom: 14px; justify-content: center; gap: 8px; }
+    .or-divider { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+    .or-divider::before, .or-divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+    .passkey-add-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+    .passkey-add-row input[type="text"] { flex: 1 1 180px; margin-top: 0; }
+    .passkey-list { display: grid; gap: 8px; }
+    .passkey-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+    .passkey-item-info { min-width: 0; }
+    .passkey-item-name { font-weight: 600; font-size: 14px; }
+    .passkey-item-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
   </style>
 </head>
 <body>
@@ -170,8 +186,12 @@
   <main id="loginView" class="login-wrap">
     <form id="loginForm" class="login-card" novalidate>
       <h1>Control room</h1>
-      <p>Operator access to MewPocket. Sign in with an admin account, or use a token to get a short-lived, HttpOnly operator cookie.</p>
+      <p>Operator access to MewPocket. Use your registered fingerprint / passkey or recovery token to open the console.</p>
       <p id="accountLogin" class="hint" hidden>Admin accounts sign in through the <a href="/user/login.php">normal login page</a>, then return here.</p>
+      <div id="passkeyLoginWrap" hidden>
+        <button id="passkeyLoginBtn" class="btn primary passkey-cta" type="button">Sign in with Fingerprint / Passkey</button>
+        <div id="passkeyOrDivider" class="or-divider">or use recovery token</div>
+      </div>
       <label for="adminToken">Admin token</label>
       <input id="adminToken" name="token" type="password" autocomplete="current-password" required>
       <p id="tokenHint" class="hint">Set <code>ADMIN_TOKEN</code> in the bot environment / GitHub Secrets. Nothing is stored in the browser.</p>
@@ -267,6 +287,22 @@
             <div class="panel">
               <div class="panel-head"><h3>Service health</h3><button id="healthBtn" class="btn small" type="button">Run checks</button></div>
               <div class="panel-body"><dl id="healthList" class="kv"><dt>Status</dt><dd>Not checked yet.</dd></dl></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>Fingerprint &amp; Passkeys</h3></div>
+            <div class="panel-body">
+              <div class="passkey-add-row">
+                <label class="skip-link" for="passkeyLabel">Device label</label>
+                <input id="passkeyLabel" type="text" maxlength="60" placeholder="Device label (e.g. Windows Laptop)">
+                <button id="addPasskeyBtn" class="btn primary small" type="button">Add this device</button>
+              </div>
+              <div class="field-row check-row">
+                <input id="passkeyHardware" type="checkbox">
+                <label for="passkeyHardware">Allow external security key / phone passkey</label>
+              </div>
+              <p class="hint">Uses WebAuthn (Windows Hello, Touch ID, Face ID, Android fingerprint). No biometric data ever leaves your device.</p>
+              <div id="passkeyList" class="passkey-list"><p class="hint m-0">Loading passkeys…</p></div>
             </div>
           </div>
           <div class="panel">
@@ -615,7 +651,7 @@
           <div class="panel">
             <div class="panel-head"><h3>Manage user membership</h3></div>
             <div class="panel-body">
-              <form id="vaultForm" style="display:grid;gap:12px;max-width:520px">
+              <form id="vaultForm" class="vault-form">
                 <div class="field-row">
                   <label for="vaultUser">Username or userhash</label>
                   <input id="vaultUser" type="text" placeholder="e.g. apunlegendhai" required>
@@ -639,7 +675,7 @@
                     <option value="inactive">Inactive</option>
                   </select>
                 </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <div class="btn-row">
                   <button id="vaultCheckBtn" class="btn" type="button">Check user</button>
                   <button class="btn primary" type="submit">Save plan</button>
                 </div>
@@ -660,10 +696,10 @@
           </div>
           <div class="panel">
             <div class="panel-head"><h3>HF Vault Orphans</h3></div>
-            <div class="panel-body" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+            <div class="panel-body orphan-bar">
               <button type="button" class="btn" id="scanOrphansBtn">Scan HF orphans</button>
               <button type="button" class="btn danger" id="purgeOrphansBtn" hidden>Purge orphans</button>
-              <p id="orphanStatusText" class="hint" style="margin:0;">Scan Hugging Face buckets for unreferenced Vault files.</p>
+              <p id="orphanStatusText" class="hint m-0">Scan Hugging Face buckets for unreferenced Vault files.</p>
             </div>
           </div>`;
         const scanOrphansBtn = $('scanOrphansBtn');
@@ -864,17 +900,17 @@
         const sb = data.storyboard || {};
         $('view-overview').innerHTML = `
           <div class="cards">
-            <div class="card"><div class="label">Backend</div><div class="value" style="font-size:18px">${esc(data.backend)}</div></div>
-            <div class="card"><div class="label">Byte store</div><div class="value" style="font-size:18px">${esc(data.storage)}</div></div>
-            <div class="card"><div class="label">Uploads</div><div class="value" style="font-size:18px">${pause ? 'PAUSED' : 'Open'}</div></div>
+            <div class="card"><div class="label">Backend</div><div class="value val-sm">${esc(data.backend)}</div></div>
+            <div class="card"><div class="label">Byte store</div><div class="value val-sm">${esc(data.storage)}</div></div>
+            <div class="card"><div class="label">Uploads</div><div class="value val-sm">${pause ? 'PAUSED' : 'Open'}</div></div>
             <div class="card"><div class="label">429 rate</div><div class="value">${data.discord ? esc((data.discord.rateLimitPct || 0) + '%') : '—'}</div></div>
             <div class="card"><div class="label">Journal backlog</div><div class="value">${data.journal ? esc(data.journal.unresolved) : '—'}</div></div>
           </div>
           <div class="cards">
             <div class="card"><div class="label">Storyboards rendered</div><div class="value">${esc(sb.generated || 0)}</div><div class="label">${esc(sb.failed || 0)} failed</div></div>
             <div class="card"><div class="label">Storyboard queue</div><div class="value">${esc((sb.active || 0) + (sb.queued || 0))}</div><div class="label">${esc(sb.active || 0)} active</div></div>
-            <div class="card"><div class="label">Last warm sweep</div><div class="value" style="font-size:16px">${date(sb.warmLastRunAt)}</div><div class="label">${esc(sb.warmLastScheduled || 0)} scheduled</div></div>
-            <div class="card"><div class="label">Last prune sweep</div><div class="value" style="font-size:16px">${date(sb.pruneLastRunAt)}</div><div class="label">${esc(sb.pruneLastPruned || 0)} orphan(s) removed</div></div>
+            <div class="card"><div class="label">Last warm sweep</div><div class="value val-xs">${date(sb.warmLastRunAt)}</div><div class="label">${esc(sb.warmLastScheduled || 0)} scheduled</div></div>
+            <div class="card"><div class="label">Last prune sweep</div><div class="value val-xs">${date(sb.pruneLastRunAt)}</div><div class="label">${esc(sb.pruneLastPruned || 0)} orphan(s) removed</div></div>
             <div class="card"><div class="label">Cached sheets</div><div class="value">${esc(sb.cachedSheets || 0)}</div><div class="label">${esc(sb.cachedMeta || 0)} metas</div></div>
           </div>
           <div class="cards">${cards}</div>
@@ -979,6 +1015,133 @@
       }
     }
 
+    async function loadPasskeys() {
+      const listEl = $('passkeyList');
+      if (!listEl) return;
+      try {
+        const data = await api('/api/admin/passkeys');
+        const items = data.passkeys || [];
+        if (!items.length) {
+          listEl.innerHTML = '<p class="hint m-0">No passkeys registered yet. Add this device above for instant fingerprint login.</p>';
+          return;
+        }
+        listEl.innerHTML = items.map(p => `
+          <div class="passkey-item">
+            <div class="passkey-item-info">
+              <div class="passkey-item-name">${esc(p.label || 'Device')}</div>
+              <div class="passkey-item-meta">${esc(p.deviceType || 'passkey')} · Added ${date(p.createdAt)}${p.lastUsedAt ? ' · Last used ' + date(p.lastUsedAt) : ''}</div>
+            </div>
+            <button class="btn danger small" type="button" data-revoke-passkey="${esc(p.id)}">Revoke</button>
+          </div>
+        `).join('');
+      } catch (err) {
+        listEl.innerHTML = `<p class="error m-0">${esc(err.message)}</p>`;
+      }
+    }
+
+    function b64uToBuf(str) {
+      const pad = '='.repeat((4 - (str.length % 4)) % 4);
+      const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+      return out.buffer;
+    }
+
+    function bufToB64u(buf) {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    async function registerPasskey() {
+      if (!window.PublicKeyCredential || !navigator.credentials || !navigator.credentials.create) {
+        toast('Passkeys are not supported in this browser.', 'err');
+        return;
+      }
+      const btn = $('addPasskeyBtn');
+      const label = ($('passkeyLabel') && $('passkeyLabel').value.trim()) || 'My Device';
+      const crossPlatform = Boolean($('passkeyHardware') && $('passkeyHardware').checked);
+      if (btn) btn.disabled = true;
+      try {
+        const opts = await api('/api/admin/passkey/register/options', {
+          method: 'POST',
+          body: JSON.stringify({ crossPlatform }),
+        });
+        const publicKey = {
+          ...opts,
+          challenge: b64uToBuf(opts.challenge),
+          user: { ...opts.user, id: b64uToBuf(opts.user.id) },
+          excludeCredentials: (opts.excludeCredentials || []).map(c => ({ ...c, id: b64uToBuf(c.id) })),
+        };
+        const cred = await navigator.credentials.create({ publicKey });
+        if (!cred) throw new Error('Passkey registration was cancelled.');
+        const response = {
+          id: cred.id,
+          rawId: bufToB64u(cred.rawId),
+          type: cred.type,
+          clientExtensionResults: typeof cred.getClientExtensionResults === 'function' ? cred.getClientExtensionResults() : {},
+          response: {
+            attestationObject: bufToB64u(cred.response.attestationObject),
+            clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+            transports: typeof cred.response.getTransports === 'function' ? cred.response.getTransports() : [],
+          },
+        };
+        await api('/api/admin/passkey/register/verify', {
+          method: 'POST',
+          body: JSON.stringify({ label, response }),
+        });
+        if ($('passkeyLabel')) $('passkeyLabel').value = '';
+        toast('Passkey registered! You can now sign in with your fingerprint.');
+        await loadPasskeys();
+      } catch (err) {
+        toast(err.name === 'NotAllowedError' ? 'Passkey prompt cancelled.' : err.message, 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function loginWithPasskey() {
+      if (!window.PublicKeyCredential || !navigator.credentials || !navigator.credentials.get) {
+        $('loginError').textContent = 'Passkeys are not supported in this browser.';
+        return;
+      }
+      const btn = $('passkeyLoginBtn');
+      $('loginError').textContent = '';
+      if (btn) btn.disabled = true;
+      try {
+        const opts = await api('/api/admin/passkey/login/options', { method: 'POST', body: '{}' });
+        const publicKey = {
+          ...opts,
+          challenge: b64uToBuf(opts.challenge),
+          allowCredentials: (opts.allowCredentials || []).map(c => ({ ...c, id: b64uToBuf(c.id) })),
+        };
+        const cred = await navigator.credentials.get({ publicKey });
+        if (!cred) throw new Error('Passkey sign-in was cancelled.');
+        const body = {
+          id: cred.id,
+          rawId: bufToB64u(cred.rawId),
+          type: cred.type,
+          clientExtensionResults: typeof cred.getClientExtensionResults === 'function' ? cred.getClientExtensionResults() : {},
+          response: {
+            authenticatorData: bufToB64u(cred.response.authenticatorData),
+            clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+            signature: bufToB64u(cred.response.signature),
+            userHandle: cred.response.userHandle ? bufToB64u(cred.response.userHandle) : undefined,
+          },
+        };
+        const result = await api('/api/admin/passkey/login/verify', { method: 'POST', body: JSON.stringify(body) });
+        csrfToken = result.csrf || csrfToken;
+        await enterConsole();
+        toast('Signed in with passkey.');
+      } catch (err) {
+        $('loginError').textContent = err.name === 'NotAllowedError' ? 'Fingerprint / passkey prompt cancelled.' : err.message;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     async function loadSettings() {
       try {
         const [runtime, overview] = await Promise.all([
@@ -987,6 +1150,7 @@
         ]);
         $('pauseUploads').checked = Boolean(runtime.uploadsPaused);
         $('configDump').textContent = JSON.stringify(overview.config || {}, null, 2);
+        await loadPasskeys();
       } catch (err) {
         toast(err.message, 'err');
       }
@@ -1015,9 +1179,12 @@
         $('loginError').textContent = 'Admin console is not configured. Set ADMIN_TOKEN and restart the bot.';
         return;
       }
-      $('accountLogin').hidden = Boolean(status.tokenEnabled);
-      const tokenControls = [$('adminToken'), $('tokenHint'), $('loginError'), $('loginForm').querySelector('button')];
-      for (const control of tokenControls) control.hidden = !status.tokenEnabled;
+      $('accountLogin').hidden = Boolean(status.tokenEnabled || (status.passkeyCount > 0));
+      const hasPasskeys = Boolean(status.passkeyEnabled && status.passkeyCount > 0 && window.PublicKeyCredential);
+      if ($('passkeyLoginWrap')) $('passkeyLoginWrap').hidden = !hasPasskeys;
+      if ($('passkeyOrDivider')) $('passkeyOrDivider').hidden = !status.tokenEnabled;
+      const tokenControls = [$('adminToken'), $('tokenHint'), $('loginError'), $('loginForm').querySelector('button[type="submit"]')];
+      for (const control of tokenControls) if (control) control.hidden = !status.tokenEnabled;
       document.querySelector('label[for="adminToken"]').hidden = !status.tokenEnabled;
 
       const needsMfa = Boolean(status.authenticated && status.mfaRequired && !status.mfaSatisfied);
@@ -1028,7 +1195,7 @@
         $('appView').hidden = true;
         if (needsMfa) $('mfaCode').focus();
         else if (status.tokenEnabled) $('adminToken').focus();
-        return;
+        return false;
       }
       $('mfaForm').hidden = true;
       $('loginForm').hidden = false;
@@ -1037,8 +1204,27 @@
       $('statusDot').className = 'dot good';
       $('statusText').textContent = status.method === 'account'
         ? `Signed in as ${status.username || 'admin'}`
-        : 'Token session active';
+        : (status.method === 'passkey' ? 'Passkey session active' : 'Token session active');
       await showTab(currentTab);
+      return true;
+    }
+
+    if ($('passkeyLoginBtn')) $('passkeyLoginBtn').addEventListener('click', loginWithPasskey);
+    if ($('addPasskeyBtn')) $('addPasskeyBtn').addEventListener('click', registerPasskey);
+    if ($('passkeyList')) {
+      $('passkeyList').addEventListener('click', async event => {
+        const btn = event.target.closest('[data-revoke-passkey]');
+        if (!btn) return;
+        const id = btn.dataset.revokePasskey;
+        if (!await confirmAction('Revoke this passkey? This device will no longer be able to sign in with fingerprint.', btn)) return;
+        try {
+          await api(`/api/admin/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          toast('Passkey revoked.');
+          await loadPasskeys();
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      });
     }
 
     $('loginForm').addEventListener('submit', async event => {
@@ -1050,8 +1236,9 @@
         const result = await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ token: $('adminToken').value }) });
         csrfToken = result.csrf || csrfToken;
         $('adminToken').value = '';
-        await enterConsole();
-        toast('Signed in.');
+        const ok = await enterConsole();
+        if (ok) toast('Signed in.');
+        else $('loginError').textContent = 'Login succeeded, but your browser did not retain the session cookie. Check cookie settings or reload.';
       } catch (err) {
         $('loginError').textContent = err.message;
       } finally {

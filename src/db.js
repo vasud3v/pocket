@@ -2278,6 +2278,72 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   return getFile(name);
 }
 
+function ensureAdminPasskeysTable() {
+  getDb().exec(`
+    CREATE TABLE IF NOT EXISTS admin_passkeys (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL DEFAULT 'Device',
+      public_key TEXT NOT NULL,
+      counter INTEGER NOT NULL DEFAULT 0,
+      device_type TEXT,
+      backed_up INTEGER NOT NULL DEFAULT 0,
+      transports TEXT NOT NULL DEFAULT '[]',
+      created_by TEXT,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER
+    );
+  `);
+}
+
+function parsePasskeyRow(row) {
+  if (!row) return null;
+  let transports = [];
+  try { transports = JSON.parse(row.transports || '[]'); } catch { transports = []; }
+  return { ...row, backed_up: Boolean(row.backed_up), transports: Array.isArray(transports) ? transports : [] };
+}
+
+function listAdminPasskeys() {
+  ensureAdminPasskeysTable();
+  return getDb().prepare('SELECT * FROM admin_passkeys ORDER BY created_at DESC').all().map(parsePasskeyRow);
+}
+
+function getAdminPasskey(id) {
+  ensureAdminPasskeysTable();
+  return parsePasskeyRow(getDb().prepare('SELECT * FROM admin_passkeys WHERE id = ?').get(String(id)));
+}
+
+function saveAdminPasskey(row) {
+  ensureAdminPasskeysTable();
+  getDb().prepare(`
+    INSERT INTO admin_passkeys (id, label, public_key, counter, device_type, backed_up, transports, created_by, created_at, last_used_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET label = excluded.label, counter = excluded.counter
+  `).run(
+    String(row.id),
+    String(row.label || 'Device').slice(0, 60),
+    String(row.public_key),
+    Number(row.counter) || 0,
+    row.device_type || null,
+    row.backed_up ? 1 : 0,
+    JSON.stringify(Array.isArray(row.transports) ? row.transports : []),
+    row.created_by || null,
+    Number(row.created_at) || Date.now(),
+    row.last_used_at ? Number(row.last_used_at) : null,
+  );
+  return getAdminPasskey(row.id);
+}
+
+function updateAdminPasskeyCounter(id, counter, lastUsedAt = Date.now()) {
+  ensureAdminPasskeysTable();
+  return getDb().prepare('UPDATE admin_passkeys SET counter = ?, last_used_at = ? WHERE id = ?')
+    .run(Number(counter) || 0, Number(lastUsedAt) || Date.now(), String(id)).changes;
+}
+
+function deleteAdminPasskey(id) {
+  ensureAdminPasskeysTable();
+  return getDb().prepare('DELETE FROM admin_passkeys WHERE id = ?').run(String(id)).changes;
+}
+
   module.exports = {
   getDb, closeDb,
   createUser, findUserByName, findUserByEmail, findUserByHash, findUserById, setUserRole, setPassword,
@@ -2301,6 +2367,7 @@ function vaultSetFileVisibility(name, ownerHash, visibility) {
   findFileBySha256, jobsByBatch, jobStats,
   upsertNode, getNode, listNodes,
   addJournal, unresolvedJournal, resolveJournal, journalStats,
+  listAdminPasskeys, getAdminPasskey, saveAdminPasskey, updateAdminPasskeyCounter, deleteAdminPasskey,
   adminQuery, adminCount, adminDelete, adminUpdate,
   vaultPlans, vaultMembership, vaultSetMembership, vaultCreateItem, vaultGetItem,
   vaultGetItemLiveBySource, vaultListItems, vaultUpdateItem, vaultCreateTransfer, vaultGetTransfer,

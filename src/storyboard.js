@@ -979,7 +979,7 @@ async function handleMeta(req, res) {
   if (process.env.DISCORD_STORYBOARDS !== '0' && NAME_RE.test(name)) {
     const discMeta = await require('./storyboardDiscord').loadStoryboardMeta(name).catch(() => null);
     if (discMeta) {
-      res.setHeader('Cache-Control', 'private, max-age=60');
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
       return res.status(200).json(discMeta);
     }
   }
@@ -998,10 +998,48 @@ async function handleMeta(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     return res.status(202).json({ ready: false, status: 'pending' });
   }
-  // The sheet URLs carry the version, so a ready meta is stable; a short
-  // private cache avoids a repeat JSON round trip without delaying deletes.
-  res.setHeader('Cache-Control', 'private, max-age=60');
+  // The sheet URLs carry the version, so a ready meta is stable and safe to
+  // cache at the edge for public media (requirePublicMedia already guards private).
+  res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
   return res.status(200).json(publicMeta(result.meta));
+}
+
+async function proxyDiscordSheet(res, req, name, index, versionHint) {
+  const ver = String(versionHint || 'v1');
+  const etag = `"sb-${name}-${ver}-${index}"`;
+  const memKey = `${name}:${index}`;
+  const cached = sheetMem.get(memKey);
+  if (cached && cached.length) {
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    if (req.headers['if-none-match'] === etag) { res.status(304).end(); return true; }
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Content-Length', String(cached.length));
+    res.status(200).end(cached);
+    return true;
+  }
+  const discUrl = await require('./storyboardDiscord').resolveSheetUrl(name, index).catch(() => null);
+  if (!discUrl || !/^https?:\/\//i.test(discUrl)) return false;
+  try {
+    const upstream = await fetch(discUrl);
+    if (upstream.ok) {
+      const ab = await upstream.arrayBuffer();
+      const buf = Buffer.from(ab);
+      if (buf.length > 0 && buf.length <= 2 * 1024 * 1024) {
+        rememberSheet(name, index, buf);
+        res.setHeader('ETag', etag);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        if (req.headers['if-none-match'] === etag) { res.status(304).end(); return true; }
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Content-Length', String(buf.length));
+        res.status(200).end(buf);
+        return true;
+      }
+    }
+  } catch { /* fall back to redirect below */ }
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.redirect(302, discUrl);
+  return true;
 }
 
 async function handleSheet(req, res) {
@@ -1010,13 +1048,10 @@ async function handleSheet(req, res) {
   if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
   const meta = await loadMeta(name);
   const index = Math.max(0, Math.floor(Number((req.query || {}).i) || 0));
+  const versionHint = String((req.query || {}).v || (meta && meta.version) || 'v1');
   if (!meta) {
     if (process.env.DISCORD_STORYBOARDS !== '0') {
-      const discUrl = await require('./storyboardDiscord').resolveSheetUrl(name, index).catch(() => null);
-      if (discUrl && /^https?:\/\//i.test(discUrl)) {
-        res.setHeader('Cache-Control', 'private, max-age=300');
-        return res.redirect(302, discUrl);
-      }
+      if (await proxyDiscordSheet(res, req, name, index, versionHint)) return;
     }
     return res.status(404).type('text/plain').send('Not found.');
   }
@@ -1024,11 +1059,7 @@ async function handleSheet(req, res) {
   const buf = await loadSheet(name, meta, index);
   if (!buf) {
     if (process.env.DISCORD_STORYBOARDS !== '0') {
-      const discUrl = await require('./storyboardDiscord').resolveSheetUrl(name, index).catch(() => null);
-      if (discUrl && /^https?:\/\//i.test(discUrl)) {
-        res.setHeader('Cache-Control', 'private, max-age=300');
-        return res.redirect(302, discUrl);
-      }
+      if (await proxyDiscordSheet(res, req, name, index, versionHint)) return;
     }
     return res.status(404).type('text/plain').send('Not found.');
   }

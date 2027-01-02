@@ -110,6 +110,7 @@ function registerSubtitles(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
       return res.json({ query: q, results: [] });
     }
     const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 20));
+    const offset = Math.max(0, Math.min(500, Number(req.query.offset) || 0));
     const scope = String(req.query.scope || '').toLowerCase();
     const ownerHash = (scope === 'mine' || scope === 'vault')
       ? (req.user && req.user.userhash ? req.user.userhash : '__none__')
@@ -117,11 +118,13 @@ function registerSubtitles(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
     if (ownerHash === '__none__') {
       return res.status(401).json({ error: 'Sign in to search your Vault transcripts.' });
     }
-    const rows = await store.searchSubtitles(q, {
+    const allRows = await store.searchSubtitles(q, {
       ownerHash,
       publicOnly: !ownerHash,
-      limit,
+      limit: Math.min(550, offset + limit + 1),
     });
+    const hasMore = allRows.length > offset + limit;
+    const rows = allRows.slice(offset, offset + limit);
     const results = rows.map(r => {
       const hit = vtt.findSnippetAndTimestamp(r.vtt_content || '', q);
       const isVault = (r.visibility || 'public') !== 'public';
@@ -139,7 +142,16 @@ function registerSubtitles(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
       };
     });
     res.setHeader('Cache-Control', 'private, max-age=15');
-    return res.json({ query: q, results });
+    return res.json({
+      query: q,
+      results,
+      pagination: {
+        limit,
+        offset,
+        hasMore,
+        nextOffset: offset + results.length,
+      },
+    });
   }));
 
   // List available subtitle tracks for a video

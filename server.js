@@ -445,7 +445,7 @@ app.get('/api/config', asyncRoute(async (req, res) => {
     res.setHeader('X-MewPocket-Cache', 'miss');
     return res.send(configCache.anonJson);
   }
-  res.json(payload);
+  return sendMaybeGzipJson(req, res, payload);
 }));
 
 // Internal endpoint used by node workers after a successful Discord write.
@@ -622,7 +622,10 @@ app.get('/api/files/search', asyncRoute(async (req, res) => {
   const storage = String(req.query.storage || '').trim().toLowerCase();
   const status = String(req.query.status || '').trim().toLowerCase();
   const sort = String(req.query.sort || 'newest').trim().toLowerCase();
-  const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 100));
+  const limitRaw = parseInt(req.query.limit, 10);
+  const limit = Math.max(1, Math.min(200, Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 24));
+  const offsetRaw = parseInt(req.query.offset, 10);
+  const offset = Math.max(0, Number.isFinite(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0);
 
   let files = [];
   try {
@@ -655,7 +658,25 @@ app.get('/api/files/search', asyncRoute(async (req, res) => {
   else if (sort === 'oldest') filtered.sort((a, b) => (Number(a.uploaded_at) || 0) - (Number(b.uploaded_at) || 0));
   else filtered.sort((a, b) => (Number(b.uploaded_at) || 0) - (Number(a.uploaded_at) || 0));
 
-  return res.json({ ok: true, total: filtered.length, items: filtered.slice(0, limit) });
+  const items = filtered.slice(offset, offset + limit);
+  const total = filtered.length;
+  const hasMore = offset + items.length < total;
+  const page = Math.floor(offset / limit) + 1;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  return res.json({
+    ok: true,
+    total,
+    items,
+    pagination: {
+      limit,
+      offset,
+      page,
+      totalPages,
+      total,
+      hasMore,
+      nextOffset: offset + items.length,
+    },
+  });
 }));
 
 // Seek-bar hover storyboards: JSON metadata (202 while the sheet is being
@@ -1171,7 +1192,8 @@ app.get('/api/jobs/:id', asyncRoute(async (req, res) => {
 // switching between My files, Albums, and Settings renders in ~15 ms instead
 // of re-running sequential Supabase round-trips every click.
 const dashboardCache = new Map();
-const DASHBOARD_CACHE_TTL_MS = 10 * 1000;
+const zlib = require('zlib');
+const DASHBOARD_CACHE_TTL_MS = 60 * 1000;
 function invalidateDerivedCaches() {
   dashboardCache.clear();
   albumCache.clear();
@@ -1214,7 +1236,7 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
     if (cached) {
       res.setHeader('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
       res.setHeader('X-Mew-Cache', 'hit');
-      return res.json(cached);
+      return sendMaybeGzipJson(req, res, cached);
     }
   }
   const owner = req.user.userhash;
@@ -1290,6 +1312,22 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
     fileCount: Number(counts && counts[album.short]) || 0,
   }));
   const totalFiles = Number(stats.files) || 0;
+  let paginationTotal = totalFiles;
+  if (q) {
+    if (!hasMore) {
+      paginationTotal = offset + libraryFiles.length;
+    } else if (typeof db.filesByOwnerPage === 'function') {
+      try {
+        const allMatches = await db.filesByOwnerPage(owner, { limit: 1000, offset: 0, q });
+        const filteredMatches = (Array.isArray(allMatches) ? allMatches : []).filter(file => !file.vault_item_id);
+        paginationTotal = Math.max(offset + libraryFiles.length + 1, filteredMatches.length);
+      } catch {
+        paginationTotal = offset + libraryFiles.length + 1;
+      }
+    }
+  }
+  const page = Math.floor(offset / limit) + 1;
+  const totalPages = Math.max(1, Math.ceil(paginationTotal / limit));
   const payload = {
     user: { username: req.user.username, role: req.user.role || 'user', userhash: req.user.userhash },
     files: libraryFiles.map(file => ({
@@ -1312,7 +1350,10 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
     pagination: {
       limit,
       offset,
-      total: totalFiles,
+      page,
+      totalPages,
+      total: paginationTotal,
+      filtered: Boolean(q),
       hasMore,
       nextOffset: offset + libraryFiles.length,
     },
@@ -1321,12 +1362,29 @@ app.get('/api/dashboard', asyncRoute(async (req, res) => {
   writeDashboardCache(cacheKey, payload);
   res.setHeader('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
   res.setHeader('X-Mew-Cache', 'miss');
-  res.json(payload);
+  return sendMaybeGzipJson(req, res, payload);
 }));
 
 const albumCache = new Map();
-const ALBUM_CACHE_TTL_MS = 15 * 1000;
+const ALBUM_CACHE_TTL_MS = 120 * 1000;
 const ALBUM_CACHE_MAX = 200;
+const albumInFlight = new Set();
+
+function sendMaybeGzipJson(req, res, payload) {
+  const raw = Buffer.from(JSON.stringify(payload));
+  const ae = String((req.headers && req.headers['accept-encoding']) || '');
+  if (raw.length > 2048 && ae.includes('gzip') && !res.getHeader('Content-Encoding')) {
+    try {
+      const gz = zlib.gzipSync(raw, { level: 4 });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(gz.length));
+      return res.end(gz);
+    } catch { /* fallback to plain json */ }
+  }
+  return res.json(payload);
+}
 // Background upload jobs finish after their HTTP request returned, so hook
 // their completion into the same cache invalidation as synchronous writes.
 jobs.setOnFileCommitted(() => invalidateDerivedCaches());
@@ -1338,9 +1396,9 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
   if (req.query.fresh !== '1') {
     const hit = albumCache.get(cacheKey);
     if (hit && hit.expiresAt > Date.now()) {
-      res.setHeader('Cache-Control', 'private, no-cache');
+      res.setHeader('Cache-Control', 'private, max-age=30, stale-while-revalidate=120');
       res.setHeader('X-Mew-Cache', 'hit');
-      return res.json(hit.payload);
+      return sendMaybeGzipJson(req, res, hit.payload);
     }
     if (hit) albumCache.delete(cacheKey);
   }
@@ -1390,9 +1448,9 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
   while (albumCache.size > ALBUM_CACHE_MAX) {
     albumCache.delete(albumCache.keys().next().value);
   }
-  res.setHeader('Cache-Control', 'private, no-cache');
+  res.setHeader('Cache-Control', 'private, max-age=30, stale-while-revalidate=120');
   res.setHeader('X-Mew-Cache', 'miss');
-  res.json(payload);
+  return sendMaybeGzipJson(req, res, payload);
 }));
 
 /* -------------------------- hub / spoke routing ------------------------- */
@@ -1552,7 +1610,11 @@ function localApiUpload(req, res) {
   api.handleApi(req, res).catch(err => {
     console.error('api error:', err);
     if (res.headersSent) return;
-    if (isDbUnavailable(err)) return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+    if (isDbUnavailable(err)) {
+      res.setHeader('Retry-After', '15');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+    }
     res.status(500).type('text/plain; charset=utf-8').send('Something went wrong. Please try again.');
   });
 }
@@ -1760,7 +1822,7 @@ ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/subtitles-ui.js?v=5" defer></script>
 <script src="/upscaler.js?v=2" defer></script>
 <script src="/watch-bar.js?v=5" defer></script>
-<script src="/recommendations.js?v=8" defer></script>
+<script src="/recommendations.js?v=10" defer></script>
 <script src="/watch-cinema.js?v=2" defer></script>
 <script src="/player-init.js?v=22" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
@@ -2321,7 +2383,11 @@ function localLitterboxUpload(req, res) {
   litterboxUpload(req, res).catch(err => {
     console.error('litterbox error:', err);
     if (res.headersSent) return;
-    if (isDbUnavailable(err)) return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+    if (isDbUnavailable(err)) {
+      res.setHeader('Retry-After', '15');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+    }
     res.status(500).type('text/plain; charset=utf-8').send('Something went wrong. Please try again.');
   });
 }
@@ -2408,6 +2474,9 @@ function notFound(req, res) {
   }
   res.status(404).type('text/plain; charset=utf-8').send('Not found.');
 }
+if (process.env.NODE_ENV !== 'production') {
+  app.get('/_preview/503', (req, res) => sendServiceUnavailable(req, res, { retryAfterSec: 15 }));
+}
 app.use(notFound);
 
 // Any rejected async route/session middleware lands here instead of hanging.
@@ -2416,11 +2485,400 @@ function isDbUnavailable(err) {
   return /fetch failed|econn|enotfound|eai_again|timeout|network|socket|supabase|postgrest|cloudflare|530|521|522|523|524/.test(msg)
     || [502,503,504].includes(Number(err && err.status));
 }
+function sendServiceUnavailable(req, res, { retryAfterSec = 15 } = {}) {
+  const retry = Math.max(5, Math.min(120, Math.round(Number(retryAfterSec) || 15)));
+  res.setHeader('Retry-After', String(retry));
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const accept = String((req && req.headers && req.headers.accept) || '');
+  const urlPath = String((req && (req.path || req.originalUrl)) || '');
+  const isApi = urlPath.startsWith('/api/') || urlPath.endsWith('.php') || (accept.includes('application/json') && !accept.includes('text/html'));
+  if (isApi) {
+    return res.status(503).json({
+      error: 'Service temporarily unavailable. Please try again in a moment.',
+      retryAfter: retry,
+    });
+  }
+  if (!accept.includes('text/html')) {
+    return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+  }
+  const initialMood = (req && req.query && String(req.query.mood || '').toLowerCase() === 'sleep') ? 'sleep' : 'reconnect';
+  const heroAsset = initialMood === 'sleep' ? '/assets/mew-sleeping.webp?v=2' : '/assets/mew-reconnecting.webp?v=2';
+  const heroAlt = initialMood === 'sleep'
+    ? 'Mew sleeping peacefully inside a plum stitched pocket surrounded by sakura petals'
+    : 'Mew wearing round glasses connecting two glowing star-shaped plugs inside a plum stitched pocket';
+  const nonce = crypto.randomBytes(16).toString('base64');
+  res.setHeader(
+    'Content-Security-Policy',
+    `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'`,
+  );
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#140c1e">
+<meta name="robots" content="noindex">
+<title>Mew is reconnecting · MewPocket</title>
+<style>
+:root{
+  --bg:#0e0816;
+  --bg-top:#261334;
+  --bg-accent:#3a1738;
+  --card:rgba(24,15,34,0.82);
+  --card-edge:rgba(249,168,212,0.16);
+  --text:#fdf7fc;
+  --muted:rgba(246,232,244,0.70);
+  --subtle:rgba(246,232,244,0.48);
+  --accent:#f472b6;
+  --accent-2:#f9a8d4;
+  --accent-ink:#210c1f;
+  --pill-bg:rgba(244,114,182,0.14);
+  --pill-border:rgba(244,114,182,0.34);
+  --track:rgba(255,255,255,0.10);
+  --ghost-bg:rgba(255,255,255,0.06);
+  --ghost-border:rgba(255,255,255,0.14);
+  --ghost-hover:rgba(255,255,255,0.12);
+  --shadow:0 32px 90px rgba(0,0,0,0.58),0 0 0 1px rgba(255,255,255,0.04) inset;
+  --art-bg:radial-gradient(circle at 50% 48%,#2b1838 0%,#160e20 72%);
+}
+@media (prefers-color-scheme:light){
+  :root{
+    --bg:#fcf5fa;
+    --bg-top:#f6dcf0;
+    --bg-accent:#fde6f2;
+    --card:rgba(255,255,255,0.92);
+    --card-edge:rgba(165,77,128,0.18);
+    --text:#2b1530;
+    --muted:rgba(43,21,48,0.72);
+    --subtle:rgba(43,21,48,0.50);
+    --accent:#c04c8c;
+    --accent-2:#d96aa8;
+    --accent-ink:#fff;
+    --pill-bg:rgba(192,76,140,0.10);
+    --pill-border:rgba(192,76,140,0.28);
+    --track:rgba(43,21,48,0.10);
+    --ghost-bg:rgba(43,21,48,0.04);
+    --ghost-border:rgba(43,21,48,0.14);
+    --ghost-hover:rgba(43,21,48,0.09);
+    --shadow:0 28px 70px rgba(102,64,110,0.16),0 0 0 1px rgba(255,255,255,0.8) inset;
+    --art-bg:radial-gradient(circle at 50% 48%,#2b1838 0%,#160e20 72%);
+  }
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;min-height:100dvh;padding:24px 16px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+  color:var(--text);
+  background:
+    radial-gradient(760px 520px at 18% 12%,var(--bg-accent) 0%,transparent 65%),
+    radial-gradient(880px 600px at 82% -8%,var(--bg-top) 0%,transparent 68%),
+    var(--bg);
+  overflow-x:hidden;
+}
+/* Floating ambient sakura petals */
+.petals{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0}
+.petal{
+  position:absolute;top:-40px;width:18px;height:18px;opacity:0.28;
+  background:radial-gradient(circle at 35% 35%,#ffd6ea,#f472b6);
+  border-radius:70% 10% 70% 10%;
+  animation:drift linear infinite;
+}
+.petal:nth-child(1){left:8%;width:14px;height:14px;animation-duration:18s;animation-delay:-2s}
+.petal:nth-child(2){left:24%;width:20px;height:20px;animation-duration:23s;animation-delay:-9s;opacity:.22}
+.petal:nth-child(3){left:56%;width:12px;height:12px;animation-duration:16s;animation-delay:-5s}
+.petal:nth-child(4){left:78%;width:16px;height:16px;animation-duration:21s;animation-delay:-12s;opacity:.24}
+.petal:nth-child(5){left:91%;width:13px;height:13px;animation-duration:19s;animation-delay:-1s}
+@keyframes drift{
+  0%{transform:translate3d(0,-5vh,0) rotate(0deg)}
+  50%{transform:translate3d(26px,50vh,0) rotate(140deg)}
+  100%{transform:translate3d(-18px,110vh,0) rotate(300deg)}
+}
+.shell{position:relative;z-index:1;width:min(860px,100%);display:flex;flex-direction:column;gap:14px}
+.topbar{
+  display:flex;align-items:center;justify-content:space-between;padding:0 6px;
+}
+.brand{
+  display:inline-flex;align-items:center;gap:9px;
+  color:var(--text);font-size:15.5px;font-weight:750;text-decoration:none;letter-spacing:-0.015em;
+}
+.brand img{width:26px;height:26px;display:block;filter:drop-shadow(0 2px 8px rgba(244,114,182,.35))}
+.pill{
+  display:inline-flex;align-items:center;gap:8px;
+  padding:5px 12px;border-radius:999px;
+  background:var(--pill-bg);border:1px solid var(--pill-border);
+  color:var(--accent);font-size:12px;font-weight:650;letter-spacing:0.01em;
+}
+.dot{
+  width:7px;height:7px;border-radius:50%;background:var(--accent);
+  box-shadow:0 0 10px var(--accent);
+  animation:pulse 1.5s ease-in-out infinite;
+}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.78)}}
+.card{
+  display:grid;
+  grid-template-columns:minmax(0,320px) minmax(0,1fr);
+  gap:32px;
+  align-items:center;
+  padding:32px;
+  border-radius:28px;
+  background:var(--card);
+  border:1px solid var(--card-edge);
+  box-shadow:var(--shadow);
+  -webkit-backdrop-filter:blur(22px) saturate(140%);
+  backdrop-filter:blur(22px) saturate(140%);
+}
+/* Hero Mew artwork stage */
+.art-stage{
+  position:relative;
+  aspect-ratio:1/1;
+  border-radius:24px;
+  background:var(--art-bg);
+  overflow:hidden;
+  border:1px solid rgba(249,168,212,0.22);
+  box-shadow:0 20px 50px rgba(0,0,0,0.42),0 0 60px rgba(244,114,182,0.14);
+  display:grid;
+  place-items:center;
+}
+.art-glow{
+  position:absolute;inset:-20%;pointer-events:none;
+  background:radial-gradient(circle at 50% 52%,rgba(244,114,182,0.24) 0%,transparent 62%);
+  animation:breathe 4s ease-in-out infinite;
+}
+@keyframes breathe{0%,100%{opacity:.7;transform:scale(.96)}50%{opacity:1;transform:scale(1.06)}}
+.art-img{
+  position:relative;z-index:1;
+  width:100%;height:100%;display:block;object-fit:cover;
+  border-radius:inherit;
+  animation:float 4.8s ease-in-out infinite;
+  user-select:none;-webkit-user-drag:none;
+}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+.sparkle{
+  position:absolute;z-index:2;width:10px;height:10px;pointer-events:none;
+  background:#ffe3f0;
+  clip-path:polygon(50% 0%,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0% 50%,38% 38%);
+  filter:drop-shadow(0 0 6px #f472b6);
+  animation:twinkle 2.8s ease-in-out infinite;
+}
+.sparkle.s1{top:14%;left:14%;width:11px;height:11px;animation-delay:0s}
+.sparkle.s2{top:20%;right:12%;width:8px;height:8px;animation-delay:0.9s}
+.sparkle.s3{bottom:16%;left:12%;width:7px;height:7px;animation-delay:1.6s}
+@keyframes twinkle{0%,100%{opacity:.35;transform:scale(.8) rotate(0deg)}50%{opacity:1;transform:scale(1.15) rotate(12deg)}}
+
+/* Content column */
+.content{display:flex;flex-direction:column;gap:0;text-align:left}
+.eyebrow{
+  display:inline-flex;align-items:center;gap:6px;
+  color:var(--accent-2);font-size:12px;font-weight:700;
+  letter-spacing:0.06em;text-transform:uppercase;margin-bottom:10px;
+}
+h1{
+  margin:0 0 12px;
+  font-size:clamp(26px,3.6vw,34px);
+  font-weight:800;line-height:1.12;letter-spacing:-0.025em;
+}
+.desc{
+  margin:0 0 22px;color:var(--muted);font-size:15px;line-height:1.6;max-width:44ch;
+}
+.progress-card{
+  padding:14px 16px;border-radius:16px;
+  background:rgba(255,255,255,0.035);
+  border:1px solid var(--ghost-border);
+  margin-bottom:22px;
+}
+@media (prefers-color-scheme:light){
+  .progress-card{background:rgba(165,77,128,0.045)}
+}
+.progress-meta{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin-bottom:9px;font-size:13px;font-variant-numeric:tabular-nums;
+}
+.progress-label{color:var(--text);font-weight:600}
+.progress-secs{color:var(--accent);font-weight:700}
+.bar{
+  height:7px;width:100%;border-radius:999px;background:var(--track);overflow:hidden;
+}
+.bar-fill{
+  height:100%;width:100%;border-radius:inherit;
+  background:linear-gradient(90deg,var(--accent) 0%,var(--accent-2) 100%);
+  box-shadow:0 0 14px rgba(244,114,182,0.5);
+  transform-origin:left center;
+  transition:transform .9s linear;
+}
+.actions{display:flex;flex-wrap:wrap;gap:10px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  min-height:44px;padding:0 20px;border:0;border-radius:13px;
+  font:inherit;font-size:14px;font-weight:700;text-decoration:none;cursor:pointer;
+  transition:transform .12s ease,background-color .16s ease,box-shadow .16s ease,border-color .16s ease;
+}
+.btn:active{transform:scale(.97)}
+.btn:focus-visible{outline:2px solid var(--accent-2);outline-offset:2px}
+.btn-primary{
+  background:linear-gradient(135deg,var(--accent) 0%,var(--accent-2) 100%);
+  color:var(--accent-ink);
+  box-shadow:0 8px 24px rgba(244,114,182,0.34);
+}
+.btn-primary:hover{box-shadow:0 10px 30px rgba(244,114,182,0.48);transform:translateY(-1px)}
+.btn-primary:disabled{opacity:.65;cursor:wait;transform:none}
+.btn-ghost{
+  background:var(--ghost-bg);color:var(--text);border:1px solid var(--ghost-border);
+}
+.btn-ghost:hover{background:var(--ghost-hover);border-color:rgba(249,168,212,0.32)}
+.mood-row{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;
+  padding:0 6px;color:var(--subtle);font-size:12px;
+}
+.mood-switch{
+  display:inline-flex;align-items:center;gap:6px;
+  color:var(--subtle);text-decoration:none;
+}
+.mood-btn{
+  appearance:none;border:1px solid var(--ghost-border);background:var(--ghost-bg);
+  color:var(--muted);border-radius:999px;padding:4px 10px;
+  font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;
+  transition:background-color .14s,color .14s,border-color .14s;
+}
+.mood-btn:hover,.mood-btn.is-active{
+  background:var(--pill-bg);border-color:var(--pill-border);color:var(--accent);
+}
+@media (max-width:720px){
+  .card{grid-template-columns:1fr;gap:22px;padding:22px;border-radius:24px}
+  .art-stage{max-width:250px;width:100%;margin:0 auto;border-radius:20px}
+  .content{text-align:center;align-items:center}
+  .desc{max-width:36ch}
+  .progress-card{width:100%}
+  .actions{width:100%;flex-direction:column}
+  .btn{width:100%}
+}
+@media (prefers-reduced-motion:reduce){
+  .petal,.dot,.art-glow,.art-img,.sparkle{animation:none}
+  .bar-fill,.btn{transition:none}
+}
+</style>
+</head>
+<body>
+<div class="petals" aria-hidden="true">
+  <span class="petal"></span><span class="petal"></span><span class="petal"></span><span class="petal"></span><span class="petal"></span>
+</div>
+<div class="shell">
+  <header class="topbar">
+    <a class="brand" href="/"><img src="/assets/mewpocket.svg?v=2" alt=""><span>MewPocket</span></a>
+    <span class="pill"><span class="dot" aria-hidden="true"></span><span>503 · Reconnecting</span></span>
+  </header>
+
+  <main class="card" role="status" aria-live="polite">
+    <div class="art-stage">
+      <div class="art-glow" aria-hidden="true"></div>
+      <span class="sparkle s1" aria-hidden="true"></span>
+      <span class="sparkle s2" aria-hidden="true"></span>
+      <span class="sparkle s3" aria-hidden="true"></span>
+      <img class="art-img" id="mewArt" src="${heroAsset}" alt="${heroAlt}" width="640" height="640">
+    </div>
+
+    <div class="content">
+      <div class="eyebrow">Quick breather</div>
+      <h1 id="headline">${initialMood === 'sleep' ? 'Mew is watching over your pocket' : 'Mew is plugging things back in'}</h1>
+      <p class="desc" id="desc">${initialMood === 'sleep'
+        ? 'The database is taking a little extra nap. Everything in your pocket is safe — we’ll wake you right up as soon as it’s back.'
+        : 'Our database is taking a quick breather while we reconnect. Your files are safe and this page will reload automatically.'}</p>
+
+      <div class="progress-card">
+        <div class="progress-meta">
+          <span class="progress-label" id="timerLabel">Auto-retrying shortly</span>
+          <span class="progress-secs" id="secs">${retry}s</span>
+        </div>
+        <div class="bar" aria-hidden="true"><div class="bar-fill" id="barFill"></div></div>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="retryBtn">Try again now</button>
+        <a class="btn btn-ghost" href="/status.html">System status</a>
+      </div>
+    </div>
+  </main>
+
+  <footer class="mood-row">
+    <span>HTTP 503 · Service Unavailable</span>
+    <div class="mood-switch" aria-label="Mascot mood">
+      <button type="button" class="mood-btn${initialMood === 'reconnect' ? ' is-active' : ''}" data-mood="reconnect">Tinkering Mew</button>
+      <button type="button" class="mood-btn${initialMood === 'sleep' ? ' is-active' : ''}" data-mood="sleep">Sleepy Mew</button>
+    </div>
+  </footer>
+</div>
+
+<script nonce="${nonce}">
+(function(){
+  var BASE=${retry};
+  var KEY='mwp_503_attempt';
+  var attempt=0;
+  try{attempt=Math.min(4,Math.max(0,Number(sessionStorage.getItem(KEY)||'0')));}catch(e){}
+  var steps=[BASE,Math.min(60,BASE+10),Math.min(60,BASE+25),60];
+  var total=steps[Math.min(attempt,steps.length-1)];
+  var left=total;
+  var barFill=document.getElementById('barFill');
+  var secs=document.getElementById('secs');
+  var timerLabel=document.getElementById('timerLabel');
+  var btn=document.getElementById('retryBtn');
+  var art=document.getElementById('mewArt');
+  var headline=document.getElementById('headline');
+  var desc=document.getElementById('desc');
+  var moodBtns=document.querySelectorAll('.mood-btn');
+
+  function setMood(mood){
+    var isSleep=mood==='sleep';
+    if(art){
+      art.src=isSleep?'/assets/mew-sleeping.webp?v=2':'/assets/mew-reconnecting.webp?v=2';
+      art.alt=isSleep
+        ?'Mew sleeping peacefully inside a plum stitched pocket surrounded by sakura petals'
+        :'Mew wearing round glasses connecting two glowing star-shaped plugs inside a plum stitched pocket';
+    }
+    if(headline)headline.textContent=isSleep?'Mew is watching over your pocket':'Mew is plugging things back in';
+    if(desc)desc.textContent=isSleep
+      ?'The database is taking a little extra nap. Everything in your pocket is safe — we’ll wake you right up as soon as it’s back.'
+      :'Our database is taking a quick breather while we reconnect. Your files are safe and this page will reload automatically.';
+    for(var i=0;i<moodBtns.length;i++){
+      moodBtns[i].classList.toggle('is-active',moodBtns[i].getAttribute('data-mood')===mood);
+    }
+  }
+  if(attempt>=2)setMood('sleep');
+  for(var i=0;i<moodBtns.length;i++){
+    moodBtns[i].addEventListener('click',function(){setMood(this.getAttribute('data-mood'));});
+  }
+
+  function paint(){
+    if(secs)secs.textContent=Math.max(0,left)+'s';
+    if(barFill)barFill.style.transform='scaleX('+Math.max(0,left)/total+')';
+  }
+  function reload(manual){
+    try{sessionStorage.setItem(KEY,String(manual?0:attempt+1));}catch(e){}
+    if(timerLabel)timerLabel.textContent='Reconnecting now…';
+    if(secs)secs.textContent='0s';
+    if(barFill)barFill.style.transform='scaleX(0)';
+    if(btn){btn.disabled=true;btn.textContent='Reconnecting…';}
+    window.location.reload();
+  }
+  if(btn)btn.addEventListener('click',function(){reload(true);});
+  paint();
+  var iv=setInterval(function(){
+    left-=1;
+    paint();
+    if(left<=0){clearInterval(iv);reload(false);}
+  },1000);
+})();
+</script>
+</body>
+</html>`;
+  return res.status(503).type('html').send(html);
+}
+
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   console.error('request failed:', err);
   if (res.headersSent) return next(err);
   if (isDbUnavailable(err)) {
-    return res.status(503).type('text/plain; charset=utf-8').send('Service temporarily unavailable. Please try again in a moment.');
+    return sendServiceUnavailable(req, res, { retryAfterSec: 15 });
   }
   res.status(500).type('text/plain; charset=utf-8').send('Something went wrong. Please try again.');
 });

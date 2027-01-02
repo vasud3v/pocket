@@ -12,6 +12,7 @@ const express = require('express');
 const db = require('./dbAdapter');
 const adminAuth = require('./adminAuth');
 const adminSecurity = require('./adminSecurity');
+const adminPasskey = require('./adminPasskey');
 const runtimeFlags = require('./runtimeFlags');
 const { getStorage } = require('./storage');
 const mediaCache = require('./mediaCache');
@@ -305,24 +306,86 @@ function register(app) {
   app.use('/api/admin', adminSecurity.securityHeaders);
   app.use('/api/admin', adminSecurity.ipGuard);
 
-  app.get('/api/admin/status', (req, res) => {
+  app.get('/api/admin/status', asyncRoute(async (req, res) => {
     const authenticated = adminAuth.isAdmin(req);
     const byAccount = Boolean(req.user && req.user.role === 'admin');
+    let passkeyCount = 0;
+    if (typeof db.listAdminPasskeys === 'function') {
+      try {
+        const list = await db.listAdminPasskeys();
+        passkeyCount = Array.isArray(list) ? list.length : 0;
+      } catch { passkeyCount = 0; }
+    }
     res.json({
       enabled: adminAuth.adminEnabled(),
       authenticated,
-      method: authenticated ? (byAccount ? 'account' : 'token') : null,
+      method: authenticated ? (req.adminMethod || (byAccount ? 'account' : 'token')) : null,
       username: byAccount ? req.user.username : null,
-      tokenEnabled: adminAuth.tokenEnabled(),
+      tokenEnabled: adminAuth.tokenEnabled() && !(adminAuth.passkeyOnlyEnabled() && passkeyCount > 0),
+      passkeyOnly: adminAuth.passkeyOnlyEnabled() && passkeyCount > 0,
+      passkeyEnabled: typeof db.listAdminPasskeys === 'function',
+      passkeyCount,
       idleMinutes: Math.round(adminAuth.IDLE_MS / 60000),
       mfaConfigured: adminAuth.mfaConfigured(),
       mfaRequired: adminAuth.mfaRequired(),
       mfaSatisfied: adminAuth.mfaSatisfied(req),
       csrf: authenticated ? adminAuth.csrfFor(req) : null,
     });
-  });
+  }));
 
-  app.post('/api/admin/login', adminSecurity.originGuard, json, (req, res) => {
+  /* ----------------------- WebAuthn / Passkey login ----------------------- */
+
+  app.post('/api/admin/passkey/login/options', adminSecurity.originGuard, asyncRoute(async (req, res) => {
+    if (typeof db.listAdminPasskeys !== 'function') {
+      return res.status(503).json({ error: 'Passkey storage is not configured.' });
+    }
+    const list = await db.listAdminPasskeys();
+    if (!Array.isArray(list) || !list.length) {
+      return res.status(404).json({ error: 'No admin passkeys are registered yet. Sign in with ADMIN_TOKEN first.' });
+    }
+    const options = await adminPasskey.buildAuthenticationOptions(req, res, list);
+    res.json(options);
+  }));
+
+  app.post('/api/admin/passkey/login/verify', adminSecurity.originGuard, json, asyncRoute(async (req, res) => {
+    if (adminAuth.tooManyAttempts(req)) {
+      return res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
+    }
+    const body = req.body || {};
+    const credId = String(body.id || '').trim();
+    if (!credId) {
+      adminAuth.recordFailure(req);
+      return res.status(400).json({ error: 'Missing passkey credential ID.' });
+    }
+    const row = typeof db.getAdminPasskey === 'function' ? await db.getAdminPasskey(credId) : null;
+    if (!row) {
+      adminAuth.recordFailure(req);
+      record(req, 'admin.passkey.login.failed', { reason: 'unknown_credential' });
+      return res.status(401).json({ error: 'Unrecognized passkey.' });
+    }
+    try {
+      const result = await adminPasskey.verifyAuthentication(req, res, body, row);
+      if (typeof db.updateAdminPasskeyCounter === 'function') {
+        await db.updateAdminPasskeyCounter(row.id, result.newCounter, result.lastUsedAt);
+      }
+      adminAuth.clearAttempts(req);
+      adminAuth.issue(req, res, { byToken: true, byPasskey: true });
+      record(req, 'admin.passkey.login.success', { id: row.id, label: row.label });
+      res.json({ ok: true, csrf: adminAuth.csrfFor(req) });
+    } catch (err) {
+      adminAuth.recordFailure(req);
+      record(req, 'admin.passkey.login.failed', { reason: err.message });
+      res.status(err.status || 401).json({ error: err.message || 'Passkey sign-in failed.' });
+    }
+  }));
+
+  app.post('/api/admin/login', adminSecurity.originGuard, json, asyncRoute(async (req, res) => {
+    if (adminAuth.passkeyOnlyEnabled() && typeof db.listAdminPasskeys === 'function') {
+      const pks = await db.listAdminPasskeys().catch(() => []);
+      if (Array.isArray(pks) && pks.length > 0) {
+        return res.status(403).json({ error: 'Token sign-in is locked. Use your registered fingerprint / passkey.' });
+      }
+    }
     if (!adminAuth.tokenEnabled()) {
       return res.status(503).json({ error: 'Token sign-in is disabled. Sign in with an admin account instead.' });
     }
@@ -335,14 +398,14 @@ function register(app) {
       return res.status(401).json({ error: 'Incorrect admin token.' });
     }
     adminAuth.clearAttempts(req);
-    adminAuth.issue(req, res);
+    adminAuth.issue(req, res, { byToken: true });
     record(req, 'admin.login.success');
     res.json({ ok: true, csrf: adminAuth.csrfFor(req) });
-  });
+  }));
 
   app.post('/api/admin/logout', adminSecurity.originGuard, (req, res) => {
     record(req, 'admin.logout', { username: req.user && req.user.username });
-    adminAuth.clearCookie(res);
+    adminAuth.clearCookie(res, req);
     res.json({ ok: true });
   });
 
@@ -359,6 +422,53 @@ function register(app) {
   });
 
   app.use('/api/admin', protectedApi);
+
+  app.get('/api/admin/passkeys', asyncRoute(async (req, res) => {
+    if (typeof db.listAdminPasskeys !== 'function') return res.json({ passkeys: [] });
+    const rows = await db.listAdminPasskeys();
+    res.json({ passkeys: (rows || []).map(adminPasskey.sanitizePasskeyRow) });
+  }));
+
+  app.post('/api/admin/passkey/register/options', json, asyncRoute(async (req, res) => {
+    if (typeof db.listAdminPasskeys !== 'function') {
+      return res.status(503).json({ error: 'Passkey storage is not configured.' });
+    }
+    const existing = await db.listAdminPasskeys();
+    const crossPlatform = Boolean(req.body && req.body.crossPlatform);
+    const options = await adminPasskey.buildRegistrationOptions(req, res, existing, { crossPlatform });
+    res.json(options);
+  }));
+
+  app.post('/api/admin/passkey/register/verify', json, asyncRoute(async (req, res) => {
+    if (typeof db.saveAdminPasskey !== 'function') {
+      return res.status(503).json({ error: 'Passkey storage is not configured.' });
+    }
+    const body = req.body || {};
+    try {
+      const recordRow = await adminPasskey.verifyRegistration(req, res, body.response || body, body.label);
+      const saved = await db.saveAdminPasskey(recordRow);
+      record(req, 'admin.passkey.registered', { id: recordRow.id, label: recordRow.label });
+      res.status(201).json({ ok: true, passkey: adminPasskey.sanitizePasskeyRow(saved || recordRow) });
+    } catch (err) {
+      res.status(err.status || 400).json({ error: err.message || 'Could not register passkey.' });
+    }
+  }));
+
+  app.delete('/api/admin/passkeys/:id', asyncRoute(async (req, res) => {
+    if (typeof db.deleteAdminPasskey !== 'function') {
+      return res.status(503).json({ error: 'Passkey storage is not configured.' });
+    }
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'Passkey ID is required.' });
+    const existing = typeof db.listAdminPasskeys === 'function' ? await db.listAdminPasskeys() : [];
+    if ((adminAuth.passkeyOnlyEnabled() || !adminAuth.tokenEnabled()) && existing.length <= 1) {
+      return res.status(409).json({ error: 'Cannot remove the last passkey while passkey-only mode is active.' });
+    }
+    const removed = await db.deleteAdminPasskey(id);
+    if (!removed) return res.status(404).json({ error: 'Passkey not found.' });
+    record(req, 'admin.passkey.deleted', { id });
+    res.json({ ok: true });
+  }));
 
   app.get('/api/admin/overview', asyncRoute(async (req, res) => {
     const counts = {};

@@ -22,7 +22,12 @@ function allowedOrigins() {
 
 function originAllowed(value) {
   try {
-    return allowedOrigins().has(new URL(String(value)).origin);
+    const parsed = new URL(String(value));
+    if (allowedOrigins().has(parsed.origin)) return true;
+    if (process.env.NODE_ENV !== 'production' && parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }

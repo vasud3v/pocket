@@ -1364,7 +1364,7 @@
   }
 
   function renderLibrary() {
-    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>My files</h1><p>Files uploaded while you were signed in. Signed-out uploads do not appear here.</p></div><button class="button button-primary" type="button" data-open-library-upload aria-expanded="false" aria-controls="library-upload-panel">${icon('upload', true)} Upload a file</button></section><section class="library-upload-panel" id="library-upload-panel" aria-labelledby="library-upload-title" hidden><div class="library-upload-heading"><div><span class="eyebrow">ADD TO YOUR LIBRARY</span><h2 id="library-upload-title">Upload a file</h2><p>Files uploaded here are saved to your account. Up to ${formatBytes(MAX_UPLOAD_BYTES)} per file.</p></div><button class="button button-quiet button-small" id="library-upload-close" type="button">Close</button></div><label class="library-upload-dropzone" id="library-upload-dropzone" for="library-file-input"><input class="library-upload-input" id="library-file-input" type="file" multiple aria-describedby="library-upload-hint"><span class="library-upload-prompt">${icon('upload', true)} Choose a file or drop it here</span><span class="field-hint" id="library-upload-hint">The file will be added to your account library.</span><span class="library-upload-filename" id="library-upload-filename"></span></label><div class="upload-status" id="library-upload-status" role="status" aria-live="polite"></div><div class="progress-track" id="library-upload-progress" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" hidden><span id="library-upload-progress-bar"></span></div><div id="library-upload-result"></div></section><section class="metric-row" id="metrics"><div class="metric-card"><div class="metric-label">Files</div><div class="metric-value" id="file-count">—</div><div class="metric-foot" id="file-storage">Available in your library</div></div><div class="metric-card"><div class="metric-label">Albums</div><div class="metric-value" id="album-count">—</div><div class="metric-foot"><a href="/user/albums.php">View albums</a></div></div><div class="metric-card"><div class="metric-label">Sharing reminder</div><div class="metric-value metric-note">${icon('shield', true)} Link access</div><div class="metric-foot">Anyone with a link can open that file</div></div></section><section class="library-card"><div class="library-head"><div><h2>Your uploads</h2><p>Search, open, copy, or remove a file you own.</p></div><label class="search-label" for="file-search">Find a file<input class="search-box" id="file-search" type="search" placeholder="Search filenames" autocomplete="off"></label></div><div class="bulk-bar" id="file-bulk-bar" role="region" aria-label="Bulk file actions" hidden><label class="bulk-check"><input type="checkbox" id="file-select-all"><span>Select all</span></label><span class="bulk-count" id="file-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="file-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="file-bulk-delete" type="button" disabled>Delete selected</button></div><div class="table-labels" id="file-table-head" hidden><span class="select-cell" aria-hidden="true"></span><span>File</span><span>Size</span><span>Added</span><span class="actions-label">Actions</span></div><div class="file-list" id="file-list" aria-live="polite"><div class="loading-state" role="status">Loading your files…</div></div><p class="search-empty" id="file-search-empty" hidden>No files match that search. Try another filename.</p><div class="file-more-wrap" id="file-more-wrap" hidden><button class="button button-quiet button-small" type="button" id="file-load-more">Load more files</button><span class="muted" id="file-more-note"></span></div></section>`;
+    const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>My files</h1><p>Files uploaded while you were signed in. Signed-out uploads do not appear here.</p></div><button class="button button-primary" type="button" data-open-library-upload aria-expanded="false" aria-controls="library-upload-panel">${icon('upload', true)} Upload a file</button></section><section class="library-upload-panel" id="library-upload-panel" aria-labelledby="library-upload-title" hidden><div class="library-upload-heading"><div><span class="eyebrow">ADD TO YOUR LIBRARY</span><h2 id="library-upload-title">Upload a file</h2><p>Files uploaded here are saved to your account. Up to ${formatBytes(MAX_UPLOAD_BYTES)} per file.</p></div><button class="button button-quiet button-small" id="library-upload-close" type="button">Close</button></div><label class="library-upload-dropzone" id="library-upload-dropzone" for="library-file-input"><input class="library-upload-input" id="library-file-input" type="file" multiple aria-describedby="library-upload-hint"><span class="library-upload-prompt">${icon('upload', true)} Choose a file or drop it here</span><span class="field-hint" id="library-upload-hint">The file will be added to your account library.</span><span class="library-upload-filename" id="library-upload-filename"></span></label><div class="upload-status" id="library-upload-status" role="status" aria-live="polite"></div><div class="progress-track" id="library-upload-progress" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" hidden><span id="library-upload-progress-bar"></span></div><div id="library-upload-result"></div></section><section class="metric-row" id="metrics"><div class="metric-card"><div class="metric-label">Files</div><div class="metric-value" id="file-count">—</div><div class="metric-foot" id="file-storage">Available in your library</div></div><div class="metric-card"><div class="metric-label">Albums</div><div class="metric-value" id="album-count">—</div><div class="metric-foot"><a href="/user/albums.php">View albums</a></div></div><div class="metric-card"><div class="metric-label">Sharing reminder</div><div class="metric-value metric-note">${icon('shield', true)} Link access</div><div class="metric-foot">Anyone with a link can open that file</div></div></section><section class="library-card"><div class="library-head"><div><h2>Your uploads</h2><p>Search, open, copy, or remove a file you own.</p></div><label class="search-label" for="file-search">Find a file<input class="search-box" id="file-search" type="search" placeholder="Search filenames" autocomplete="off"></label></div><div class="bulk-bar" id="file-bulk-bar" role="region" aria-label="Bulk file actions" hidden><label class="bulk-check"><input type="checkbox" id="file-select-all"><span>Select all</span></label><span class="bulk-count" id="file-selected-count" aria-live="polite">0 selected</span><button class="bulk-clear" id="file-bulk-clear" type="button" disabled>Deselect all</button><button class="bulk-delete" id="file-bulk-delete" type="button" disabled>Delete selected</button></div><div class="table-labels" id="file-table-head" hidden><span class="select-cell" aria-hidden="true"></span><span>File</span><span>Size</span><span>Added</span><span class="actions-label">Actions</span></div><div class="file-list" id="file-list" aria-live="polite"><div class="loading-state" role="status">Loading your files…</div></div><p class="search-empty" id="file-search-empty" hidden>No files match that search. Try another filename.</p><nav class="file-pagination" id="file-pagination" aria-label="Files pagination" hidden></nav></section>`;
     return shell('library', content);
   }
 
@@ -1818,18 +1818,97 @@
   const LIBRARY_PAGE_SIZE = 60;
   let rowMediaObserver = null;
 
+  const LIBRARY_PAGE_SIZES = [12, 24, 48, 96];
+  const LIBRARY_PER_PAGE_KEY = 'mwp_files_per_page';
+  let libraryPage = 1;
+  let libraryPerPage = (() => {
+    try {
+      const urlPer = parseInt(new URLSearchParams(window.location.search).get('per'), 10);
+      if (LIBRARY_PAGE_SIZES.includes(urlPer)) return urlPer;
+    } catch { /* ignore */ }
+    try {
+      const saved = parseInt(localStorage.getItem(LIBRARY_PER_PAGE_KEY), 10);
+      if (LIBRARY_PAGE_SIZES.includes(saved)) return saved;
+    } catch { /* ignore */ }
+    return 24;
+  })();
+  let libraryGoToPage = null;
+
+  function buildPageNumbers(current, total) {
+    if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+    const pages = [1];
+    const start = Math.max(2, current - 1);
+    const end = Math.min(total - 1, current + 1);
+    if (start > 2) pages.push('…');
+    for (let p = start; p <= end; p += 1) pages.push(p);
+    if (end < total - 1) pages.push('…');
+    pages.push(total);
+    return pages;
+  }
+
+  function syncLibraryUrl(page, per, q) {
+    try {
+      const url = new URL(window.location.href);
+      if (page > 1) url.searchParams.set('page', String(page));
+      else url.searchParams.delete('page');
+      if (per !== 24) url.searchParams.set('per', String(per));
+      else url.searchParams.delete('per');
+      if (q) url.searchParams.set('q', q);
+      else url.searchParams.delete('q');
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    } catch { /* ignore */ }
+  }
+
   function updateFileMore() {
-    const wrap = $('#file-more-wrap');
-    if (!wrap) return;
+    const nav = $('#file-pagination');
+    if (!nav) return;
+    const pag = libraryData && libraryData.pagination ? libraryData.pagination : null;
     const loaded = libraryData && Array.isArray(libraryData.files) ? libraryData.files.length : 0;
     const filtering = Boolean(String(($('#file-search') && $('#file-search').value) || '').trim());
-    const total = libraryData && libraryData.pagination ? Number(libraryData.pagination.total) || 0 : loaded;
-    const hasMore = Boolean(libraryData && libraryData.pagination && libraryData.pagination.hasMore);
-    wrap.hidden = !hasMore && (filtering || total <= loaded);
-    const btn = $('#file-load-more');
-    if (btn) { btn.hidden = !hasMore; btn.disabled = !hasMore; }
-    const note = $('#file-more-note');
-    if (note) note.textContent = !filtering && loaded && total > loaded ? `Showing ${loaded} of ${total.toLocaleString()} files` : (filtering && loaded ? `${loaded} matching file${loaded === 1 ? '' : 's'} loaded` : '');
+    const total = pag ? Math.max(0, Number(pag.total) || 0) : loaded;
+    const limit = pag ? Math.max(1, Number(pag.limit) || libraryPerPage) : libraryPerPage;
+    const offset = pag ? Math.max(0, Number(pag.offset) || 0) : 0;
+    const totalPages = Math.max(1, pag && Number(pag.totalPages) ? Number(pag.totalPages) : Math.ceil(total / limit));
+    const current = Math.max(1, Math.min(totalPages, pag && Number(pag.page) ? Number(pag.page) : Math.floor(offset / limit) + 1));
+    libraryPage = current;
+
+    if (!total && !loaded) {
+      nav.hidden = true;
+      nav.innerHTML = '';
+      return;
+    }
+
+    const from = loaded ? offset + 1 : 0;
+    const to = loaded ? offset + loaded : 0;
+    const summary = loaded
+      ? `Showing <strong>${from.toLocaleString()}–${to.toLocaleString()}</strong> of <strong>${total.toLocaleString()}</strong>${filtering ? ' matching' : ''} file${total === 1 ? '' : 's'}`
+      : (filtering ? 'No matching files' : 'No files');
+
+    const nums = totalPages > 1 ? buildPageNumbers(current, totalPages) : [1];
+    const pageButtons = nums.map(item => {
+      if (item === '…') return '<span class="fp-ellipsis" aria-hidden="true">…</span>';
+      const active = item === current;
+      return `<button type="button" class="fp-btn fp-page${active ? ' is-active' : ''}" data-file-page="${item}"${active ? ' aria-current="page"' : ''} aria-label="Page ${item}">${item}</button>`;
+    }).join('');
+
+    const perOptions = LIBRARY_PAGE_SIZES.map(sz => `<option value="${sz}"${sz === limit ? ' selected' : ''}>${sz} / page</option>`).join('');
+
+    nav.hidden = false;
+    nav.innerHTML = `
+      <div class="fp-summary">${summary}</div>
+      ${totalPages > 1 ? `
+      <div class="fp-controls" role="group" aria-label="Page navigation">
+        <button type="button" class="fp-btn fp-nav" data-file-page="1"${current <= 1 ? ' disabled' : ''} aria-label="First page" title="First page">«</button>
+        <button type="button" class="fp-btn fp-nav" data-file-page="${current - 1}"${current <= 1 ? ' disabled' : ''} aria-label="Previous page" title="Previous page">‹ Prev</button>
+        <div class="fp-pages">${pageButtons}</div>
+        <button type="button" class="fp-btn fp-nav" data-file-page="${current + 1}"${current >= totalPages ? ' disabled' : ''} aria-label="Next page" title="Next page">Next ›</button>
+        <button type="button" class="fp-btn fp-nav" data-file-page="${totalPages}"${current >= totalPages ? ' disabled' : ''} aria-label="Last page" title="Last page">»</button>
+      </div>` : ''}
+      <label class="fp-size">
+        <span class="sr-only">Files per page</span>
+        <select id="file-per-page" aria-label="Files per page">${perOptions}</select>
+      </label>
+    `;
   }
 
   function hydrateRowVideos(root) {
@@ -1884,9 +1963,17 @@
   async function refreshLibrary() {
     const query = $('#file-search');
     const q = query ? query.value.trim() : '';
-    const current = libraryData && Array.isArray(libraryData.files) ? libraryData.files.length : 0;
-    const limit = Math.min(200, Math.max(LIBRARY_PAGE_SIZE, current));
-    const fresh = await getDashboard({ limit, offset: 0, q });
+    const limit = libraryPerPage;
+    let offset = Math.max(0, (libraryPage - 1) * limit);
+    let fresh = await getDashboard({ limit, offset, q });
+    // If deleting items emptied the current page, step back to the last valid page.
+    const total = fresh && fresh.pagination ? Number(fresh.pagination.total) || 0 : 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    if (libraryPage > totalPages) {
+      libraryPage = totalPages;
+      offset = Math.max(0, (libraryPage - 1) * limit);
+      fresh = await getDashboard({ limit, offset, q });
+    }
     if (libraryData) {
       libraryData.files = fresh.files || [];
       libraryData.stats = fresh.stats || libraryData.stats;
@@ -1896,6 +1983,7 @@
     } else {
       libraryData = fresh;
     }
+    syncLibraryUrl(libraryPage, libraryPerPage, q);
     updateLibraryMetrics(libraryData);
     renderFileList(libraryData.files);
   }
@@ -2075,70 +2163,112 @@
   async function initLibrary() {
     signOut($('[data-logout]'));
     try {
-      const data = await getDashboard({ limit: LIBRARY_PAGE_SIZE });
+      const params = new URLSearchParams(window.location.search);
+      const urlPage = parseInt(params.get('page'), 10);
+      libraryPage = Number.isFinite(urlPage) && urlPage > 0 ? urlPage : 1;
+      const urlQ = String(params.get('q') || '').trim();
+      const searchInput = $('#file-search');
+      if (searchInput && urlQ) searchInput.value = urlQ;
+
+      let offset = (libraryPage - 1) * libraryPerPage;
+      let data = await getDashboard({ limit: libraryPerPage, offset, q: urlQ });
+      const totalInitial = data && data.pagination ? Number(data.pagination.total) || 0 : 0;
+      const maxPageInitial = Math.max(1, Math.ceil(totalInitial / libraryPerPage));
+      if (libraryPage > maxPageInitial) {
+        libraryPage = maxPageInitial;
+        offset = (libraryPage - 1) * libraryPerPage;
+        data = await getDashboard({ limit: libraryPerPage, offset, q: urlQ });
+      }
+      syncLibraryUrl(libraryPage, libraryPerPage, urlQ);
+
       libraryData = data;
       $('[data-username]').textContent = data.user.username;
       $('[data-avatar]').textContent = data.user.username.slice(0, 1).toUpperCase();
       updateLibraryMetrics(data);
       renderFileList(data.files);
+
       const applySearch = () => {
         const query = $('#file-search').value.trim().toLowerCase();
-        let visible = 0;
-        $$('.file-row').forEach(row => { row.hidden = Boolean(query) && !row.dataset.fileName.includes(query); if (!row.hidden) visible++; });
-        const totalFiles = data.stats ? Number(data.stats.files) || 0 : data.files.length;
-        $('#file-search-empty').hidden = !(query && totalFiles && visible === 0) && !(query && !data.files.length);
+        const totalFiles = data.pagination ? Number(data.pagination.total) || 0 : data.files.length;
+        $('#file-search-empty').hidden = !(query && totalFiles === 0) && !(query && !data.files.length);
         syncFileBulkBar();
       };
       let searchSeq = 0;
       let librarySearchTimer = 0;
-      const loadLibrary = async ({ append = false } = {}) => {
+      const loadLibraryPage = async (nextPage, { scroll = false } = {}) => {
         const query = $('#file-search').value.trim();
-        const offset = append ? (data.pagination ? Number(data.pagination.nextOffset) || data.files.length : data.files.length) : 0;
-        const fresh = await getDashboard({ limit: LIBRARY_PAGE_SIZE, offset, q: query });
-        if (append) {
-          const seen = new Set(data.files.map(f => f.name));
-          const next = (fresh.files || []).filter(f => !seen.has(f.name));
-          data.files = data.files.concat(next);
-          data.stats = fresh.stats || data.stats;
-          data.pagination = fresh.pagination || data.pagination;
-          data.albums = fresh.albums || data.albums;
-          updateLibraryMetrics(data);
-          renderFileList(next, { append: true });
-        } else {
+        const targetPage = Math.max(1, Number(nextPage) || 1);
+        const seq = (searchSeq += 1);
+        const listEl = $('#file-list');
+        if (listEl) listEl.classList.add('is-loading-page');
+        try {
+          const fresh = await getDashboard({
+            limit: libraryPerPage,
+            offset: (targetPage - 1) * libraryPerPage,
+            q: query,
+          });
+          if (seq !== searchSeq) return;
+          const total = fresh && fresh.pagination ? Number(fresh.pagination.total) || 0 : 0;
+          const totalPages = Math.max(1, Math.ceil(total / libraryPerPage));
+          libraryPage = Math.max(1, Math.min(totalPages, targetPage));
           data.files = fresh.files || [];
           data.stats = fresh.stats || data.stats;
           data.pagination = fresh.pagination || data.pagination;
           data.albums = fresh.albums || data.albums;
           data.user = fresh.user || data.user;
+          syncLibraryUrl(libraryPage, libraryPerPage, query);
           updateLibraryMetrics(data);
           renderFileList(data.files);
+          applySearch();
+          if (scroll) {
+            const card = document.querySelector('.library-card');
+            if (card && typeof card.scrollIntoView === 'function') {
+              card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          }
+        } finally {
+          if (seq === searchSeq && listEl) listEl.classList.remove('is-loading-page');
         }
-        applySearch();
       };
+      libraryGoToPage = loadLibraryPage;
+
       $('#file-search').oninput = () => {
         clearTimeout(librarySearchTimer);
         librarySearchTimer = setTimeout(async () => {
-          const seq = (searchSeq += 1);
           try {
-            await loadLibrary({ append: false });
+            await loadLibraryPage(1, { scroll: false });
           } catch (error) {
-            if (seq === searchSeq) toast(messageForError(error, 'Could not search your files. Try again.'), 'error');
+            toast(messageForError(error, 'Could not search your files. Try again.'), 'error');
           }
         }, 280);
       };
-      const loadMoreBtn = $('#file-load-more');
-      if (loadMoreBtn) loadMoreBtn.addEventListener('click', async () => {
-        loadMoreBtn.disabled = true;
-        const oldLabel = loadMoreBtn.textContent;
-        loadMoreBtn.textContent = 'Loading…';
-        try {
-          await loadLibrary({ append: true });
-        } catch (error) {
-          toast(messageForError(error, 'Could not load more files. Try again.'), 'error');
-        } finally {
-          if (loadMoreBtn.isConnected) { loadMoreBtn.textContent = oldLabel; loadMoreBtn.disabled = false; }
-        }
-      });
+
+      const paginationEl = $('#file-pagination');
+      if (paginationEl) {
+        paginationEl.addEventListener('click', async event => {
+          const btn = event.target.closest('[data-file-page]');
+          if (!btn || btn.disabled) return;
+          const targetPage = Number(btn.dataset.filePage);
+          if (!Number.isFinite(targetPage) || targetPage === libraryPage) return;
+          try {
+            await loadLibraryPage(targetPage, { scroll: true });
+          } catch (error) {
+            toast(messageForError(error, 'Could not load that page. Try again.'), 'error');
+          }
+        });
+        paginationEl.addEventListener('change', async event => {
+          if (event.target.id !== 'file-per-page') return;
+          const nextPer = Number(event.target.value);
+          if (!LIBRARY_PAGE_SIZES.includes(nextPer)) return;
+          libraryPerPage = nextPer;
+          try { localStorage.setItem(LIBRARY_PER_PAGE_KEY, String(nextPer)); } catch { /* ignore */ }
+          try {
+            await loadLibraryPage(1, { scroll: true });
+          } catch (error) {
+            toast(messageForError(error, 'Could not update page size. Try again.'), 'error');
+          }
+        });
+      }
       const fileListEl = $('#file-list');
       fileListEl.addEventListener('mouseover', event => {
         const v = event.target.closest('.file-thumb video');
@@ -3494,7 +3624,7 @@
     syncRenderedTheme();
 
     try {
-      const response = await fetch(`/api/albums/${encodeURIComponent(short)}`, { cache: 'no-store' });
+      const response = await fetch(`/api/albums/${encodeURIComponent(short)}`, { cache: 'default' });
       if (!response.ok) {
         const body = (await response.text()).trim();
         throw new Error(response.status === 404
@@ -3515,9 +3645,35 @@
       let lightboxOpener = null;
       let lightboxName = null;
 
-      const ALBUM_RENDER_STEP = 48;
-      let albumRenderLimit = ALBUM_RENDER_STEP;
-      const resetGalleryPaging = () => { albumRenderLimit = ALBUM_RENDER_STEP; };
+      const ALBUM_PAGE_SIZES = [12, 24, 48, 96];
+      let albumPerPage = (() => {
+        try {
+          const urlPer = parseInt(new URLSearchParams(window.location.search).get('per'), 10);
+          if (ALBUM_PAGE_SIZES.includes(urlPer)) return urlPer;
+        } catch { /* ignore */ }
+        try {
+          const saved = parseInt(localStorage.getItem('mwp_album_per_page'), 10);
+          if (ALBUM_PAGE_SIZES.includes(saved)) return saved;
+        } catch { /* ignore */ }
+        return 24;
+      })();
+      let albumPage = (() => {
+        try {
+          const p = parseInt(new URLSearchParams(window.location.search).get('page'), 10);
+          return Number.isFinite(p) && p > 0 ? p : 1;
+        } catch { return 1; }
+      })();
+      const syncAlbumUrl = () => {
+        try {
+          const url = new URL(window.location.href);
+          if (albumPage > 1) url.searchParams.set('page', String(albumPage));
+          else url.searchParams.delete('page');
+          if (albumPerPage !== 24) url.searchParams.set('per', String(albumPerPage));
+          else url.searchParams.delete('per');
+          window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+        } catch { /* ignore */ }
+      };
+      const resetGalleryPaging = () => { albumPage = 1; syncAlbumUrl(); };
       const countByKind = () => {
         const counts = { all: data.files.length, video: 0, image: 0, file: 0, totalBytes: 0 };
         for (const f of data.files) {
@@ -3592,7 +3748,7 @@
           const prefetchAttrs = `data-prefetch="${esc(file.streamUrl || file.url)}"${file.hlsUrl ? ` data-prefetch-hls="${esc(file.hlsUrl)}"` : ''}`;
           stageMarkup = `<div class="album-item-stage is-video">${selectControl}<span class="album-item-badge" data-duration-badge>${esc(knownDur ? formatDuration(knownDur) : ext)}</span><a class="album-item-video-link" href="${esc(watchHref)}" ${prefetchAttrs} aria-label="Play ${esc(file.originalName)}"><span class="album-item-thumb" data-video-thumb="${esc(file.name || '')}" ></span><span class="album-item-play" aria-hidden="true">${icon('play', true)}</span></a></div>`;
         } else if (kind === 'image') {
-          stageMarkup = `<div class="album-item-stage is-image">${selectControl}${badgeMarkup}<button class="album-item-preview" type="button" data-preview-file="${esc(file.name)}" aria-label="Preview ${esc(file.originalName)}"><img class="album-item-img" src="${esc(file.url)}" alt="${esc(file.originalName)}" loading="lazy"><span class="album-item-expand" aria-hidden="true">${icon('expand', true)}</span></button></div>`;
+          stageMarkup = `<div class="album-item-stage is-image">${selectControl}${badgeMarkup}<button class="album-item-preview" type="button" data-preview-file="${esc(file.name)}" aria-label="Preview ${esc(file.originalName)}"><img class="album-item-img" src="${esc(file.url)}" alt="${esc(file.originalName)}" loading="lazy" decoding="async"><span class="album-item-expand" aria-hidden="true">${icon('expand', true)}</span></button></div>`;
         } else {
           stageMarkup = `<div class="album-item-stage is-file">${selectControl}${badgeMarkup}<a class="album-item-file-placeholder" href="${esc(file.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(file.originalName)}">${icon('file')}<span>${esc(ext)}</span></a></div>`;
         }
@@ -3942,37 +4098,65 @@
         } else if (!list.length) {
           albumView.innerHTML = renderEmptyState(true);
         } else {
-          // A big album can have 500 cards; render a small window and let the
-          // sentinel/button load more. This keeps one huge DOM and a storm of
-          // image/video requests from happening all at once.
-          const shown = list.slice(0, albumRenderLimit);
+          const totalItems = list.length;
+          const totalPages = Math.max(1, Math.ceil(totalItems / albumPerPage));
+          if (albumPage > totalPages) albumPage = totalPages;
+          if (albumPage < 1) albumPage = 1;
+          syncAlbumUrl();
+          const startIdx = (albumPage - 1) * albumPerPage;
+          const shown = list.slice(startIdx, startIdx + albumPerPage);
           albumView.innerHTML = shown.map(renderAlbumFileCard).join('');
-          const remaining = list.length - shown.length;
-          if (remaining > 0) {
-            const more = document.createElement('div');
-            more.className = 'album-more-wrap';
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'button button-quiet button-small';
-            btn.textContent = 'Show more (' + remaining.toLocaleString() + ' hidden)';
-            btn.addEventListener('click', event => {
-              event.preventDefault();
-              albumRenderLimit += ALBUM_RENDER_STEP;
-              renderGallery();
-            });
-            more.appendChild(btn);
-            albumView.appendChild(more);
-            if ('IntersectionObserver' in window) {
-              const observer = new IntersectionObserver(entries => {
-                if (entries.some(entry => entry.isIntersecting)) {
-                  try { observer.disconnect(); } catch { /* ignore */ }
-                  albumRenderLimit += ALBUM_RENDER_STEP;
-                  renderGallery();
-                }
-              }, { rootMargin: '280px 0px' });
-              observer.observe(more);
-            }
-          }
+
+          const from = startIdx + 1;
+          const to = startIdx + shown.length;
+          const filteringAlbum = Boolean(activeQuery) || activeType !== 'all';
+          const nums = totalPages > 1 ? buildPageNumbers(albumPage, totalPages) : [1];
+          const pageButtons = nums.map(item => {
+            if (item === '…') return '<span class="fp-ellipsis" aria-hidden="true">…</span>';
+            const active = item === albumPage;
+            return `<button type="button" class="fp-btn fp-page${active ? ' is-active' : ''}" data-album-page="${item}"${active ? ' aria-current="page"' : ''} aria-label="Page ${item}">${item}</button>`;
+          }).join('');
+          const perOptions = ALBUM_PAGE_SIZES.map(sz => `<option value="${sz}"${sz === albumPerPage ? ' selected' : ''}>${sz} / page</option>`).join('');
+          const pager = document.createElement('nav');
+          pager.className = 'file-pagination album-pagination';
+          pager.setAttribute('aria-label', 'Album pagination');
+          pager.innerHTML = `
+            <div class="fp-summary">Showing <strong>${from.toLocaleString()}–${to.toLocaleString()}</strong> of <strong>${totalItems.toLocaleString()}</strong>${filteringAlbum ? ' matching' : ''} item${totalItems === 1 ? '' : 's'}</div>
+            ${totalPages > 1 ? `
+            <div class="fp-controls" role="group" aria-label="Page navigation">
+              <button type="button" class="fp-btn fp-nav" data-album-page="1"${albumPage <= 1 ? ' disabled' : ''} aria-label="First page" title="First page">«</button>
+              <button type="button" class="fp-btn fp-nav" data-album-page="${albumPage - 1}"${albumPage <= 1 ? ' disabled' : ''} aria-label="Previous page" title="Previous page">‹ Prev</button>
+              <div class="fp-pages">${pageButtons}</div>
+              <button type="button" class="fp-btn fp-nav" data-album-page="${albumPage + 1}"${albumPage >= totalPages ? ' disabled' : ''} aria-label="Next page" title="Next page">Next ›</button>
+              <button type="button" class="fp-btn fp-nav" data-album-page="${totalPages}"${albumPage >= totalPages ? ' disabled' : ''} aria-label="Last page" title="Last page">»</button>
+            </div>` : ''}
+            <label class="fp-size">
+              <span class="sr-only">Items per page</span>
+              <select class="album-per-page" aria-label="Items per page">${perOptions}</select>
+            </label>
+          `;
+          pager.addEventListener('click', event => {
+            const btn = event.target.closest('[data-album-page]');
+            if (!btn || btn.disabled) return;
+            const next = Number(btn.dataset.albumPage);
+            if (!Number.isFinite(next) || next === albumPage) return;
+            albumPage = next;
+            checkedSet.clear();
+            renderGallery();
+            albumView.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+          pager.addEventListener('change', event => {
+            if (!event.target.matches('.album-per-page')) return;
+            const nextPer = Number(event.target.value);
+            if (!ALBUM_PAGE_SIZES.includes(nextPer)) return;
+            albumPerPage = nextPer;
+            try { localStorage.setItem('mwp_album_per_page', String(nextPer)); } catch { /* ignore */ }
+            albumPage = 1;
+            checkedSet.clear();
+            renderGallery();
+            albumView.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+          albumView.appendChild(pager);
           if (checkedSet.size) {
             $$('#album-view [data-select-album-file]').forEach(box => {
               if (checkedSet.has(box.value)) box.checked = true;

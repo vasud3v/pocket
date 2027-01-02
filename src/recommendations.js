@@ -253,6 +253,16 @@ function registerRecommendations(app, { isPublicFileRow, asyncRoute }) {
     } catch { /* optional co-view boost */ }
 
     const items = rankRecommendations(row, candidates, { limit, coViews });
+    // Batch-load storyboard metadata in one query so the watch page renders all
+    // recommendation thumbnails without firing N separate /api/storyboard calls.
+    if (items.length && process.env.DISCORD_STORYBOARDS !== '0') {
+      try {
+        const sbMetas = await require('./storyboardDiscord').loadStoryboardMetas(items.map(it => it.name));
+        for (const it of items) {
+          it.storyboard = sbMetas.get(it.name) || null;
+        }
+      } catch { /* non-fatal: client falls back to on-demand fetch */ }
+    }
     const payload = { fileName: name, items };
     if (recCache.size > 300) {
       const oldest = recCache.keys().next().value;
