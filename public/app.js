@@ -3893,6 +3893,10 @@
             const res = await fetch(`/api/storyboard/${encodeURIComponent(name)}`, { cache: 'no-cache' });
             if (res.ok) {
               const meta = await res.json();
+              if (meta && (meta.status === 'unavailable' || meta.status === 'missing')) {
+                node.dataset.thumbState = 'failed';
+                return;
+              }
               if (applyStoryboardMeta(node, meta, () => applyPosterFallback(node))) return;
             } else if (res.status !== 202 && res.status < 500) {
               node.dataset.thumbState = 'failed';

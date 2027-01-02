@@ -848,6 +848,7 @@
               }
               return;
             }
+            if (meta && (meta.status === 'unavailable' || meta.status === 'missing')) return;
           } else if (res.status !== 202 && res.status < 500) {
             return; // 404 (missing/unavailable) or other 4xx will not become ready
           }

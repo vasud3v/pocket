@@ -989,8 +989,10 @@ async function handleMeta(req, res) {
     return res.status(404).json({ ready: false, status: 'missing' });
   }
   if (result.state === 'unavailable') {
-    res.setHeader('Cache-Control', 'no-store');
-    return res.status(404).json({ ready: false, status: 'unavailable' });
+    // File exists, just no storyboard yet / ffmpeg unavailable. Return 200 with
+    // ready:false so browsers don't log red 404 console errors for every card.
+    res.setHeader('Cache-Control', 'private, max-age=30');
+    return res.status(200).json({ ready: false, status: 'unavailable' });
   }
   if (result.state === 'pending') {
     res.setHeader('Cache-Control', 'no-store');

@@ -509,6 +509,38 @@
           btn.addEventListener('click', () => setLanguage(t.lang));
           grid.appendChild(btn);
         }
+        const hasEnglish = ready.some(t => /^en(?:[-_]|$)/i.test(String(t.lang || '')));
+        const enPending = tracksData.some(t => /^en(?:[-_]|$)/i.test(String(t.lang || '')) && (t.status === 'pending' || t.status === 'running'));
+        if (!hasEnglish) {
+          const trBtn = document.createElement('button');
+          trBtn.type = 'button';
+          trBtn.className = 'vc-speed-option vc-cc-option vc-cc-generate';
+          trBtn.textContent = enPending ? 'English Queued' : 'Translate to English';
+          trBtn.disabled = enPending;
+          trBtn.addEventListener('click', () => {
+            trBtn.disabled = true;
+            trBtn.textContent = 'Queuing…';
+            statusNote.textContent = 'Adding English translation to queue…';
+            fetch(`/api/subtitles/${encodeURIComponent(fileName)}/generate`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ lang: 'en' }),
+            })
+              .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+              .then(() => {
+                trBtn.textContent = 'English Queued';
+                statusNote.textContent = 'Queued for English translation';
+                setTimeout(refresh, 10000);
+              })
+              .catch(() => {
+                trBtn.disabled = false;
+                trBtn.textContent = 'Translate to English';
+                statusNote.textContent = 'Sign in as owner to translate subtitles';
+              });
+          });
+          grid.appendChild(trBtn);
+        }
         ccSection.hidden = false;
         injectTracks(ready);
       } else {
