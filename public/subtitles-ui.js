@@ -424,7 +424,7 @@
 
     function pickPreferredTrack(ready) {
       if (!Array.isArray(ready) || !ready.length) return null;
-      return ready.find(t => String(t.lang || '').toLowerCase() === 'en') || ready[0];
+      return ready.find(t => /^en(?:[-_]|$)/i.test(String(t.lang || ''))) || ready[0];
     }
 
     function syncButtons() {

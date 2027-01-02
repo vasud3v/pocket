@@ -320,8 +320,12 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', task = null, in
     // Chunked path: extract+transcribe per window, merge.
     const allWords = [];
     let speechSeconds = 0;
-    let detectedSourceLang = normalizeLang(lang) || 'und';
+    const explicitLang = normalizeLang(lang);
+    const hasExplicitLang = Boolean(explicitLang && explicitLang !== 'auto' && explicitLang !== 'und');
+    let detectedSourceLang = hasExplicitLang ? explicitLang : 'und';
     let chunkCount = 0;
+    let droppedForeignTotal = 0;
+    let rawWordsTotal = 0;
     const loopLimitSec = durationSec || maxDur;
     const maxChunks = Math.ceil(Math.min(loopLimitSec, maxDur) / chunkSec) + 2;
     let consecutiveEmpty = 0;
@@ -338,19 +342,39 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', task = null, in
       await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, ss: offset, t: thisLen, timeoutMs: extractTimeout });
       if (heartbeat) await heartbeat({ phase: 'transcribe', offset, chunk: chunkCount });
       const perTimeout = computePerChunkTimeoutMs(thisLen);
+      // Never lock auto-detection to 'en' during translation: if chunk 1 is
+      // intro music/English and chunk 2 is Japanese/Russian, locking 'en' would
+      // disable task='translate' for all remaining chunks!
+      const langForChunk = hasExplicitLang
+        ? explicitLang
+        : (detectedSourceLang !== 'und' && !(resolvedTask === 'translate' && detectedSourceLang === 'en')
+            ? detectedSourceLang
+            : 'auto');
       const parsed = await runWhisperPython(py, wavPath, {
-        lang: detectedSourceLang !== 'und' ? detectedSourceLang : lang,
+        lang: langForChunk,
         task: resolvedTask,
         timeoutMs: perTimeout,
       });
-      const chunkSource = normalizeLang(parsed.source_language || parsed.language) || (normalizeLang(lang) || 'und');
-      if (detectedSourceLang === 'und' && chunkSource !== 'und') detectedSourceLang = chunkSource;
-      speechSeconds += Number(parsed.speech_seconds) || 0;
+      const chunkSource = normalizeLang(parsed.source_language || parsed.language) || (hasExplicitLang ? explicitLang : 'und');
+      const chunkProb = Number(parsed.source_language_prob);
+      const chunkSpeech = Number(parsed.speech_seconds) || 0;
       const chunkWords = Array.isArray(parsed.words) ? parsed.words : [];
+      const confidentSource = hasExplicitLang
+        || (chunkSource !== 'und' && chunkWords.length >= 20 && chunkSpeech >= 10 && (!Number.isFinite(chunkProb) || chunkProb >= 0.7 || chunkProb === 0));
+      if (!hasExplicitLang && detectedSourceLang === 'und' && confidentSource) {
+        detectedSourceLang = chunkSource;
+      } else if (!hasExplicitLang && resolvedTask === 'translate' && detectedSourceLang === 'en' && chunkSource !== 'en' && chunkSource !== 'und' && confidentSource) {
+        detectedSourceLang = chunkSource;
+      }
+      speechSeconds += chunkSpeech;
+      rawWordsTotal += chunkWords.length;
       for (const w of chunkWords) {
         const token = String(w && w.word != null ? w.word : '').trim();
         if (!token) continue;
-        if (resolvedTask === 'translate' && isForeignScriptFallback(token)) continue;
+        if (resolvedTask === 'translate' && isForeignScriptFallback(token)) {
+          droppedForeignTotal += 1;
+          continue;
+        }
         const start = (Number(w.start) || 0) + offset;
         const end = (Number(w.end) || 0) + offset;
         // dedupe overlap (small): skip words that start before last end-0.4s with same token
@@ -370,6 +394,12 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', task = null, in
       }
       if (durationSec && offset + thisLen >= durationSec - 0.5) break;
       if (chunkCount >= maxChunks) break;
+    }
+
+    if (resolvedTask === 'translate' && rawWordsTotal >= 10 && droppedForeignTotal / rawWordsTotal >= 0.8) {
+      const err = new Error(`translation fallback detected (${droppedForeignTotal}/${rawWordsTotal} tokens remained non-English; check WHISPER_MODEL)`);
+      err.code = 'translation_fallback';
+      throw err;
     }
 
     const vttText = wordsToVtt(allWords);

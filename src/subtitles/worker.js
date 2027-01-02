@@ -97,7 +97,24 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
   }
   if (embedded.length > 0) {
     console.log(`[subtitles] ${fileName}: saved ${embedded.length} embedded track(s)`);
-    return { embedded: embedded.length, asr: false };
+    const hasEnglishEmbedded = embedded.some(t => /^en(?:[-_]|$)/i.test(String(t.lang || '')));
+    if (!hasEnglishEmbedded && allowAsr && await hasAsrEngine()) {
+      try {
+        await store.saveSubtitle({
+          file_name: fileName,
+          lang: 'en',
+          label: labelForLang('en', 'Auto'),
+          source: 'tinyasr',
+          status: 'pending',
+          attempts: 0,
+          last_error: null,
+          locked_by: null,
+          locked_at: null,
+        });
+        console.log(`[subtitles] ${fileName}: queued English translation (embedded tracks are non-English)`);
+      } catch { /* non-fatal */ }
+    }
+    return { embedded: embedded.length, asr: false, queuedTranslation: !hasEnglishEmbedded };
   }
 
   if (!allowAsr) return { embedded: 0, asr: false };

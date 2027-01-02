@@ -52,6 +52,11 @@ def main():
 
     compute_type = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
     beam_size = max(1, int(os.environ.get("WHISPER_BEAM_SIZE", "3")))
+    if args.task == "translate" and "turbo" in str(args.model or "").lower():
+        sys.stderr.write(
+            f"[faster_whisper_run] WARNING: model '{args.model}' is distilled without full translation data; "
+            "use 'small', 'medium', or 'large-v3' for reliable English translation.\n"
+        )
     model = WhisperModel(
         args.model,
         device="cpu",
@@ -100,10 +105,14 @@ def main():
                 txt = (w.word or "").strip()
                 if not txt:
                     continue
+                ws = float(w.start or 0)
+                we = float(w.end or ws)
+                if we <= ws:
+                    we = ws + 0.1
                 words.append({
                     "word": txt,
-                    "start": round(float(w.start or 0), 3),
-                    "end": round(float(w.end or 0), 3),
+                    "start": round(ws, 3),
+                    "end": round(we, 3),
                 })
         else:
             txt = (seg.text or "").strip()
@@ -115,10 +124,12 @@ def main():
                 })
 
     source_lang = getattr(info, "language", None) or (lang_arg or "und")
+    source_prob = round(float(getattr(info, "language_probability", 0.0) or 0.0), 4)
     out_lang = "en" if task == "translate" else source_lang
     out = {
         "language": out_lang,
         "source_language": source_lang,
+        "source_language_prob": source_prob,
         "task": task,
         "duration": round(float(getattr(info, "duration", 0) or 0), 2),
         "speech_seconds": round(speech_seconds, 2),
