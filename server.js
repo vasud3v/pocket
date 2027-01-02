@@ -659,7 +659,7 @@ app.get('/api/files/search', asyncRoute(async (req, res) => {
 }));
 
 // Seek-bar hover storyboards: JSON metadata (202 while the sheet is being
-// rendered) and the sprite sheet image itself. See src/storyboard.js.
+// rendered), the sprite sheet image, and a real poster frame. See src/storyboard.js.
 const requirePublicMedia = asyncRoute(async (req, res, next) => {
   const name = String(req.params.name || '');
   if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
@@ -674,6 +674,7 @@ const requirePublicMedia = asyncRoute(async (req, res, next) => {
 });
 app.get('/api/storyboard/:name', requirePublicMedia, asyncRoute(storyboard.handleMeta));
 app.get('/api/storyboard/:name/sheet.jpg', requirePublicMedia, asyncRoute(storyboard.handleSheet));
+app.get('/api/poster/:name.jpg', requirePublicMedia, asyncRoute(storyboard.handlePoster));
 
 // "Most replayed" heat map: aggregate watch/rewind density per video.
 // See src/heatmap.js.
@@ -1697,6 +1698,7 @@ function sendWatchPage(req, res, row) {
         ? `<video class="plyr-player" controls playsinline preload="auto"${watchFileAttr}>${sourceTags}</video>`
         : `<video class="plyr-player" controls playsinline preload="auto"${watchFileAttr} src="${streamUrl}"></video>`))
     : `<img class="watch-image" src="${streamUrl}" alt="${title}">`;
+  const posterUrl = kind === 'video' ? `/api/poster/${encodeURIComponent(row.name)}.jpg?v=${version}` : '';
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -1706,7 +1708,8 @@ function sendWatchPage(req, res, row) {
 <title>${title} · MewPocket</title>
 ${kind === 'video' ? `<meta property="og:type" content="video.other">
 <meta property="og:title" content="${title}">
-<meta property="og:image" content="/api/storyboard/${encodeURIComponent(row.name)}/sheet.jpg?i=0">
+<meta property="og:image" content="${posterUrl}">
+<meta property="og:image:type" content="image/jpeg">
 <meta property="og:url" content="/files/${encodeURIComponent(row.name)}">` : ''}
 <link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
 <link rel="stylesheet" href="/vendor/plyr.css?v=3.7.8">

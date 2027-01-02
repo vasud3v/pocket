@@ -814,6 +814,19 @@
         img.src = sheetUrl;
       };
 
+      const tryPoster = () => {
+        if (video.getAttribute('poster')) return;
+        // Prefer the server-generated poster (real frame, stable/cacheable). Fall back to a sprite tile.
+        const posterUrl = `/api/poster/${encodeURIComponent(name)}.jpg`;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          if (!video.getAttribute('poster')) video.setAttribute('poster', posterUrl);
+        };
+        img.onerror = () => tryMeta();
+        img.src = posterUrl;
+      };
+
       const tryMeta = async () => {
         if (video.getAttribute('poster')) return;
         try {
@@ -828,7 +841,7 @@
         scheduleRetry();
       };
 
-      tryMeta();
+      tryPoster();
     } catch { /* poster is progressive enhancement */ }
   }
 

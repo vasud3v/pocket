@@ -61,6 +61,7 @@ const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|mkv|ts|m2ts|mts|avi|flv|wmv|3gp|ogv|mp
 
 const metaMem = new Map();
 const sheetMem = new Map();
+const posterMem = new Map();
 const failures = new Map();
 const pending = new Set();
 const queue = [];
@@ -110,6 +111,16 @@ function forgetSheetBuffers(name) {
   const prefix = name + '#';
   for (const key of Array.from(sheetMem.keys())) {
     if (key.startsWith(prefix)) sheetMem.delete(key);
+  }
+  posterMem.delete(name);
+}
+
+function rememberPoster(name, buffer) {
+  if (!buffer || !buffer.length) return;
+  posterMem.set(name, buffer);
+  while (posterMem.size > MAX_SHEET_BUFFERS) {
+    const oldest = posterMem.keys().next().value;
+    posterMem.delete(oldest);
   }
 }
 
@@ -359,7 +370,7 @@ async function downloadSource(resolved, dest) {
   return total;
 }
 
-async function durableStore(name, meta, sheetPaths, metaPath) {
+async function durableStore(name, meta, sheetPaths, metaPath, posterPath) {
   try {
     const { getStorage } = require('./storage');
     const storage = getStorage();
@@ -367,6 +378,7 @@ async function durableStore(name, meta, sheetPaths, metaPath) {
     if (!pool || !pool.enabled) return;
     let estimated = 1024;
     for (const sheetPath of sheetPaths) estimated += (await fsp.stat(sheetPath)).size;
+    if (posterPath) { try { estimated += (await fsp.stat(posterPath)).size; } catch { /* no poster */ } }
     const account = pool.pick(estimated, { visibility: 'public' }) || pool.pick(estimated);
     if (!account) return;
     const sheetKeys = sheetPaths.map((_, index) => KEY_PREFIX + name + '-' + index + '.jpg');
@@ -377,12 +389,16 @@ async function durableStore(name, meta, sheetPaths, metaPath) {
       for (let index = 0; index < sheetPaths.length; index++) {
         await derivative.uploadFile(account, sheetKeys[index], 'image/jpeg', sheetPaths[index]);
       }
-      const metaDoc = { ...meta, accountId: account.id, sheetKeys, metaKey };
+      if (posterPath) {
+        try { await derivative.uploadFile(account, KEY_PREFIX + name + '-poster.jpg', 'image/jpeg', posterPath); } catch { /* poster optional */ }
+      }
+      const metaDoc = { ...meta, accountId: account.id, sheetKeys, metaKey, poster: Boolean(posterPath) || Boolean(meta.poster) };
       await fsp.writeFile(metaPath, JSON.stringify(metaDoc));
       await derivative.uploadFile(account, metaKey, 'application/json', metaPath);
       meta.accountId = account.id;
       meta.sheetKeys = sheetKeys;
       meta.metaKey = metaKey;
+      meta.poster = Boolean(posterPath) || Boolean(meta.poster);
       metaMem.set(name, meta);
       await cache.set(META_CACHE_PREFIX + name, meta, META_CACHE_TTL_SECONDS).catch(() => {});
     } finally {
@@ -393,7 +409,7 @@ async function durableStore(name, meta, sheetPaths, metaPath) {
   }
 }
 
-async function storeResult(name, meta, sheetPaths) {
+async function storeResult(name, meta, sheetPaths, posterPath) {
   // Read the freshly rendered sheets FIRST, then publish "ready": a client
   // that polls meta and immediately asks for a sheet must never hit a 404 in
   // the gap between "ready" and the first servable copy. The memory copies
@@ -405,6 +421,12 @@ async function storeResult(name, meta, sheetPaths) {
   }
   for (let index = 0; index < buffers.length; index++) {
     if (buffers[index]) rememberSheet(name, index, buffers[index]);
+  }
+  if (posterPath) {
+    try {
+      const pbuf = await fsp.readFile(posterPath);
+      if (pbuf.length) rememberPoster(name, pbuf);
+    } catch { /* optional */ }
   }
   if (buffers.some(Boolean)) metaMem.set(name, meta);
   // Persist sheets to Discord in the background (independent of HF pool or
@@ -424,9 +446,12 @@ async function storeResult(name, meta, sheetPaths) {
       await fsp.copyFile(sheetPaths[index], localSheet);
       localSheets.push(localSheet);
     }
+    if (posterPath) {
+      try { await fsp.copyFile(posterPath, posterLocalPath(name)); } catch { /* optional */ }
+    }
     const localMeta = path.join(localDir(), name + '.json');
     await fsp.writeFile(localMeta, JSON.stringify(meta));
-    await durableStore(name, meta, localSheets, localMeta);
+    await durableStore(name, meta, localSheets, localMeta, posterPath);
   } catch (err) {
     // The in-memory copies already make the sheets servable this session.
     console.warn(`[storyboard] local cache skipped for ${name}: ${err.message}`);
@@ -602,6 +627,10 @@ async function generate(name, row) {
     } else {
       await extractFrames(name, dir, source, info, layout);
     }
+
+    // Best-effort poster (real thumbnail) at a readable size; never fails the sheet.
+    let posterPath = null;
+    try { posterPath = await generatePosterFile(name, dir, source, info); } catch { posterPath = null; }
     // One ffmpeg run tiles every 5x5 sheet: the tile filter flushes one output
     // frame per 25 inputs and the image2 muxer writes sheet_1.jpg, sheet_2.jpg…
     await runFfmpeg([
@@ -630,9 +659,10 @@ async function generate(name, row) {
       interval: Math.round(interval * 1000) / 1000,
       version: Date.now().toString(36),
       generatedAt: Date.now(),
+      poster: Boolean(posterPath),
     };
-    await storeResult(name, meta, sheetPaths);
-    console.log(`[storyboard] ${name} ${layout.count} frame(s) in ${layout.sheetCount} sheet(s) ${sheetBytes} B`);
+    await storeResult(name, meta, sheetPaths, posterPath);
+    console.log(`[storyboard] ${name} ${layout.count} frame(s) in ${layout.sheetCount} sheet(s) ${sheetBytes} B${posterPath ? ' +poster' : ''}`);
     return meta;
   } finally {
     cache.unlock(lockKey).catch(() => {});
@@ -785,6 +815,91 @@ async function loadSheet(name, meta, index) {
   return null;
 }
 
+function posterFramePath(dir) { return path.join(dir, 'poster.jpg'); }
+function posterLocalPath(name) { return path.join(localDir(), name + '-poster.jpg'); }
+
+async function generatePosterFile(name, dir, source, info) {
+  const out = posterFramePath(dir);
+  const duration = Math.max(0, Number(info && info.duration) || 0);
+  // Pick a stable, usually non-black moment (10% in, min 2s) and fall back to 0.
+  const picks = [...new Set([Math.min(Math.max(2, duration * 0.1), Math.max(0, duration - 0.2)), 2, 0])].filter(t => t >= 0);
+  for (const t of picks) {
+    try {
+      await runFfmpeg([
+        '-y', '-threads', '0',
+        ...inputProtocolArgs(source),
+        '-ss', Number(t).toFixed(3), '-i', source.url || source.path,
+        '-map', '0:V:0?', '-frames:v', '1', '-an',
+        '-vf', "scale=960:-2:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1,format=yuv420p",
+        '-q:v', '3', out,
+      ], FRAME_TIMEOUT_MS);
+      const st = await fsp.stat(out).catch(() => null);
+      if (st && st.size > 1024) return out;
+    } catch { /* try next timestamp */ }
+  }
+  return null;
+}
+
+async function loadPoster(name) {
+  if (!NAME_RE.test(String(name || ''))) return null;
+  if (posterMem.has(name)) return posterMem.get(name);
+  try {
+    const buf = await fsp.readFile(posterLocalPath(name));
+    if (buf.length) { rememberPoster(name, buf); return buf; }
+  } catch { /* not on disk */ }
+  // Best-effort: derive from first sheet so existing videos get a poster without a regen.
+  try {
+    const meta = await loadMeta(name);
+    if (meta) {
+      const sheet = await loadSheet(name, meta, 0);
+      if (sheet && sheet.length) { rememberPoster(name, sheet); return sheet; }
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function handlePoster(req, res) {
+  const name = String(req.params.name || '');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (!NAME_RE.test(name)) return res.status(404).type('text/plain').send('Not found.');
+  const buf = await loadPoster(name);
+  if (buf && buf.length) {
+    const etag = `"poster-${name}-${buf.length}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    if (req.headers['if-none-match'] === etag) return res.status(304).end();
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Content-Length', String(buf.length));
+    return res.status(200).end(buf);
+  }
+  // No poster yet: trigger warm (background) and fall back to sheet 0 (local/HF/Discord).
+  warm(name).catch(() => {});
+  const meta = await loadMeta(name).catch(() => null);
+  if (meta) {
+    const sheet = await loadSheet(name, meta, 0).catch(() => null);
+    if (sheet && sheet.length) {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Length', String(sheet.length));
+      return res.status(200).end(sheet);
+    }
+  }
+  if (process.env.DISCORD_STORYBOARDS !== '0') {
+    const discUrl = await require('./storyboardDiscord').resolveSheetUrl(name, 0).catch(() => null);
+    if (discUrl && /^https?:\/\//i.test(discUrl)) {
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.redirect(302, discUrl);
+    }
+  }
+  // Last resort: stable sheet endpoint (handles its own Discord fallback/caching).
+  if (meta) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.redirect(302, `/api/storyboard/${encodeURIComponent(name)}/sheet.jpg?i=0&v=${encodeURIComponent(meta.version || 'v1')}`);
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(404).type('text/plain').send('Not found.');
+}
+
 async function stateFor(name) {
   if (!NAME_RE.test(name)) return { state: 'missing' };
   const row = await mediaCache.getRow(name, () => db.getFile(name)).catch(() => null);
@@ -823,6 +938,8 @@ function publicMeta(meta) {
     duration: meta.duration,
     interval: meta.interval,
     version: meta.version,
+    poster: Boolean(meta.poster),
+    posterUrl: `/api/poster/${encodeURIComponent(meta.name)}.jpg?v=${version}`,
     sheet: sheets[0],
     sheets,
   };
@@ -966,6 +1083,7 @@ async function forget(name) {
   try {
     // Legacy single-sheet file plus every 5x5 sheet this video could have.
     await fsp.rm(path.join(localDir(), name + '.jpg'), { force: true });
+    await fsp.rm(path.join(localDir(), name + '-poster.jpg'), { force: true });
     await fsp.rm(path.join(localDir(), name + '.json'), { force: true });
     for (let index = 0; index < sheetCount; index++) {
       await fsp.rm(path.join(localDir(), name + '-' + index + '.jpg'), { force: true });
@@ -981,7 +1099,7 @@ async function forget(name) {
       const known = meta && meta.accountId && pool.get(meta.accountId);
       if (known) accounts.push(known);
       else for (const account of pool.accounts || []) accounts.push(account);
-      const keys = [KEY_PREFIX + name + '.jpg', KEY_PREFIX + name + '.json'];
+      const keys = [KEY_PREFIX + name + '.jpg', KEY_PREFIX + name + '-poster.jpg', KEY_PREFIX + name + '.json'];
       for (let index = 0; index < sheetCount; index++) {
         keys.push(KEY_PREFIX + name + '-' + index + '.jpg');
       }
@@ -1084,6 +1202,8 @@ function __reset() {
 module.exports = {
   handleMeta,
   handleSheet,
+  handlePoster,
+  loadPoster,
   layoutFor,
   isVideoRow,
   warm,

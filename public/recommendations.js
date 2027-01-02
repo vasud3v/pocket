@@ -191,31 +191,43 @@
           // briefly on 202 pending so newly backfilled thumbs pop in smoothly.
           const loadThumb = (attempt = 0) => {
             if (!thumb.isConnected && attempt > 0) return;
-            fetch(`/api/storyboard/${encodeURIComponent(it.name)}`, { credentials: 'same-origin' })
-              .then(async sr => ({ status: sr.status, ok: sr.ok, data: sr.ok ? await sr.json().catch(() => null) : null }))
-              .then(({ status, data: sm }) => {
-                if (sm && sm.ready !== false && (sm.sheet || it.thumbUrl)) {
-                  const sheet = sm.sheet || it.thumbUrl;
-                  const cols = Math.max(1, Number(sm.cols) || 5);
-                  const rows = Math.max(1, Number(sm.rows) || 5);
-                  const tile = Number(sm.count) > 1 ? 1 : 0;
-                  const col = tile % cols;
-                  const row = Math.floor(tile / cols);
-                  const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
-                  const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
-                  thumb.style.backgroundImage = `url("${String(sheet).replace(/["\\]/g, '\\$&')}")`;
-                  thumb.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
-                  thumb.style.backgroundPosition = `${x}% ${y}%`;
+            // Prefer real server poster (stable URL). Fall back to sprite tile while poster is pending.
+            const poster = `/api/poster/${encodeURIComponent(it.name)}.jpg`;
+            const img = new Image();
+            img.onload = () => {
+              thumb.style.backgroundImage = `url("${poster}")`;
+              thumb.style.backgroundSize = 'cover';
+              thumb.style.backgroundPosition = 'center';
+              thumb.classList.remove('is-loading');
+            };
+            img.onerror = () => {
+              fetch(`/api/storyboard/${encodeURIComponent(it.name)}`, { credentials: 'same-origin' })
+                .then(async sr => ({ status: sr.status, ok: sr.ok, data: sr.ok ? await sr.json().catch(() => null) : null }))
+                .then(({ status, data: sm }) => {
+                  if (sm && sm.ready !== false && (sm.sheet || it.thumbUrl)) {
+                    const sheet = sm.sheet || it.thumbUrl;
+                    const cols = Math.max(1, Number(sm.cols) || 5);
+                    const rows = Math.max(1, Number(sm.rows) || 5);
+                    const tile = Number(sm.count) > 1 ? 1 : 0;
+                    const col = tile % cols;
+                    const row = Math.floor(tile / cols);
+                    const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+                    const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+                    thumb.style.backgroundImage = `url("${String(sheet).replace(/["\\]/g, '\\$&')}")`;
+                    thumb.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+                    thumb.style.backgroundPosition = `${x}% ${y}%`;
+                    thumb.classList.remove('is-loading');
+                    return;
+                  }
+                  if (status === 202 && attempt < 4) {
+                    setTimeout(() => loadThumb(attempt + 1), 1500 * (attempt + 1));
+                    return;
+                  }
                   thumb.classList.remove('is-loading');
-                  return;
-                }
-                if (status === 202 && attempt < 4) {
-                  setTimeout(() => loadThumb(attempt + 1), 1500 * (attempt + 1));
-                  return;
-                }
-                thumb.classList.remove('is-loading');
-              })
-              .catch(() => { thumb.classList.remove('is-loading'); });
+                })
+                .catch(() => { thumb.classList.remove('is-loading'); });
+            };
+            img.src = poster;
           };
           loadThumb(0);
           if (it.isDiscord) {
