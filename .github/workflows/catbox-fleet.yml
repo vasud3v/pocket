@@ -113,7 +113,7 @@ jobs:
       shell: bash
       run: node scripts/stamp-assets.js
 
-    - name: Force temp/work storage to D: (Windows hub/spoke)
+    - name: "Force temp/work storage to D: (Windows hub/spoke)"
       if: matrix.leg.role != 'supabase' && runner.os == 'Windows'
       shell: pwsh
       run: |
