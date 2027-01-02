@@ -526,8 +526,52 @@
         writeArr(LATER_KEY, Array.from(laterMap.values()).slice(0, 40));
         syncLike();
         syncLater();
+
+        // Auto-resume ("Continue watching") when no explicit ?t= param is present.
+        const hasUrlTime = new URLSearchParams(window.location.search).has('t');
+        const curState = data.items.find(x => x && x.file_name === rawName);
+        if (!hasUrlTime && curState && Number(curState.position_sec) >= 5) {
+          const pos = Number(curState.position_sec);
+          const dur = Number(curState.duration_sec) || 0;
+          if (!dur || pos / dur < 0.95) {
+            const doResume = () => {
+              if ((video.currentTime || 0) < 3) {
+                try { video.currentTime = pos; } catch { /* ignore */ }
+              }
+            };
+            if (video.readyState >= 1) doResume();
+            else video.addEventListener('loadedmetadata', doResume, { once: true });
+          }
+        }
       })
       .catch(() => {});
+
+    // Periodically save playback position for Continue Watching (signed-in only).
+    if (rawName) {
+      let lastSavedPos = 0;
+      const saveProgress = () => {
+        if (signedIn !== true) return;
+        const pos = Math.floor(Number(video.currentTime) || 0);
+        const dur = Math.floor(Number(video.duration) || 0);
+        if (pos < 5 || !dur) return;
+        const storedPos = (pos / dur > 0.95) ? 0 : pos;
+        if (Math.abs(storedPos - lastSavedPos) < 5) return;
+        lastSavedPos = storedPos;
+        syncRemote(rawName, { positionSec: storedPos, durationSec: dur });
+      };
+      video.addEventListener('pause', saveProgress);
+      video.addEventListener('ended', () => {
+        if (signedIn === true && video.duration > 0) {
+          syncRemote(rawName, { positionSec: 0, durationSec: Math.floor(video.duration) });
+        }
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) saveProgress();
+      });
+      setInterval(() => {
+        if (!video.paused && !document.hidden) saveProgress();
+      }, 10_000);
+    }
 
     right.append(likeBtn, laterBtn, copyBtn);
 

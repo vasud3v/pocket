@@ -14,12 +14,25 @@ const { config } = require('./config');
 const hlsDiscord = require('./hlsDiscord');
 
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
-const POS_CACHE_TTL_MS = 10 * 60 * 1000;
+const POS_CACHE_TTL_MS = 60 * 60 * 1000;
 const NEG_CACHE_TTL_MS = 60 * 1000;
-const MAX_MEM = 500;
+const MAX_MEM = 2000;
 const metaCache = new Map();
+const sheetUrlCache = new Map();
 const inFlightUploads = new Set();
 let cachedDiscordClient = null;
+
+function rememberSheetUrl(fileName, sheetIndex, url, expiresAt) {
+  if (!fileName || !url || !/^https?:\/\//i.test(String(url))) return;
+  const exp = Number(expiresAt) || (Date.now() + POS_CACHE_TTL_MS);
+  if (exp <= Date.now() + EXPIRY_MARGIN_MS) return;
+  const key = `${fileName}:${Number(sheetIndex) || 0}`;
+  if (sheetUrlCache.size >= MAX_MEM * 2) {
+    const oldest = sheetUrlCache.keys().next().value;
+    if (oldest) sheetUrlCache.delete(oldest);
+  }
+  sheetUrlCache.set(key, { url, expiresAt: Math.min(exp - EXPIRY_MARGIN_MS, Date.now() + POS_CACHE_TTL_MS) });
+}
 
 function sbCreds() {
   const url = String(process.env.SUPABASE_URL || config.supabaseUrl || '').replace(/\/+$/, '');
@@ -121,6 +134,9 @@ async function loadStoryboardMeta(fileName) {
   const hit = metaCache.get(fileName);
   if (hit && hit.expiresAt > Date.now()) return hit.meta;
   const rows = await fetchRows(fileName);
+  for (const r of rows) {
+    if (r && r.cdn_url) rememberSheetUrl(fileName, r.sheet_index, r.cdn_url, r.cdn_expires_at);
+  }
   const meta = buildMetaFromRows(fileName, rows);
   if (metaCache.size >= MAX_MEM) {
     const oldest = metaCache.keys().next().value;
@@ -136,10 +152,17 @@ async function loadStoryboardMeta(fileName) {
 }
 
 async function resolveSheetUrl(fileName, sheetIndex = 0, { storage = null } = {}) {
+  const key = `${fileName}:${Number(sheetIndex) || 0}`;
+  const cached = sheetUrlCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.url;
+  if (cached) sheetUrlCache.delete(key);
   const rows = await fetchRows(fileName);
   const row = rows.find(r => Number(r.sheet_index) === Number(sheetIndex));
   if (!row) return null;
-  if (isUrlFresh(row)) return row.cdn_url;
+  if (isUrlFresh(row)) {
+    rememberSheetUrl(fileName, sheetIndex, row.cdn_url, row.cdn_expires_at);
+    return row.cdn_url;
+  }
 
   const client = storage || getDiscordStorage();
   if (!client || typeof client.resolve !== 'function') return row.cdn_url || null;
@@ -272,7 +295,7 @@ async function loadStoryboardMetas(fileNames) {
   try {
     const inList = names.join(',');
     const resp = await fetch(
-      `${sb.url}/rest/v1/video_storyboards?file_name=in.(${encodeURIComponent(inList).replace(/%2C/g, ',')})&select=file_name,sheet_index,cols,rows,frame_count,duration_sec,interval_sec,version,cdn_url&order=file_name.asc,sheet_index.asc`,
+      `${sb.url}/rest/v1/video_storyboards?file_name=in.(${encodeURIComponent(inList).replace(/%2C/g, ',')})&select=file_name,sheet_index,cols,rows,frame_count,duration_sec,interval_sec,version,cdn_url,cdn_expires_at&order=file_name.asc,sheet_index.asc`,
       { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, 'User-Agent': 'curl/8.5.0' } },
     );
     if (!resp.ok) return result;
@@ -281,6 +304,7 @@ async function loadStoryboardMetas(fileNames) {
     for (const row of Array.isArray(data) ? data : []) {
       if (!byFile.has(row.file_name)) byFile.set(row.file_name, []);
       byFile.get(row.file_name).push(row);
+      if (row.cdn_url) rememberSheetUrl(row.file_name, row.sheet_index, row.cdn_url, row.cdn_expires_at);
     }
     for (const name of names) {
       const meta = buildMetaFromRows(name, byFile.get(name) || []);
@@ -297,9 +321,48 @@ async function loadStoryboardMetas(fileNames) {
   return result;
 }
 
+async function warmAllMetas(limit = 2000) {
+  const sb = sbCreds();
+  if (!sb) return 0;
+  try {
+    const resp = await fetch(
+      `${sb.url}/rest/v1/video_storyboards?select=file_name,sheet_index,cols,rows,frame_count,duration_sec,interval_sec,version,cdn_url,cdn_expires_at&order=file_name.asc,sheet_index.asc&limit=${limit}`,
+      { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, 'User-Agent': 'curl/8.5.0' } },
+    );
+    if (!resp.ok) return 0;
+    const data = await resp.json();
+    const byFile = new Map();
+    for (const row of Array.isArray(data) ? data : []) {
+      if (!row || !row.file_name) continue;
+      if (!byFile.has(row.file_name)) byFile.set(row.file_name, []);
+      byFile.get(row.file_name).push(row);
+      if (row.cdn_url) rememberSheetUrl(row.file_name, row.sheet_index, row.cdn_url, row.cdn_expires_at);
+    }
+    let count = 0;
+    for (const [name, rows] of byFile.entries()) {
+      const meta = buildMetaFromRows(name, rows);
+      if (meta && metaCache.size < MAX_MEM) {
+        metaCache.set(name, { meta, expiresAt: Date.now() + POS_CACHE_TTL_MS });
+        count += 1;
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
 function clearMetaCache(fileName) {
-  if (fileName) metaCache.delete(fileName);
-  else metaCache.clear();
+  if (fileName) {
+    metaCache.delete(fileName);
+    const prefix = `${fileName}:`;
+    for (const k of Array.from(sheetUrlCache.keys())) {
+      if (k.startsWith(prefix)) sheetUrlCache.delete(k);
+    }
+  } else {
+    metaCache.clear();
+    sheetUrlCache.clear();
+  }
 }
 
 module.exports = {
@@ -307,6 +370,7 @@ module.exports = {
   isUrlFresh,
   loadStoryboardMeta,
   loadStoryboardMetas,
+  warmAllMetas,
   listBackedFileNames,
   resolveSheetUrl,
   saveSheetsToDiscord,

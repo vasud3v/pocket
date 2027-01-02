@@ -26,6 +26,7 @@ function cookieSecurity(req) {
 
 async function startSession(req, res, user) {
   const { token, expiresAt } = await db.createSession(user.id, config.sessionTtlMs);
+  invalidateSession(cookies[SESSION_COOKIE]);
   const secure = cookieSecurity(req);
   res.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secure}; Expires=${new Date(expiresAt).toUTCString()}`);
   // The userhash cookie is deliberately readable from JS: the upload form
@@ -38,6 +39,7 @@ async function endSession(req, res) {
   if (cookies[SESSION_COOKIE]) {
     try { await db.destroySession(cookies[SESSION_COOKIE]); } catch { /* ignore stale token */ }
   }
+  invalidateSession(cookies[SESSION_COOKIE]);
   const secure = cookieSecurity(req);
   res.append('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=0`);
   res.append('Set-Cookie', `${USERHASH_COOKIE}=; Path=/; SameSite=Lax${secure}; Max-Age=0`);
@@ -46,24 +48,71 @@ async function endSession(req, res) {
 // Discards the pre-login session and starts a fresh one. Prevents session
 // fixation: a token planted in a victim's browser before sign-in is invalid
 // once the password is accepted.
+// In-memory session cache (60s fresh, 5m stale grace on transient DB errors).
+// Eliminates the 550ms-2s Supabase lookup on every authenticated request.
+const SESSION_CACHE_TTL_MS = 60 * 1000;
+const SESSION_STALE_GRACE_MS = 5 * 60 * 1000;
+const SESSION_CACHE_MAX = 2000;
+const sessionCache = new Map();
+
+function invalidateSession(token) {
+  if (token) sessionCache.delete(String(token));
+}
+
+function cacheSession(token, user) {
+  if (!token) return;
+  if (sessionCache.size >= SESSION_CACHE_MAX) {
+    const oldest = sessionCache.keys().next().value;
+    if (oldest) sessionCache.delete(oldest);
+  }
+  const now = Date.now();
+  sessionCache.set(String(token), {
+    user: user || null,
+    expiresAt: now + SESSION_CACHE_TTL_MS,
+    staleUntil: now + SESSION_STALE_GRACE_MS,
+  });
+}
+
 async function rotateSession(req, res, user) {
   const cookies = parseCookies(req);
   if (cookies[SESSION_COOKIE]) {
+    invalidateSession(cookies[SESSION_COOKIE]);
     try { await db.destroySession(cookies[SESSION_COOKIE]); } catch { /* don't block login */ }
   }
   return startSession(req, res, user);
 }
 
-// Attaches req.user for the current request, if any. Calls next(err) on a
-// backend failure so Express can return a 500 instead of hanging.
+// Attaches req.user for the current request, if any. Uses the 60s session
+// cache first and falls back to stale entries for up to 5m during transient
+// database blips (e.g. Cloudflare 530) instead of failing every logged-in load.
 async function sessionMiddleware(req, res, next) {
+  const cookies = parseCookies(req);
+  const token = cookies[SESSION_COOKIE];
+  if (!token) {
+    req.user = null;
+    req.userhash = cookies[USERHASH_COOKIE] || '';
+    return next();
+  }
+  const now = Date.now();
+  const cached = sessionCache.get(String(token));
+  if (cached && cached.expiresAt > now) {
+    req.user = cached.user;
+    req.userhash = (cached.user && cached.user.userhash) || cookies[USERHASH_COOKIE] || '';
+    return next();
+  }
   try {
-    const cookies = parseCookies(req);
-    const session = await db.getSession(cookies[SESSION_COOKIE]);
-    req.user = session ? await db.findUserById(session.user_id) : null;
-    req.userhash = (req.user && req.user.userhash) || cookies[USERHASH_COOKIE] || '';
+    const session = await db.getSession(token);
+    const user = session ? await db.findUserById(session.user_id) : null;
+    cacheSession(token, user);
+    req.user = user;
+    req.userhash = (user && user.userhash) || cookies[USERHASH_COOKIE] || '';
     next();
   } catch (err) {
+    if (cached && cached.staleUntil > now && cached.user) {
+      req.user = cached.user;
+      req.userhash = (cached.user && cached.user.userhash) || cookies[USERHASH_COOKIE] || '';
+      return next();
+    }
     next(err);
   }
 }

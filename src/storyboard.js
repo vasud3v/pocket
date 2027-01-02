@@ -53,7 +53,9 @@ const NET_RW_TIMEOUT_US = 20 * 1000 * 1000;
 const TILE_VF = `scale=${TILE_W}:${TILE_H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${TILE_W}:${TILE_H},setsar=1`;
 const FAILURE_TTL_MS = 10 * 60 * 1000;
 const META_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
-const MAX_SHEET_BUFFERS = 24;
+// Each 5x5 sheet is ~110-160 KiB, so 250 sheets use ~30-40 MiB RAM max and
+// keep virtually every video thumbnail warm in memory (1.7ms vs 650ms cold).
+const MAX_SHEET_BUFFERS = 250;
 const NAME_RE = /^[a-z0-9]{1,12}(\.[a-z0-9]{1,8})?$/i;
 const KEY_PREFIX = 'storyboards/';
 const META_CACHE_PREFIX = 'sb:meta:';

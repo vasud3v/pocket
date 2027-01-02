@@ -122,7 +122,7 @@ function masterPathFor(row) {
   const variants = variantsFromRow(row);
   if (!variants.length) return null;
   if (variants.some(r => r.hls && r.hls.provider === 'discord')) {
-    return `/api/hls/${encodeURIComponent(row.name)}/discord/master.m3u8`;
+    return `/api/hls/${encodeURIComponent(row.name)}/stream/master.m3u8`;
   }
   return `/api/hls/${encodeURIComponent(row.name)}/master.m3u8`;
 }

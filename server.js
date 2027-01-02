@@ -825,26 +825,69 @@ async function ensurePublicDiscordHlsFile(name, res) {
   return row;
 }
 
-// In-memory cache for generated Discord HLS playlists (10 min TTL). Without
-// this, every cold watch-page load spent 3-4.5s querying Supabase for all
-// segment rows before the browser could even request segment 0.
+// In-memory Stale-While-Revalidate cache for Discord HLS playlists.
+// Fresh for 10 min, stale-served for up to 2 hours while refreshing in the
+// background so users never block on a 1-4s Supabase query on expiry.
 const discordPlaylistCache = new Map();
+const refreshingPlaylists = new Set();
 const DISCORD_PLAYLIST_TTL_MS = 10 * 60 * 1000;
+const DISCORD_PLAYLIST_STALE_MS = 2 * 60 * 60 * 1000;
 function getCachedPlaylist(key) {
   const hit = discordPlaylistCache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return hit.body;
-  if (hit) discordPlaylistCache.delete(key);
-  return null;
+  if (!hit) return null;
+  const now = Date.now();
+  if (now > hit.staleUntil) {
+    discordPlaylistCache.delete(key);
+    return null;
+  }
+  return { body: hit.body, stale: now > hit.expiresAt };
 }
 function setCachedPlaylist(key, body) {
   if (discordPlaylistCache.size >= 300) {
     const oldest = discordPlaylistCache.keys().next().value;
     if (oldest) discordPlaylistCache.delete(oldest);
   }
-  discordPlaylistCache.set(key, { body, expiresAt: Date.now() + DISCORD_PLAYLIST_TTL_MS });
+  const now = Date.now();
+  discordPlaylistCache.set(key, {
+    body,
+    expiresAt: now + DISCORD_PLAYLIST_TTL_MS,
+    staleUntil: now + DISCORD_PLAYLIST_STALE_MS,
+  });
+}
+function revalidateMasterPlaylist(name) {
+  const key = `m:${name}`;
+  if (refreshingPlaylists.has(key)) return;
+  refreshingPlaylists.add(key);
+  loadDiscordHlsSegments(name).then(segs => {
+    if (!segs.length) return;
+    const byQ = new Map();
+    for (const s of segs) {
+      const q = Number(s.quality);
+      if (!byQ.has(q)) byQ.set(q, { quality: q, totalBytes: 0, totalDur: 0 });
+      const entry = byQ.get(q);
+      entry.totalBytes += Number(s.size_bytes) || 0;
+      entry.totalDur += Number(s.duration_sec) || 0;
+    }
+    const variants = [...byQ.values()].map(v => ({
+      quality: v.quality,
+      width: Math.max(2, Math.round((v.quality * 16) / 9 / 2) * 2),
+      codecs: 'avc1.640028,mp4a.40.2',
+      bandwidth: v.totalDur > 0 ? Math.round((v.totalBytes * 8) / v.totalDur) : v.quality * 1500,
+    }));
+    setCachedPlaylist(key, hlsDiscord.buildMasterPlaylist(variants, name));
+  }).catch(() => {}).finally(() => refreshingPlaylists.delete(key));
+}
+function revalidateMediaPlaylist(name, quality) {
+  const key = `q:${name}:${quality}`;
+  if (refreshingPlaylists.has(key)) return;
+  refreshingPlaylists.add(key);
+  loadDiscordHlsSegments(name, quality).then(segs => {
+    if (!segs.length) return;
+    setCachedPlaylist(key, hlsDiscord.buildMediaPlaylist(name, quality, segs));
+  }).catch(() => {}).finally(() => refreshingPlaylists.delete(key));
 }
 
-app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
+app.get(['/api/hls/:name/stream/master.m3u8', '/api/hls/:name/discord/master.m3u8'], asyncRoute(async (req, res) => {
   const name = String(req.params.name || '');
   if (!(await ensurePublicDiscordHlsFile(name, res))) return;
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
@@ -852,7 +895,10 @@ app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=3600');
   const cacheKey = `m:${name}`;
   const cached = getCachedPlaylist(cacheKey);
-  if (cached) return res.send(cached);
+  if (cached) {
+    if (cached.stale) revalidateMasterPlaylist(name);
+    return res.send(cached.body);
+  }
   const segs = await loadDiscordHlsSegments(name);
   if (!segs.length) return res.status(404).type('text/plain').send('No Discord HLS segments found.');
   const byQ = new Map();
@@ -874,7 +920,7 @@ app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
   res.send(body);
 }));
 
-app.get('/api/hls/:name/discord/:quality.m3u8', asyncRoute(async (req, res) => {
+app.get(['/api/hls/:name/stream/:quality.m3u8', '/api/hls/:name/discord/:quality.m3u8'], asyncRoute(async (req, res) => {
   const name = String(req.params.name || '');
   const quality = Number(req.params.quality);
   if (!Number.isInteger(quality) || quality <= 0) return res.status(404).type('text/plain').send('Not found.');
@@ -884,7 +930,10 @@ app.get('/api/hls/:name/discord/:quality.m3u8', asyncRoute(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=3600');
   const cacheKey = `q:${name}:${quality}`;
   const cached = getCachedPlaylist(cacheKey);
-  if (cached) return res.send(cached);
+  if (cached) {
+    if (cached.stale) revalidateMediaPlaylist(name, quality);
+    return res.send(cached.body);
+  }
   const segs = await loadDiscordHlsSegments(name, quality);
   if (!segs.length) return res.status(404).type('text/plain').send('Not found.');
   const body = hlsDiscord.buildMediaPlaylist(name, quality, segs);
@@ -892,7 +941,7 @@ app.get('/api/hls/:name/discord/:quality.m3u8', asyncRoute(async (req, res) => {
   res.send(body);
 }));
 
-app.get('/api/hls/:name/discord/:quality/:seg.ts', asyncRoute(async (req, res) => {
+app.get(['/api/hls/:name/stream/:quality/:seg.ts', '/api/hls/:name/discord/:quality/:seg.ts'], asyncRoute(async (req, res) => {
   const name = String(req.params.name || '');
   const quality = Number(req.params.quality);
   const segIndex = Number(req.params.seg);
@@ -1854,7 +1903,7 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 </style>
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-13">
 <link rel="stylesheet" href="/player.css?v=mewpocket-23">
-<link rel="stylesheet" href="/watch-cinema.css?v=7">
+<link rel="stylesheet" href="/watch-cinema.css?v=12">
 </head>
 <body class="watch-page">
 <main>
@@ -1872,11 +1921,11 @@ ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
 <script src="/timeline.js?v=mewpocket-18" defer></script>
 <script src="/subtitles-ui.js?v=7" defer></script>
-<script src="/upscaler.js?v=3" defer></script>
-<script src="/watch-bar.js?v=12" defer></script>
-<script src="/recommendations.js?v=11" defer></script>
+<script src="/upscaler.js?v=4" defer></script>
+<script src="/watch-bar.js?v=13" defer></script>
+<script src="/recommendations.js?v=12" defer></script>
 <script src="/watch-cinema.js?v=3" defer></script>
-<script src="/player-init.js?v=25" defer></script>
+<script src="/player-init.js?v=31" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){
@@ -3405,6 +3454,11 @@ if (require.main === module) {
         },
       });
       storyboardHlsBackfill.start();
+      if (process.env.DISCORD_STORYBOARDS !== '0') {
+        storyboardDiscord.warmAllMetas()
+          .then(n => { if (n > 0) console.log(`[storyboard] pre-warmed ${n} storyboard metadata entries`); })
+          .catch(() => {});
+      }
     }
   });
   // Never let a half-sent body hold a connection indefinitely. The browser

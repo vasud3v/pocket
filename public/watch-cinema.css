@@ -92,6 +92,198 @@ body.watch-page .plyr video {
   background: #040207;
 }
 
+/* 5x5 Storyboard Contact-Sheet Poster — Cinema Vignette, Hairline Grid, Hover Breath */
+body.watch-page .plyr__poster {
+  background-size: cover !important;
+  background-position: center !important;
+  filter: brightness(0.76) saturate(0.92);
+  transform: scale(1);
+  transition: filter 0.28s ease, transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (hover: hover) {
+  body.watch-page .plyr:not(.plyr--playing):hover .plyr__poster {
+    filter: brightness(0.92) saturate(1.02);
+    transform: scale(1.015);
+  }
+}
+body.watch-page .plyr__poster::before,
+body.watch-page .plyr__poster::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+/* Subtle 5x5 hairline mosaic dividers (only when poster is a 5x5 sheet) */
+body.watch-page .plyr.is-mosaic .plyr__poster::before {
+  background-image:
+    linear-gradient(to right, rgba(13, 8, 20, 0.55) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(13, 8, 20, 0.55) 1px, transparent 1px);
+  background-size: 20% 20%;
+}
+/* Soft cinema vignette + center radial depth so the play button pops cleanly */
+body.watch-page .plyr__poster::after {
+  background:
+    radial-gradient(circle at 50% 50%, rgba(9, 5, 16, 0.14) 0%, rgba(9, 5, 16, 0.38) 55%, rgba(9, 5, 16, 0.72) 100%);
+}
+
+/* Frosted glass center play button */
+body.watch-page .plyr.plyr--full-ui .plyr__control--overlaid {
+  width: 68px;
+  height: 68px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: rgba(16, 10, 24, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  color: #fff;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease, box-shadow 0.2s ease, border-color 0.18s ease;
+}
+@media (hover: hover) {
+  body.watch-page .plyr.plyr--full-ui .plyr__control--overlaid:hover {
+    background: rgba(244, 114, 182, 0.88);
+    border-color: rgba(255, 255, 255, 0.5);
+    color: #160a1c;
+    transform: translate(-50%, -50%) scale(1.07);
+    box-shadow: 0 16px 42px rgba(244, 114, 182, 0.38), 0 0 0 6px rgba(244, 114, 182, 0.18);
+  }
+}
+body.watch-page .plyr.plyr--full-ui .plyr__control--overlaid:focus-visible {
+  outline: 2px solid #fdd5ea;
+  outline-offset: 4px;
+}
+body.watch-page .plyr.plyr--full-ui .plyr__control--overlaid svg {
+  width: 24px;
+  height: 24px;
+  margin-left: 2px;
+}
+@media (max-width: 640px) {
+  body.watch-page .plyr.plyr--full-ui .plyr__control--overlaid {
+    width: 54px;
+    height: 54px;
+  }
+  body.watch-page .plyr.plyr--full-ui .plyr__control--overlaid svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+/* Double-tap / double-click ±10s seek ripple indicator */
+body.watch-page .mwp-seek-ripple {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%) scale(0.86);
+  z-index: 4;
+  padding: 12px 18px;
+  border-radius: 999px;
+  background: rgba(16, 10, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+body.watch-page .mwp-seek-ripple.is-left { left: 10%; }
+body.watch-page .mwp-seek-ripple.is-right { right: 10%; }
+body.watch-page .mwp-seek-ripple.is-visible {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+
+/* Autoplay toggle + inline Reconnecting pill + Up Next countdown card */
+.vc-autoplay-toggle { width: 100%; }
+.mwp-retry-pill {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-6px);
+  z-index: 6;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(16, 10, 24, 0.9);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 650;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.18s ease;
+}
+.mwp-retry-pill.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.mwp-upnext {
+  position: absolute;
+  right: 16px;
+  bottom: 62px;
+  z-index: 6;
+  width: min(300px, calc(100% - 32px));
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(16, 10, 24, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+  color: #f8f5fc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mwp-upnext-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #f9a8d4;
+  font-variant-numeric: tabular-nums;
+}
+.mwp-upnext-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mwp-upnext-actions { display: flex; gap: 8px; margin-top: 2px; }
+.mwp-upnext-play,
+.mwp-upnext-cancel {
+  appearance: none;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mwp-upnext-play {
+  background: #f6f1fa;
+  color: #140a1b;
+  border: 0;
+}
+.mwp-upnext-play:hover { background: #fff; }
+.mwp-upnext-cancel {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(248, 245, 252, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.mwp-upnext-cancel:hover { background: rgba(255, 255, 255, 0.15); }
+
 /* Timeline sits flush at the very bottom edge below transport controls */
 body.watch-page .plyr--video .plyr__controls {
   padding: 38px 16px 0;
@@ -476,8 +668,11 @@ body.watch-page.is-lights-off .mwp-rec {
 
 @media (prefers-reduced-motion: reduce) {
   .watch-brand, .watch-chapter-pill, .watch-toast,
-  body.watch-page figcaption nav a, body.watch-page .processing-track i {
+  body.watch-page figcaption nav a, body.watch-page .processing-track i,
+  body.watch-page .plyr__poster,
+  body.watch-page .plyr.plyr--full-ui .plyr__control--overlaid {
     transition: none;
   }
+  body.watch-page .plyr:not(.plyr--playing):hover .plyr__poster { transform: none; }
   .watch-chapter-pill:active, body.watch-page figcaption nav a:active { transform: none; }
 }

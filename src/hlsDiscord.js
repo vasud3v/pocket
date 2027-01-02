@@ -80,7 +80,7 @@ function buildMasterPlaylist(variants, fileName = null) {
     if (v.codecs) attrs.push(`CODECS="${v.codecs}"`);
     lines.push(`#EXT-X-STREAM-INF:${attrs.join(',')}`);
     lines.push(fileName
-      ? `/api/hls/${encodeURIComponent(fileName)}/discord/${q}.m3u8`
+      ? `/api/hls/${encodeURIComponent(fileName)}/stream/${q}.m3u8`
       : `${q}.m3u8`);
   }
   return `${lines.join('\n')}\n`;
@@ -103,7 +103,7 @@ function buildMediaPlaylist(fileName, quality, segments) {
   for (const seg of sorted) {
     const dur = (Number(seg.duration_sec) || 0).toFixed(3);
     lines.push(`#EXTINF:${dur},`);
-    lines.push(`/api/hls/${encodeURIComponent(fileName)}/discord/${Number(quality)}/${Number(seg.seg_index)}.ts`);
+    lines.push(`/api/hls/${encodeURIComponent(fileName)}/stream/${Number(quality)}/${Number(seg.seg_index)}.ts`);
   }
   lines.push('#EXT-X-ENDLIST');
   return `${lines.join('\n')}\n`;

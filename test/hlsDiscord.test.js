@@ -38,7 +38,7 @@ test('buildMasterPlaylist sorts highest quality first and formats URLs', () => {
   ], 'demo.mp4');
   assert.match(out, /#EXTM3U/);
   assert.ok(out.indexOf('1080.m3u8') < out.indexOf('480.m3u8'));
-  assert.match(out, /\/api\/hls\/demo\.mp4\/discord\/1080\.m3u8/);
+  assert.match(out, /\/api\/hls\/demo\.mp4\/stream\/1080\.m3u8/);
 });
 
 test('buildMediaPlaylist produces valid VOD playlist pointing to Discord segments', () => {

@@ -14,8 +14,25 @@
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   const QUALITY_PREF_KEY = 'mwp_quality';
+  const SPEED_PREF_KEY = 'mwp_speed';
+  const VOLUME_PREF_KEY = 'mwp_volume';
+  const MUTED_PREF_KEY = 'mwp_muted';
+  const AUTOPLAY_PREF_KEY = 'mwp_autoplay';
   const ICON_SPRITE = '/vendor/plyr-lucide.svg?v=b53efbf51de9';
   const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+  function readPref(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      return v == null ? fallback : v;
+    } catch { return fallback; }
+  }
+  function writePref(key, val) {
+    try { localStorage.setItem(key, String(val)); } catch { /* ignore */ }
+  }
+  function isAutoplayOn() {
+    return readPref(AUTOPLAY_PREF_KEY, '1') !== '0';
+  }
 
   function getSavedQuality() {
     try {
@@ -150,6 +167,7 @@
       option.setAttribute('aria-pressed', 'false');
       option.addEventListener('click', () => {
         try { video.playbackRate = speed; } catch { /* range unsupported */ }
+        writePref(SPEED_PREF_KEY, speed);
         syncSpeed();
       });
       speedButtons.set(speed, option);
@@ -250,7 +268,29 @@
       try { window.MewUpscaler.attach(root, video, upscaleSection); } catch { /* optional */ }
     }
 
-    panel.append(header, speedSection, qualitySection, ccSection, upscaleSection, loopSection);
+    // Autoplay toggle inside the gear panel (watch pages)
+    const autoplaySection = document.createElement('div');
+    autoplaySection.className = 'vc-settings-section vc-autoplay-section';
+    const autoplayTitle = document.createElement('h2');
+    autoplayTitle.className = 'vc-settings-title';
+    autoplayTitle.textContent = 'Up next';
+    const autoplayBtn = document.createElement('button');
+    autoplayBtn.type = 'button';
+    autoplayBtn.className = 'vc-speed-option vc-autoplay-toggle';
+    const syncAutoplay = () => {
+      const on = isAutoplayOn();
+      autoplayBtn.textContent = on ? 'Autoplay: On' : 'Autoplay: Off';
+      autoplayBtn.classList.toggle('is-selected', on);
+      autoplayBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    };
+    autoplayBtn.addEventListener('click', () => {
+      writePref(AUTOPLAY_PREF_KEY, isAutoplayOn() ? '0' : '1');
+      syncAutoplay();
+    });
+    syncAutoplay();
+    autoplaySection.append(autoplayTitle, autoplayBtn);
+
+    panel.append(header, speedSection, qualitySection, ccSection, upscaleSection, loopSection, autoplaySection);
     root.appendChild(panel);
 
     function syncSpeed() {
@@ -716,6 +756,164 @@
       if (window.MewTimeline) window.MewTimeline.attach(video);
       wireLoopSection(plyr);
       applyStoryboardPoster(video);
+
+      // Restore saved playback speed, volume, and mute preferences.
+      const savedSpeed = Number(readPref(SPEED_PREF_KEY, '1'));
+      if (SPEED_OPTIONS.includes(savedSpeed) && savedSpeed !== 1) {
+        try { video.playbackRate = savedSpeed; } catch { /* ignore */ }
+      }
+      const savedVol = readPref(VOLUME_PREF_KEY, null);
+      if (savedVol !== null) {
+        const vol = Number(savedVol);
+        if (Number.isFinite(vol) && vol >= 0 && vol <= 1) {
+          try { video.volume = vol; } catch { /* ignore */ }
+        }
+      }
+      if (readPref(MUTED_PREF_KEY, '0') === '1') {
+        try { video.muted = true; } catch { /* ignore */ }
+      }
+      video.addEventListener('ratechange', () => writePref(SPEED_PREF_KEY, video.playbackRate));
+      video.addEventListener('volumechange', () => {
+        writePref(VOLUME_PREF_KEY, video.volume);
+        writePref(MUTED_PREF_KEY, video.muted ? '1' : '0');
+      });
+
+      // Inline "Reconnecting…" pill for brief network / 503 blips.
+      const playerRoot = plyr && plyr.elements && plyr.elements.container;
+      if (playerRoot) {
+        let retryPill = null;
+        let retryTimer = null;
+        const showReconnecting = (msg) => {
+          if (!retryPill) {
+            retryPill = document.createElement('div');
+            retryPill.className = 'mwp-retry-pill';
+            retryPill.setAttribute('role', 'status');
+            retryPill.setAttribute('aria-live', 'polite');
+            playerRoot.appendChild(retryPill);
+          }
+          retryPill.textContent = msg || 'Reconnecting…';
+          retryPill.classList.add('is-visible');
+        };
+        const hideReconnecting = () => {
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+          if (retryPill) retryPill.classList.remove('is-visible');
+        };
+        video.addEventListener('playing', hideReconnecting);
+        video.addEventListener('canplay', hideReconnecting);
+        video.addEventListener('error', () => {
+          showReconnecting('Connection interrupted — retrying…');
+          if (retryTimer) clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            if (video.error) {
+              const t = video.currentTime || 0;
+              if (video._mwpHls && typeof video._mwpHls.startLoad === 'function') {
+                video._mwpHls.startLoad(t);
+              } else {
+                try { video.load(); if (t > 1) video.currentTime = t; } catch { /* ignore */ }
+              }
+            }
+          }, 3000);
+        });
+        if (video._mwpHls && window.Hls && window.Hls.Events) {
+          video._mwpHls.on(window.Hls.Events.ERROR, (_, data) => {
+            if (data && data.type === window.Hls.ErrorTypes.NETWORK_ERROR && !data.fatal) {
+              showReconnecting('Reconnecting…');
+            }
+          });
+        }
+      }
+
+      // Auto-play next video overlay (5s cancelable countdown) on watch pages.
+      if (playerRoot && document.body.classList.contains('watch-page')) {
+        let upNextEl = null;
+        let upNextTimer = null;
+        const clearUpNext = () => {
+          if (upNextTimer) { clearInterval(upNextTimer); upNextTimer = null; }
+          if (upNextEl) { upNextEl.remove(); upNextEl = null; }
+        };
+        video.addEventListener('play', clearUpNext);
+        video.addEventListener('ended', () => {
+          if (!isAutoplayOn()) return;
+          const nextCard = document.querySelector('.mwp-rec-card[href]');
+          if (!nextCard) return;
+          const href = nextCard.getAttribute('href');
+          const titleEl = nextCard.querySelector('.mwp-rec-name');
+          const nextTitle = titleEl ? titleEl.textContent.trim() : 'Next video';
+          clearUpNext();
+
+          let secs = 5;
+          upNextEl = document.createElement('div');
+          upNextEl.className = 'mwp-upnext';
+          const label = document.createElement('div');
+          label.className = 'mwp-upnext-label';
+          label.textContent = `Up next in ${secs}s`;
+          const name = document.createElement('div');
+          name.className = 'mwp-upnext-title';
+          name.textContent = nextTitle;
+          const actions = document.createElement('div');
+          actions.className = 'mwp-upnext-actions';
+          const playNow = document.createElement('a');
+          playNow.href = href;
+          playNow.className = 'mwp-upnext-play';
+          playNow.textContent = 'Play now';
+          const cancel = document.createElement('button');
+          cancel.type = 'button';
+          cancel.className = 'mwp-upnext-cancel';
+          cancel.textContent = 'Cancel';
+          cancel.addEventListener('click', clearUpNext);
+          actions.append(playNow, cancel);
+          upNextEl.append(label, name, actions);
+          playerRoot.appendChild(upNextEl);
+
+          upNextTimer = setInterval(() => {
+            secs -= 1;
+            if (secs <= 0) {
+              clearUpNext();
+              window.location.href = href;
+            } else {
+              label.textContent = `Up next in ${secs}s`;
+            }
+          }, 1000);
+        });
+      }
+
+      // Double-click / double-tap left or right third of the video to seek ±10s.
+      const seekContainer = plyr && plyr.elements && plyr.elements.container;
+      if (seekContainer && document.body.classList.contains('watch-page')) {
+        let rippleEl = null;
+        let rippleTimer = null;
+        const showRipple = (dir) => {
+          if (!rippleEl) {
+            rippleEl = document.createElement('div');
+            rippleEl.className = 'mwp-seek-ripple';
+            rippleEl.setAttribute('aria-hidden', 'true');
+            seekContainer.appendChild(rippleEl);
+          }
+          rippleEl.classList.toggle('is-left', dir < 0);
+          rippleEl.classList.toggle('is-right', dir > 0);
+          rippleEl.textContent = dir < 0 ? '« 10s' : '10s »';
+          rippleEl.classList.add('is-visible');
+          if (rippleTimer) clearTimeout(rippleTimer);
+          rippleTimer = setTimeout(() => { if (rippleEl) rippleEl.classList.remove('is-visible'); }, 650);
+        };
+        seekContainer.addEventListener('dblclick', (ev) => {
+          if (ev.target && ev.target.closest && ev.target.closest('.plyr__controls, .vc-settings-menu, .mwp-upscale-divider')) return;
+          const rect = seekContainer.getBoundingClientRect();
+          if (!rect.width) return;
+          const ratio = (ev.clientX - rect.left) / rect.width;
+          if (ratio < 0.35) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
+            showRipple(-1);
+          } else if (ratio > 0.65) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 10);
+            showRipple(1);
+          }
+        }, true);
+      }
       // Let the service worker warm the 4 MiB aligned chunks for the video the
       // viewer is actually on. This runs after the first playback range has
       // had time to start, and the worker yields to active range requests, so
@@ -775,48 +973,24 @@
         setTimeout(tryMeta, delay);
       };
 
-      // Pick the brightest candidate tile (tile 1, then 0/2/3/4/6) so a black
-      // intro frame is not used as the poster when a later frame is available.
-      const paintPoster = (img, meta) => {
+      // Show the full 5x5 storyboard sheet directly as the player poster
+      // (Streamtape / Doodstream contact-sheet style) — zero canvas cropping
+      // overhead and zero extra storage or network requests.
+      const setPoster = (url, meta, isMosaic) => {
+        if (!url || video.getAttribute('poster')) return;
+        video.setAttribute('poster', url);
         try {
-          if (video.getAttribute('poster')) return;
-          const cols = Math.max(1, Number(meta.cols) || 5);
-          const rows = Math.max(1, Number(meta.rows) || 5);
-          const tw = Math.floor(img.naturalWidth / cols);
-          const th = Math.floor(img.naturalHeight / rows);
-          if (!(tw > 0 && th > 0)) return;
-          const total = Math.max(1, Math.min(Number(meta.count) || cols * rows, cols * rows));
-          const order = [1, 0, 2, 3, 4, 6].filter(i => i < total);
-          let best = order[0] || 0;
-          let bestLuma = -1;
-          try {
-            const sw = 24;
-            const sh = Math.max(1, Math.round(sw * th / tw));
-            const sample = document.createElement('canvas');
-            sample.width = sw;
-            sample.height = sh;
-            const sctx = sample.getContext('2d', { willReadFrequently: true });
-            for (const idx of order) {
-              sctx.drawImage(img, (idx % cols) * tw, Math.floor(idx / cols) * th, tw, th, 0, 0, sw, sh);
-              const data = sctx.getImageData(0, 0, sw, sh).data;
-              let sum = 0;
-              for (let i = 0; i < data.length; i += 4) {
-                sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-              }
-              const luma = sum / (data.length / 4);
-              if (luma > bestLuma) { bestLuma = luma; best = idx; }
-            }
-          } catch { /* sampling failed: fall back to tile 1/0 */ }
-          const cx = (best % cols) * tw;
-          const cy = Math.floor(best / cols) * th;
-          const canvas = document.createElement('canvas');
-          canvas.width = tw;
-          canvas.height = th;
-          canvas.getContext('2d').drawImage(img, cx, cy, tw, th, 0, 0, tw, th);
-          if (!video.getAttribute('poster')) {
-            video.setAttribute('poster', canvas.toDataURL('image/jpeg', 0.85));
+          const plyr = video._mwpPlyr;
+          const posterEl = plyr && plyr.elements && plyr.elements.poster;
+          if (posterEl) {
+            posterEl.style.backgroundImage = `url("${String(url).replace(/["\\]/g, '\\$&')}")`;
+            posterEl.style.backgroundSize = 'cover';
+            posterEl.style.backgroundRepeat = 'no-repeat';
+            posterEl.style.backgroundPosition = 'center';
           }
-        } catch { /* cross-origin canvas fallback ignored */ }
+          const container = plyr && plyr.elements && plyr.elements.container;
+          if (container) container.classList.toggle('is-mosaic', Boolean(isMosaic));
+        } catch { /* ignore */ }
       };
 
       const trySheet = meta => {
@@ -826,7 +1000,7 @@
           || `/api/storyboard/${encodeURIComponent(name)}/sheet.jpg?i=0${meta.version ? `&v=${encodeURIComponent(meta.version)}` : ''}`;
         const img = new Image();
         img.crossOrigin = 'anonymous';
-        img.onload = () => paintPoster(img, meta);
+        img.onload = () => setPoster(sheetUrl, meta, true);
         // Stop on sheet error when metadata already reported ready to avoid
         // repeating 404 requests for a missing sprite sheet.
         img.onerror = () => {};
@@ -837,9 +1011,7 @@
         if (video.getAttribute('poster')) return;
         const img = new Image();
         img.crossOrigin = 'anonymous';
-        img.onload = () => {
-          if (!video.getAttribute('poster')) video.setAttribute('poster', posterUrl);
-        };
+        img.onload = () => setPoster(posterUrl, fallbackMeta, false);
         img.onerror = () => {
           if (fallbackMeta) trySheet(fallbackMeta);
         };
@@ -853,10 +1025,11 @@
           if (res.status === 200) {
             const meta = await res.json();
             if (meta && meta.ready !== false) {
-              if (meta.poster === true && meta.posterUrl) {
-                tryPoster(meta.posterUrl, meta);
-              } else {
+              // Prefer the full 5x5 storyboard sheet over a single poster frame.
+              if (meta.sheet || (Array.isArray(meta.sheets) && meta.sheets[0])) {
                 trySheet(meta);
+              } else if (meta.poster === true && meta.posterUrl) {
+                tryPoster(meta.posterUrl, meta);
               }
               return;
             }

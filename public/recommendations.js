@@ -274,6 +274,21 @@
           meta.append(name, sub);
 
           card.append(thumb, meta);
+          // Warm the target video's HLS master playlist on hover/focus so
+          // clicking into it hits the server's in-memory cache (~2ms) instead
+          // of waiting on a cold Supabase lookup.
+          const warmOnIntent = () => {
+            if (!it.name || card.dataset.mwpWarmed === '1') return;
+            const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+            if (conn && (conn.saveData || /(^|-)2g$/.test(conn.effectiveType || ''))) return;
+            card.dataset.mwpWarmed = '1';
+            fetch(`/api/hls/${encodeURIComponent(it.name)}/stream/master.m3u8`, {
+              credentials: 'same-origin',
+              priority: 'low',
+            }).catch(() => {});
+          };
+          card.addEventListener('pointerenter', warmOnIntent, { once: true });
+          card.addEventListener('focus', warmOnIntent, { once: true });
           grid.appendChild(card);
         }
         section.hidden = false;

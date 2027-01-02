@@ -39,7 +39,7 @@
       const parsed = new URL(s, pageOrigin || 'https://mew-pocket.de5.net');
       if (pageOrigin && parsed.origin === pageOrigin) return true;
       // Known CORS-enabled endpoints in MewPocket (server.js sends ACAO: *).
-      if (/\/api\/hls\/[^/]+\/discord\//i.test(parsed.pathname)) return true;
+      if (/\/api\/hls\/[^/]+\/(?:stream|discord)\//i.test(parsed.pathname)) return true;
       return false;
     } catch {
       return false;
