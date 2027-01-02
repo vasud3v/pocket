@@ -1820,7 +1820,7 @@ button:disabled { cursor:not-allowed; opacity:.62; }
 }
 
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V3 */
-/* Catbox-style dark theme: black canvas, charcoal surfaces, and violet controls. */
+/* Mew Pocket-style dark theme: black canvas, charcoal surfaces, and violet controls. */
 :root[data-theme="dark"] { color-scheme:dark; }
 :root[data-theme="dark"] body {
   background-color:#000;
@@ -2556,7 +2556,7 @@ body { margin: 0; }
   }
 }
 
-/* MewPocket palette: rose pocket, plum outline, and cream cat. */
+/* Mew Pocket palette: rose pocket, plum outline, and cream cat. */
 :root {
   --brand-rose: #a54d80;
   --brand-plum: #66406e;
@@ -3566,29 +3566,24 @@ html[data-theme="light"] {
   .light-sky .sakura-petal { display: none; animation: none; }
 }
 
-/* Keep home-page artwork in fixed corner frames so different source ratios
-   share the same visual anchors and stay clear of the upload content. */
+/* Anchor the artwork itself (including narrow portraits) to the viewport edges. */
 .classic-home .legacy-artwork.top-left-waifu {
-  top: 12px;
-  left: 12px;
-  width: min(12vw, 148px);
-  height: min(24vh, 170px);
-  max-height: none;
-  object-position: top center;
+  top:0; left:0;
+  width:min(14vw, 156px);
+  height:min(25dvh, 184px);
+  max-height:none;
+  object-position:top left;
 }
 .classic-home .legacy-artwork.bottom-right-waifu {
-  right: 0;
-  bottom: -5px;
-  width: auto;
-  height: auto;
-  max-width: min(24vw, 260px);
-  max-height: min(55vh, 490px);
-  object-position: bottom right;
+  bottom:0; right:0;
+  width:min(21vw, 264px, calc((100vw - 910px) / 2));
+  height:min(40dvh, 380px);
+  max-width:none; max-height:none;
+  object-position:bottom right;
 }
 .classic-home .legacy-artwork.home-artwork { opacity: .84; }
 :root[data-theme="dark"] .classic-home .legacy-artwork.home-artwork { opacity: .9; }
-.classic-home .legacy-artwork.home-artwork.is-changing,
-:root[data-theme="dark"] .classic-home .legacy-artwork.home-artwork.is-changing { opacity: 0; }
+
 
 /* Upload-first home with a simple link row. */
 @font-face {
@@ -3598,9 +3593,9 @@ html[data-theme="light"] {
   font-display: swap;
   src: url("/assets/fonts/nunito-latin-700.woff2?v=fa89300b9bbb") format("woff2");
 }
-.catbox-home { min-height:100vh; min-height:100dvh; background:transparent; color:var(--foreground); text-align:center; }
-.catbox-home .classic-main { width:100%; max-width:none; gap:0; }
-.catbox-home .home-brand-hero { width:min(100%,654px); min-height:132px; display:grid; place-items:center; margin:0 auto; padding:28px 16px 0; color:var(--foreground); }
+.mewpocket-home { min-height:100vh; min-height:100dvh; background:transparent; color:var(--foreground); text-align:center; }
+.mewpocket-home .classic-main { width:100%; max-width:none; gap:0; }
+.mewpocket-home .home-brand-hero { width:min(100%,654px); min-height:132px; display:grid; place-items:center; margin:0 auto; padding:28px 16px 0; color:var(--foreground); }
 .home-brand-title { margin:0; font-size:inherit; }
 .home-brand-wordmark { display:inline-flex; align-items:center; justify-content:center; gap:14px; color:var(--brand-plum); font-family:"Nunito",var(--font-sans); font-size:clamp(42px,5.5vw,60px); font-weight:700; letter-spacing:-.025em; line-height:1.15; text-decoration:none; }
 .home-brand-wordmark:hover { color:var(--brand-plum); text-decoration:none; }
@@ -3608,65 +3603,63 @@ html[data-theme="light"] {
 .home-brand-accent { color:var(--primary); }
 :root[data-theme="dark"] .home-brand-wordmark { color:var(--foreground); }
 :root[data-theme="dark"] .home-brand-accent { color:var(--ui-link); }
-.catbox-home .classic-uploader { width:min(654px,calc(100% - 28px)); margin:36px auto 0; }
-.catbox-home .dropzone { min-height:250px; padding:24px; border:2px solid var(--upload-border); border-radius:4px; background:var(--upload-surface); color:var(--brand-plum); }
-.catbox-home .dropzone:hover,.catbox-home .dropzone.is-dragging { border-color:var(--ring); background:var(--upload-hover); }
-.catbox-home .dropzone-title { font-size:24px; }
-.catbox-home .dropzone-hint { color:var(--muted-foreground); font-size:14px; }
-.catbox-home .urlUploads { margin-top:10px; }
-.catbox-home .urlUploads p { margin:0; }
-.catbox-home .classic-link { padding:8px 10px; color:var(--ui-link); }
-.catbox-home .classic-link:hover { color:var(--ui-link-hover); }
-.catbox-home .classic-nav { width:min(92%,900px); display:flex; margin:20px auto 0; color:var(--ui-link); font-size:14px; }
-.catbox-home .classic-nav a,.catbox-home .classic-nav button { min-height:40px; color:var(--ui-link); }
-.catbox-home .classic-nav a:hover,.catbox-home .classic-nav button:hover { color:var(--ui-link-hover); }
-.catbox-home .mobile-nav { display:none; }
-.catbox-home .classic-support { width:min(45%,560px); margin:18px auto 16px; padding:12px; border:2px solid var(--border); border-radius:25px; background:var(--card); box-shadow:none; }
-.catbox-home .classic-support-links { gap:8px; }
-.catbox-home .classic-support-links a { min-height:44px; padding:7px 12px; border:1px solid var(--border); border-radius:8px; background:var(--secondary); color:var(--secondary-foreground); }
-.catbox-home .classic-notice { width:min(90%,560px); margin:16px auto 20px; padding:10px; border:2px solid var(--border); border-radius:25px; background:var(--card); }
-.catbox-home .classic-privacy-note { width:min(90%,680px); margin:10px auto 14px; color:var(--muted-foreground); font-size:14px; }
-.catbox-home .legacy-footer { margin:14px auto 0; color:var(--ui-link); font-size:14px; }
-.catbox-home .legacy-footer a { color:var(--ui-link); }
-:root[data-theme="dark"] .catbox-home { background:transparent; color:var(--foreground); }
-:root[data-theme="dark"] .catbox-home .classic-support,:root[data-theme="dark"] .catbox-home .classic-notice { border-color:var(--border); background:var(--card); }
-:root[data-theme="dark"] .catbox-home .dropzone { border-color:var(--upload-border); background:var(--card); color:var(--foreground); }
-:root[data-theme="dark"] .catbox-home .dropzone:hover,:root[data-theme="dark"] .catbox-home .dropzone.is-dragging { border-color:var(--ring); background:color-mix(in oklch, var(--card) 82%, var(--accent)); }
-:root[data-theme="dark"] .catbox-home .dropzone-title { color:var(--foreground); }
-:root[data-theme="dark"] .catbox-home .dropzone-hint { color:var(--card-foreground); }
-:root[data-theme="dark"] .catbox-home .dropzone:focus-within { outline-color:var(--ring); }
-.catbox-home .legacy-artwork { display:block; z-index:0; pointer-events:none; }
-.catbox-home .classic-main > :not(.legacy-artwork) { position:relative; z-index:1; }
-:root[data-theme="light"] .catbox-home .dropzone,
-:root[data-theme="light"] .catbox-home .classic-support,
-:root[data-theme="light"] .catbox-home .classic-notice {
+.mewpocket-home .classic-uploader { width:min(654px,calc(100% - 28px)); margin:36px auto 0; }
+.mewpocket-home .dropzone { min-height:250px; padding:24px; border:2px solid var(--upload-border); border-radius:4px; background:var(--upload-surface); color:var(--brand-plum); }
+.mewpocket-home .dropzone:hover,.mewpocket-home .dropzone.is-dragging { border-color:var(--ring); background:var(--upload-hover); }
+.mewpocket-home .dropzone-title { font-size:24px; }
+.mewpocket-home .dropzone-hint { color:var(--muted-foreground); font-size:14px; }
+.mewpocket-home .urlUploads { margin-top:10px; }
+.mewpocket-home .urlUploads p { margin:0; }
+.mewpocket-home .classic-link { padding:8px 10px; color:var(--ui-link); }
+.mewpocket-home .classic-link:hover { color:var(--ui-link-hover); }
+.mewpocket-home .classic-nav { width:min(92%,900px); display:flex; margin:20px auto 0; color:var(--ui-link); font-size:14px; }
+.mewpocket-home .classic-nav a,.mewpocket-home .classic-nav button { min-height:40px; color:var(--ui-link); }
+.mewpocket-home .classic-nav a:hover,.mewpocket-home .classic-nav button:hover { color:var(--ui-link-hover); }
+.mewpocket-home .mobile-nav { display:none; }
+.mewpocket-home .classic-support { width:min(45%,560px); margin:18px auto 16px; padding:12px; border:2px solid var(--border); border-radius:25px; background:var(--card); box-shadow:none; }
+.mewpocket-home .classic-support-links { gap:8px; }
+.mewpocket-home .classic-support-links a { min-height:44px; padding:7px 12px; border:1px solid var(--border); border-radius:8px; background:var(--secondary); color:var(--secondary-foreground); }
+.mewpocket-home .classic-notice { width:min(90%,560px); margin:16px auto 20px; padding:10px; border:2px solid var(--border); border-radius:25px; background:var(--card); }
+.mewpocket-home .classic-privacy-note { width:min(90%,680px); margin:10px auto 14px; color:var(--muted-foreground); font-size:14px; }
+.mewpocket-home .legacy-footer { margin:14px auto 0; color:var(--ui-link); font-size:14px; }
+.mewpocket-home .legacy-footer a { color:var(--ui-link); }
+:root[data-theme="dark"] .mewpocket-home { background:transparent; color:var(--foreground); }
+:root[data-theme="dark"] .mewpocket-home .classic-support,:root[data-theme="dark"] .mewpocket-home .classic-notice { border-color:var(--border); background:var(--card); }
+:root[data-theme="dark"] .mewpocket-home .dropzone { border-color:var(--upload-border); background:var(--card); color:var(--foreground); }
+:root[data-theme="dark"] .mewpocket-home .dropzone:hover,:root[data-theme="dark"] .mewpocket-home .dropzone.is-dragging { border-color:var(--ring); background:color-mix(in oklch, var(--card) 82%, var(--accent)); }
+:root[data-theme="dark"] .mewpocket-home .dropzone-title { color:var(--foreground); }
+:root[data-theme="dark"] .mewpocket-home .dropzone-hint { color:var(--card-foreground); }
+:root[data-theme="dark"] .mewpocket-home .dropzone:focus-within { outline-color:var(--ring); }
+.mewpocket-home .legacy-artwork { display:block; z-index:0; pointer-events:none; }
+.mewpocket-home .classic-main > :not(.legacy-artwork) { position:relative; z-index:1; }
+:root[data-theme="light"] .mewpocket-home .dropzone,
+:root[data-theme="light"] .mewpocket-home .classic-support,
+:root[data-theme="light"] .mewpocket-home .classic-notice {
   box-shadow: 0 18px 42px rgba(100, 105, 123, .08), 0 2px 8px rgba(100, 105, 123, .05), inset 0 1px 0 rgba(255, 255, 255, .62);
 }
-:root[data-theme="light"] .catbox-home .dropzone {
+:root[data-theme="light"] .mewpocket-home .dropzone {
   background: color-mix(in srgb, var(--upload-surface) 96%, white);
 }
-:root[data-theme="light"] .catbox-home .classic-support,
-:root[data-theme="light"] .catbox-home .classic-notice {
+:root[data-theme="light"] .mewpocket-home .classic-support,
+:root[data-theme="light"] .mewpocket-home .classic-notice {
   background: color-mix(in srgb, var(--card) 96%, white);
 }
 @media (max-width:800px) {
-  .catbox-home { padding-inline:14px; }
-  .catbox-home .home-brand-hero { min-height:108px; padding-top:24px; }
+  .mewpocket-home { padding-inline:14px; }
+  .mewpocket-home .home-brand-hero { min-height:108px; padding-top:24px; }
   .home-brand-wordmark { gap:10px; font-size:clamp(32px,9vw,46px); }
   .home-brand-symbol { width:52px; height:52px; }
-  .catbox-home .classic-uploader { width:100%; margin-top:30px; }
-  .catbox-home .dropzone { min-height:220px; }
-  .catbox-home .classic-nav { display:none; }
-  .catbox-home .mobile-nav { display:block; }
-  .catbox-home .classic-support { width:min(92%,560px); }
-  .catbox-home .classic-notice { width:min(92%,560px); }
-  .catbox-home .legacy-artwork.top-left-waifu { width:min(20vw,84px); max-height:18vh; }
-  .catbox-home .legacy-artwork.bottom-right-waifu { display:none; }
+  .mewpocket-home .classic-uploader { width:100%; margin-top:30px; }
+  .mewpocket-home .dropzone { min-height:220px; }
+  .mewpocket-home .classic-nav { display:none; }
+  .mewpocket-home .mobile-nav { display:block; }
+  .mewpocket-home .classic-support { width:min(92%,560px); }
+  .mewpocket-home .classic-notice { width:min(92%,560px); }
 }
 @media (max-width:420px) {
-  .catbox-home .classic-nav { font-size:13px; gap:2px 8px; }
-  .catbox-home .classic-support { width:100%; }
-  .catbox-home .classic-notice { width:100%; }
+  .mewpocket-home .classic-nav { font-size:13px; gap:2px 8px; }
+  .mewpocket-home .classic-support { width:100%; }
+  .mewpocket-home .classic-notice { width:100%; }
 }
 
 /* UX audit F1: keep the contact form's primary action inside the fold at
@@ -3827,7 +3820,7 @@ html[data-theme="light"] {
 
 /* ==========================================================================
    Redesigned album page (/a/:short)
-   Uses MewPocket tokens (--background, --card, --border, --primary, etc.)
+   Uses Mew Pocket tokens (--background, --card, --border, --primary, etc.)
    ========================================================================== */
 
 .album-shell {
@@ -4853,23 +4846,41 @@ input[type="url"].field {
 
 /* Keep decorative corner artwork strictly clear of content columns on all laptop/tablet widths.
    - Standard .wrap / .account-layout is 980px wide, so side gutters are only (100vw - 980px) / 2.
-   - Home .classic-nav is 900px wide, so side gutters are (100vw - 900px) / 2.
+   - The home navigation is 900px wide. Its artwork uses the available side gutters.
    - Album .album-page is 1180px wide, so hide side artwork until gutters fit cleanly. */
 @media (max-width: 1460px) {
   .legacy-artwork.page-artwork { display: none !important; }
 }
-@media (max-width: 1380px) {
-  .legacy-artwork.home-artwork.bottom-right-waifu,
-  .legacy-artwork.home-artwork.top-left-waifu {
-    max-width: clamp(0px, calc((100vw - 940px) / 2 - 12px), 220px);
+/* With narrow gutters, use the space below the content instead of covering it.
+   Absolutely positioned grid children never increase the document height. */
+@media (max-width:1080px) {
+  .classic-home.mewpocket-home {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1fr);
+  }
+  .mewpocket-home .classic-main { grid-row:1; min-height:0; }
+  .classic-home .legacy-artwork.top-left-waifu {
+    position:absolute;
+    width:min(13vw, 106px);
+    height:min(12dvh, 112px);
+  }
+  .classic-home .legacy-artwork.bottom-right-waifu {
+    position:absolute;
+    grid-row-start:2;
+    width:min(26vw, 160px);
+    height:clamp(0px, 100% - 6px, min(20dvh, 172px));
   }
 }
-@media (max-width: 1180px) {
-  .legacy-artwork.page-artwork,
-  .legacy-artwork.bottom-right-waifu,
-  .legacy-artwork.top-left-waifu { display: none !important; }
+@media (max-width:1080px) and (min-height:671px) and (max-height:920px) {
+  .classic-home.mewpocket-home .dropzone { min-height:clamp(148px, 100dvh - 660px, 220px); }
 }
-
+@media (max-width:1080px) and (max-height:670px) {
+  .classic-home .legacy-artwork.top-left-waifu { height:60px; }
+}
+@media (max-width:1080px) and (max-height:455px) {
+  .classic-home .legacy-artwork.top-left-waifu { display:none; }
+}
 @media (max-width: 760px) {
   .file-row { grid-template-columns:auto minmax(0,1fr) auto; gap:4px 8px; padding:12px 4px; }
   .file-row .row-select { grid-column:1; grid-row:1/3; align-self:start; }
@@ -4877,4 +4888,120 @@ input[type="url"].field {
   .file-size { grid-column:2; grid-row:2; }
   .file-date { grid-column:3; grid-row:2; text-align:right; }
   .row-actions { grid-column:2/-1; grid-row:3; align-self:start; flex-direction:row; flex-wrap:wrap; justify-content:flex-end; }
+}
+
+/* Upload results appear only after a transfer. */
+.pocket-recent {
+  width:min(100%, 560px); margin:20px auto; padding:14px 18px; text-align:left;
+  background:var(--card); border:1px solid var(--border); border-radius:var(--radius);
+}
+.pocket-recent > div { display:flex; align-items:center; justify-content:space-between; }
+.pocket-recent ul { margin:0 0 8px; padding:0; max-height:300px; overflow:auto; }
+.pocket-item button,.pocket-recent button {
+  background:none; border:0; color:var(--ui-link); cursor:pointer; padding:0; min-height:40px;
+}
+.pocket-item small,.pocket-recent small { color:var(--muted-foreground); font-size:14px; line-height:1.5; }
+.pocket-item button:disabled { opacity:.62; cursor:default; }
+.pocket-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px 12px; border-top:1px solid var(--panel-line,var(--border)); padding:10px 0; text-align:left; font-size:15px; }
+.pocket-item > div { border:0; min-width:0; }
+.pocket-recent .pocket-item small { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.pocket-item :is(strong,a,small) { display:block; overflow-wrap:anywhere; }
+.pocket-item a { font-weight:650; }
+.pocket-item progress { grid-column:1/-1; width:100%; height:6px; accent-color:var(--primary); }
+.pocket-item button,.pocket-recent button { font-size:14px; font-weight:650; }
+
+/* Keep the classic home within the viewport. Contact is already in both menus. */
+.mewpocket-home .legacy-footer { display:none; }
+.mewpocket-home .classic-support { width:min(100%,560px); }
+@media (max-height:1000px) {
+  .mewpocket-home .home-brand-hero { min-height:clamp(76px,13dvh,116px); padding-top:10px; }
+  .mewpocket-home .classic-uploader { margin-top:clamp(10px,2dvh,18px); }
+  .mewpocket-home .dropzone { min-height:clamp(150px,29dvh,250px); }
+  .mewpocket-home .classic-nav { margin-top:6px; }
+  .mewpocket-home .classic-support,.mewpocket-home .classic-notice { margin-block:10px 0; }
+  .mewpocket-home .classic-privacy-note { margin-block:14px 0; }
+}
+/* These panels repeat destinations available in the navigation. */
+@media (max-height:1000px) {
+  .mewpocket-home:has(.classic-expiry) .classic-support { display:none; }
+}
+@media (max-height:650px), (max-width:360px), (max-height:800px) and (max-width:800px) {
+  .mewpocket-home .classic-support { display:none; }
+}
+@media (max-height:770px) {
+  .mewpocket-home:has(.classic-expiry) .classic-notice { display:none; }
+}
+@media (max-height:600px), (max-height:670px) and (max-width:800px) {
+  .mewpocket-home .classic-notice { display:none; }
+  .mewpocket-home .home-brand-wordmark { font-size:32px; }
+  .mewpocket-home .home-brand-symbol { width:42px; height:42px; }
+  .mewpocket-home .home-brand-hero { min-height:52px; padding:0; }
+  .mewpocket-home .dropzone { min-height:112px; padding:10px; }
+  .mewpocket-home .classic-expiry { margin:6px auto; }
+}
+
+@media (max-height:455px) {
+  .mewpocket-home .home-brand-hero { display:none; }
+  .mewpocket-home .classic-uploader { margin-top:0; }
+  .mewpocket-home .dropzone { min-height:84px; padding:6px; }
+  .mewpocket-home .classic-privacy-note { margin-top:4px; }
+  .mewpocket-home .classic-nav { display:none; }
+  .mewpocket-home .mobile-nav { display:block; }
+}
+
+/* Plum is drawn against the left edge. Keep the portrait upright and
+   soften the lower edge of the sweater where it meets the page. */
+.legacy-artwork.top-left-waifu[src*="/plum-peek."] {
+  object-fit:contain;
+  object-position:left top;
+  mask-image:linear-gradient(to bottom, black 78%, transparent 100%);
+  aspect-ratio:3 / 4;
+  height:auto;
+  max-height:min(26dvh,200px);
+  width:min(15vw,150px);
+  left:-1px;
+}
+@media (max-width:1080px) {
+  .legacy-artwork.top-left-waifu[src*="/plum-peek."] {
+    width:min(16vw,86px,8.5dvh);
+  }
+}
+@media (max-width:1080px) and (max-height:670px) {
+  .legacy-artwork.top-left-waifu[src*="/plum-peek."] { width:44px; }
+}
+
+/* The gallery scrolls independently of the uploader. */
+#art-gallery {
+  width:min(920px,94vw); max-width:none; max-height:90dvh; padding:0; margin:auto;
+  border:1px solid var(--border); border-radius:20px; background:var(--card);
+  color:var(--foreground); box-shadow:0 18px 80px #24132640; text-align:left;
+}
+#art-gallery[open] { display:flex; flex-direction:column; }
+#art-gallery::backdrop { background:rgba(39,20,44,.46); }
+#art-gallery header {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  padding:14px 20px; border-bottom:1px solid var(--border);
+}
+#art-gallery h2 { font-size:22px; margin:0; }
+#art-gallery h3 { font-size:17px; margin:22px 0 12px; }
+#art-gallery .art-scroll { overflow:auto; overscroll-behavior:contain; padding:0 20px 22px; }
+#art-gallery [role=status] { font-size:14px; color:var(--muted-foreground); }
+.art-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(118px,100%),1fr)); gap:10px; }
+.art-grid.art-portraits { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.art-grid a {
+  display:flex; flex-direction:column; align-items:center; gap:8px; padding:10px;
+  border:1px solid var(--border); border-radius:12px; background:var(--background);
+  color:var(--foreground); font-size:13px; text-align:center;
+}
+.art-grid a:is(:hover,:focus-visible) { background:var(--accent); border-color:var(--primary); }
+.art-grid img { width:100%; height:132px; object-fit:contain; }
+.art-portraits img { height:clamp(150px,29dvh,270px); }
+@media(max-width:620px) {
+  .art-grid,.art-grid.art-portraits { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #art-gallery .art-scroll { padding:0 12px 14px; }
+  #art-gallery header { padding:10px 12px; }
+  #art-gallery h2 { font-size:18px; }
+}
+@media (min-width:801px) and (max-width:960px) {
+  .mewpocket-home .classic-nav { width:100%; gap:0 8px; font-size:13px; }
 }

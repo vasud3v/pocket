@@ -30,13 +30,14 @@
   class UploadQueue {
     constructor({
       concurrency = 5, retries = 2, uploader, onUpdate,
-      adaptive = false, minConcurrency = 1, maxConcurrency = 16,
+      persistHistory = true, adaptive = false, minConcurrency = 1, maxConcurrency = 16,
     } = {}) {
       this.concurrency = Math.max(1, Number(concurrency) || 5);
       this.retries = Math.max(0, Number(retries) || 0);
       if (typeof uploader !== 'function') throw new TypeError('uploader must be a function');
       this.uploader = uploader;
       this.onUpdate = typeof onUpdate === 'function' ? onUpdate : () => {};
+      this.persistHistory = persistHistory;
       this.adaptive = Boolean(adaptive);
       this.minConcurrency = Math.max(1, Number(minConcurrency) || 1);
       this.maxConcurrency = Math.max(this.minConcurrency, Number(maxConcurrency) || 16);
@@ -83,7 +84,7 @@
     }
 
     emit() {
-      this.saveHistory();
+      if (this.persistHistory) this.saveHistory();
       this.onUpdate(this.stats, this.items);
     }
 
@@ -162,7 +163,7 @@
 
     async process(item) {
       let penalized = false;
-      while (!this.cancelled && item.attempts <= this.retries) {
+      while (!this.cancelled && item.status !== 'cancelled' && item.attempts <= this.retries) {
         item.attempts += 1;
         const controller = new AbortController();
         this.controllers.set(item.id, controller);
@@ -173,12 +174,14 @@
           const url = await this.uploader(item.file, {
             signal: controller.signal,
             onProgress: (sent, total) => {
+              if (controller.signal.aborted) return;
               item.sent = Math.min(Number(sent) || 0, item.total);
               if (Number(total) > 0) item.total = Number(total);
               this.emit();
             },
-            onStatus: status => { item.status = status; this.emit(); },
+            onStatus: status => { if (!controller.signal.aborted) { item.status = status; this.emit(); } },
           });
+          if (controller.signal.aborted) throw new Error('Cancelled');
           item.url = url;
           item.status = 'done';
           item.sent = item.total;
@@ -207,6 +210,14 @@
         }
       }
       return { ok: false, penalized };
+    }
+
+    cancelItem(id) {
+      const item = this.items.find(entry => entry.id === id);
+      if (!item || !['queued', 'uploading', 'processing'].includes(item.status)) return;
+      item.status = 'cancelled';
+      this.controllers.get(id)?.abort();
+      this.emit();
     }
 
     cancel() {

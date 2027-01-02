@@ -98,3 +98,34 @@ test('UploadQueue reports aggregate progress', () => {
   q.items[1].sent = 100;
   assert.equal(q.stats.percent, 50);
 });
+
+test('cancelling one active and one queued file leaves the next upload intact', async () => {
+  const started = [];
+  const q = new UploadQueue({
+    concurrency: 1,
+    uploader: async (input, { signal }) => {
+      started.push(input.name);
+      if (input.name === 'first') {
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      }
+      return 'https://example.test/' + input.name;
+    },
+  });
+  q.add([file('first', 1), file('second', 1), file('third', 1)]);
+  const run = q.run();
+  q.cancelItem(q.items[1].id);
+  q.cancelItem(q.items[0].id);
+  await run;
+  assert.deepEqual(started, ['first', 'third']);
+  assert.deepEqual(q.items.map(item => item.status), ['cancelled', 'cancelled', 'done']);
+  assert.equal(q.items[0].url, null);
+});
+
+test('tab-only uploads skip persistent queue history', async () => {
+  const q = new UploadQueue({ persistHistory: false, uploader: async () => 'https://example.test/f' });
+  let writes = 0;
+  q.saveHistory = () => { writes++; };
+  await q.add([file('example.txt', 12)]).run();
+  assert.equal(writes, 0);
+  assert.equal(q.stats.done, 1);
+});

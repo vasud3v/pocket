@@ -63,7 +63,7 @@
   // the object bucket. The bucket may offer one visibility or a choice.
   let VISIBILITY_OPTIONS = [];
   let DEFAULT_VISIBILITY = 'public';
-  fetch('/api/config', { signal: AbortSignal.timeout(5000) })
+  const uploadConfig = fetch('/api/config', { signal: AbortSignal.timeout(5000) })
     .then(response => response.ok ? response.json() : null)
     .then(cfg => {
       if (!cfg) return;
@@ -78,9 +78,6 @@
       // Reflection of the resolved limits: makes a confusing "file too large"
       // message explainable from the console instead of guesswork.
       globalThis.__mwpLimits = () => ({ MAX_FILE_BYTES, MAX_UPLOAD_BYTES, LARGE_UPLOADS, HF_PART_CONCURRENCY });
-      // The shell is rendered before this resolves, so the visible limits were
-      // the built-in defaults. Correct them instead of leaving the page lying.
-      // Support bar removed from UI.
       // Parallel bucket parts: the server knows what its buckets tolerate.
       try {
         if (Number(cfg.largePartConcurrency) > 0) {
@@ -92,6 +89,7 @@
       if (policy.default) DEFAULT_VISIBILITY = String(policy.default);
       if (Number(cfg.batchConcurrency) > 0) BATCH_CONCURRENCY = Math.min(16, Number(cfg.batchConcurrency));
       BATCH_ADAPTIVE = Boolean(cfg.adaptiveBatches);
+      return cfg;
     })
     .catch(() => {});
 
@@ -453,23 +451,24 @@
     try { localStorage.setItem(RESUME_KEY, JSON.stringify(list.slice(0, 200))); } catch { /* private mode */ }
   }
   const fileKey = file => `${file.name}|${file.size || 0}|${file.lastModified || 0}`;
-  function findSession(file) {
+  function findSession(file, time = null) {
     const key = fileKey(file);
-    return readSessions().find(s => s.key === key) || null;
+    return readSessions().find(s => s.key === key && s.time === time) || null;
   }
-  function saveSession(file, session) {
+  function saveSession(file, session, time = null) {
     const key = fileKey(file);
     const list = readSessions().filter(s => s.key !== key);
-    list.unshift({ key, uploadId: session.uploadId, token: session.token, createdAt: Date.now() });
+    list.unshift({ key, time, uploadId: session.uploadId, token: session.token, createdAt: Date.now() });
     writeSessions(list);
   }
   function clearSession(file) {
     writeSessions(readSessions().filter(s => s.key !== fileKey(file)));
   }
   const RESUME_TTL_MS = 24 * 60 * 60 * 1000;
+  let foregroundUploads = 0;
   let activeUploadCount = 0;
   window.addEventListener('beforeunload', event => {
-    if (activeUploadCount > 0) {
+    if (activeUploadCount > 0 || foregroundUploads > 0) {
       event.preventDefault();
       event.returnValue = '';
     }
@@ -556,7 +555,10 @@
       }
       if (!probe.ok) {
         const body = (await probe.text().catch(() => '')).trim();
-        if (probe.status === 404) throw uploadError('This upload session expired. Please try again.', probe);
+        if (probe.status === 404) {
+          clearSession(file);
+          throw uploadError('This upload session expired. Please try again.', probe);
+        }
         throw uploadError(body || 'This upload session expired. Please try again.', probe);
       }
       received = (await probe.json().catch(() => ({}))).received || 0;
@@ -715,9 +717,9 @@
   function writeHfSessions(list) {
     try { localStorage.setItem(HF_RESUME_KEY, JSON.stringify(list.slice(0, 100))); } catch { /* private mode */ }
   }
-  function saveHfSession(file, session) {
+  function saveHfSession(file, session, time, visibility) {
     const list = readHfSessions().filter(s => s.key !== fileKey(file));
-    list.unshift({ key: fileKey(file), uploadId: session.uploadId, token: session.token, createdAt: Date.now() });
+    list.unshift({ key: fileKey(file), time, visibility, uploadId: session.uploadId, token: session.token, createdAt: Date.now() });
     writeHfSessions(list);
   }
   function clearHfSession(file) {
@@ -729,7 +731,8 @@
     if (file.size > MAX_UPLOAD_BYTES) throw new Error(tooLargeMessage(file.name));
     if (!userhash) throw new Error(needsAccountMessage());
 
-    let session = readHfSessions().find(s => s.key === fileKey(file)) || null;
+    const visibility = chosenVisibility() || undefined;
+    let session = readHfSessions().find(s => s.key === fileKey(file) && s.time === time && s.visibility === visibility) || null;
     let partSize = 0;
     let partCount = 0;
     let received = 0;
@@ -750,7 +753,7 @@
           size: file.size,
           userhash,
           time: time || undefined,
-          visibility: chosenVisibility() || undefined,
+          visibility,
         }),
         signal: withDeadline(signal, 20_000),
       });
@@ -759,7 +762,7 @@
       }
       const data = await json(response);
       session = { uploadId: data.uploadId, token: data.token };
-      saveHfSession(file, session);
+      saveHfSession(file, session, time, visibility);
       partSize = Number(data.partSize) || 0;
       partCount = Number(data.partCount) || 0;
       for (const part of data.parts || []) partUrls.set(Number(part.number), part.url);
@@ -956,11 +959,11 @@
   // Upload many files through a bounded queue. Each file goes through the same
   // resumable chunk uploader as a single-file upload. Concurrency is bounded
   // and can adapt to 429/latency feedback without changing the public API.
-  function batchUploadFiles(files, { userhash, time, onUpdate, onQueue } = {}) {
+  function batchUploadFiles(files, { userhash, time, onUpdate, onQueue, persistHistory = true } = {}) {
     const Queue = window.UploadQueue;
     if (!Queue) return Promise.reject(new Error('The batch uploader is not available. Please refresh the page.'));
     const queue = new Queue({
-      concurrency: BATCH_CONCURRENCY,
+      concurrency: BATCH_CONCURRENCY, persistHistory,
       adaptive: BATCH_ADAPTIVE,
       minConcurrency: 1,
       maxConcurrency: 16,
@@ -974,20 +977,20 @@
           return url;
         }
         const sha256 = await sha256File(file);
-        const existing = findSession(file);
+        const existing = findSession(file, time);
         const { session, job } = await chunkedUpload(file, {
           // Temporary (timed) small uploads stay ownerless; large files in
           // the same batch still use the account hash above.
           userhash: time ? null : userhash, time, sha256, signal, onProgress, session: existing,
         });
         if (session.url) { clearSession(file); return session.url; } // server deduped it
-        saveSession(file, session);
+        saveSession(file, session, time);
         onStatus?.('processing');
         let url;
         try {
           url = await pollJob(job.status_url, null, signal);
         } catch (err) {
-          saveSession(file, session); // keep the token so a reload can resume
+          saveSession(file, session, time); // keep the token so a reload can resume
           throw err;
         }
         clearSession(file);
@@ -1066,8 +1069,20 @@
     const accountLinks = signedIn
       ? '<a href="/user/index.php">My files</a><a href="/user/albums.php">Albums</a><a href="/vault">Vault</a><a href="/user/settings.php">Settings</a>'
       : '<a href="/user/login.php">Sign in</a><a href="/user/register.php">Create account</a>';
-    const links = `${accountLinks}<a href="/faq.php">FAQ</a><a href="/tools.php">Tools</a><a href="/legal.php">Legal / Privacy</a><a href="/contact.php">Contact</a><a href="/litterbox.php">Temporary uploads</a><button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">Dark theme</button>`;
-    return `<div class="classic-home ${temporary ? 'is-temporary' : ''}"><main id="main" class="classic-main"><section class="classic-uploader" aria-label="Upload a file"><div class="upload-panel" id="panel-file"><label class="dropzone" id="dropzone" for="file-input"><input class="file-picker" id="file-input" type="file" multiple aria-label="Select one or more files to upload"><span class="dropzone-title">Select or drop a file</span><span class="dropzone-hint">or tap to choose from your device · ${uploadLimitHint()}</span><span class="upload-file-name" id="file-name"></span></label></div><div class="urlUploads"><p><button class="classic-link" id="tab-url" type="button" aria-expanded="false" aria-controls="url-form">Upload via URL</button></p><form class="url-form" id="url-form" hidden><label class="field-label" for="file-url">Paste a direct file link</label><div class="url-input-row"><input class="field" id="file-url" name="url" type="url" placeholder="https://example.com/file.png" required><button class="classic-go" type="submit">Upload</button></div><button class="classic-link" id="tab-file-return" type="button" aria-expanded="false">Choose a file instead</button></form></div>${temporary ? '<div class="classic-expiry"><label for="expiry">Remove after</label><select id="expiry" class="select-small"><option value="1h">1 hour</option><option value="12h">12 hours</option><option value="24h" selected>24 hours</option><option value="72h">72 hours</option></select><small class="field-hint">The link works until this time, then the file is removed.</small></div>' : ''}${visibilitySelectMarkup()}<div class="upload-status" id="upload-status" role="status" aria-live="polite"></div><div class="progress-track" id="progress-track" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><span id="progress-bar"></span></div><div id="upload-result"></div></section><nav class="classic-nav" aria-label="Main navigation">${accountLinks}<a href="/faq.php">FAQ</a><a href="/tools.php">Tools</a><a href="/legal.php">Terms &amp; privacy</a><a href="/contact.php">Contact</a><a href="/litterbox.php">Temporary uploads</a><button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">Dark theme</button></nav><details class="mobile-nav"><summary>Menu</summary><nav aria-label="Mobile navigation">${links}</nav></details><section class="classic-support"><p><strong>Simple file sharing, with clear limits.</strong></p><div class="classic-support-links"><a href="/faq.php">How uploads work</a><a href="/tools.php">Upload options</a>${signedIn ? '<a href="/user/settings.php">Account settings</a>' : '<a href="/user/register.php">Create an account</a>'}</div></section><section class="classic-notice"><b>Need a temporary link?</b><br><a href="/litterbox.php">Use temporary uploads</a> to choose when the file expires.</section><p class="classic-privacy-note">${temporary ? 'Anyone with a temporary link can open the file until it expires.' : signedIn ? 'Anyone with a file link can open it. Uploads made while signed in are saved to My files.' : 'Anyone with a file link can open it. Sign in before uploading if you want to manage the file later.'}</p><footer class="legacy-footer"><a href="/contact.php">Contact</a></footer></main></div>`;
+    const links = `${accountLinks}<a href="/faq.php">FAQ</a><a href="/tools.php">Tools</a><a href="#artwork" data-gallery>Artwork</a><a href="/legal.php">Legal / Privacy</a><a href="/contact.php">Contact</a><a href="/litterbox.php">Temporary uploads</a><button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">Dark theme</button>`;
+    return `<div class="classic-home ${temporary ? 'is-temporary' : ''}">
+      <main id="main" class="classic-main">
+      <section class="classic-uploader" aria-label="Upload a file"><div class="upload-panel" id="panel-file"><label class="dropzone" id="dropzone" for="file-input"><input class="file-picker" id="file-input" type="file" multiple aria-label="Select one or more files to upload" aria-describedby="limit-hint sharing-hint"><span class="dropzone-title">Select or drop a file</span><span class="dropzone-hint">or tap to choose from your device · <span id="limit-hint">Checking limits…</span></span><span class="upload-file-name" id="file-name"></span></label></div>
+      <div class="urlUploads"><p><button class="classic-link" id="tab-url" type="button" aria-expanded="false" aria-controls="url-form">Upload via URL</button></p><form class="url-form" id="url-form" hidden><label class="field-label" for="file-url">Paste a direct file link</label><div class="url-input-row"><input class="field" id="file-url" name="url" type="url" placeholder="https://example.com/file.png" required><button class="classic-go" type="submit">Upload</button></div><button class="classic-link" id="tab-file-return" type="button" aria-controls="panel-file">Choose a file instead</button></form></div>${temporary ? '<div class="classic-expiry"><label for="expiry">Remove after</label><select id="expiry" class="select-small"><option value="1h">1 hour</option><option value="12h">12 hours</option><option value="24h" selected>24 hours</option><option value="72h">72 hours</option></select><small class="field-hint">The link works until this time, then the file is removed.</small></div>' : '<input id="expiry" type="hidden" value="">'}<div id="storage-options"></div>
+      <div class="upload-status" id="upload-status" role="status" aria-live="polite"></div><div class="progress-track" id="progress-track" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><span id="progress-bar"></span></div><div id="upload-result"></div></section>
+      <section class="pocket-recent" aria-label="Recent uploads" hidden>
+        <div><strong>Recent uploads</strong><button type="button" id="clear-recent">Clear list</button></div>
+        <ul></ul><small>Saved in this tab. Clearing the list keeps your files online.</small>
+      </section>
+      <nav class="classic-nav" aria-label="Main navigation">${accountLinks}<a href="/faq.php">FAQ</a><a href="/tools.php">Tools</a><a href="#artwork" data-gallery>Artwork</a><a href="/legal.php">Terms &amp; privacy</a><a href="/contact.php">Contact</a><a href="/litterbox.php">Temporary uploads</a><button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">Dark theme</button></nav>
+      <details class="mobile-nav"><summary>Menu</summary><nav aria-label="Mobile navigation">${links}</nav></details>
+      <section class="classic-support"><p><strong>Simple file sharing, with clear limits.</strong></p><div class="classic-support-links"><a href="/faq.php">How uploads work</a><a href="/tools.php">Upload options</a>${signedIn ? '<a href="/user/settings.php">Account settings</a>' : '<a href="/user/register.php">Create an account</a>'}</div></section>${temporary ? '<section class="classic-notice"><a href="/">Switch to uploads without expiration</a></section>' : '<section class="classic-notice"><b>Need a temporary link?</b><br><a href="/litterbox.php">Use temporary uploads</a> to choose when the file expires.</section>'}<p class="classic-privacy-note" id="sharing-hint"></p>
+      <footer class="legacy-footer"><a href="/contact.php">Contact</a></footer></main></div>`;
   }
 
   function mountArtworks(variant = 'page') {
@@ -1081,13 +1096,13 @@
 
     const topArtwork = document.createElement('img');
     topArtwork.className = `legacy-artwork top-left-waifu ${suffix}`;
-    topArtwork.src = '/assets/waifu/top-left/peeking-brunette.webp?v=244a1a313c17';
+    topArtwork.dataset.fallback = '/assets/waifu/top-left/plum-peek.webp?v=43b906c469e3';
     topArtwork.alt = '';
     topArtwork.setAttribute('aria-hidden', 'true');
 
     const bottomArtwork = document.createElement('img');
     bottomArtwork.className = `legacy-artwork bottom-right-waifu ${suffix}`;
-    bottomArtwork.src = '/assets/catbox-qts/1363382418078.png?v=3bfcef1df002';
+    bottomArtwork.dataset.fallback = '/assets/waifu/kasuga/Adult_Commons-tan_with_a_camera.png?v=9e8d40048851';
     bottomArtwork.alt = '';
     bottomArtwork.setAttribute('aria-hidden', 'true');
 
@@ -1101,77 +1116,147 @@
     const main = $('.classic-main', home);
     if (!main) return;
 
-    home.classList.add('catbox-home');
+    home.classList.add('mewpocket-home');
 
     const brandHero = document.createElement('header');
     brandHero.className = 'home-brand-hero';
-    brandHero.innerHTML = `<h1 class="home-brand-title"><a class="home-brand-wordmark" href="/" aria-label="MewPocket home"><img class="home-brand-symbol" src="/assets/mewpocket.svg?v=1576f9cbf2fe" width="64" height="64" alt=""><span>Mew<span class="home-brand-accent">Pocket</span></span></a></h1>`;
+    brandHero.innerHTML = `<h1 class="home-brand-title"><a class="home-brand-wordmark" href="/" aria-label="Mew Pocket home"><img class="home-brand-symbol" src="/assets/mewpocket.svg?v=70f0dd018958" width="64" height="64" alt=""><span>Mew <span class="home-brand-accent">Pocket</span></span></a></h1>`;
     main.prepend(brandHero);
 
     mountArtworks('home');
+    for (const link of $$('[data-gallery]', home)) {
+      link.onclick = event => {
+        event.preventDefault();
+        showArtworkGallery();
+      };
+    }
+    if (location.hash === '#artwork') showArtworkGallery();
+  }
+
+  function artworkCollection() {
+    try { return localStorage.getItem('mewpocket.artwork') === 'classic' ? 'classic' : 'kasuga'; }
+    catch { return 'kasuga'; }
+  }
+
+  async function readArtwork(classic) {
+    const url = classic ? '/assets/waifu/classic-manifest.json?v=1ac49adc72ad' : '/assets/waifu/manifest.json?v=70612a859a33';
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error('Artwork manifest unavailable');
+    const manifest = await response.json();
+    const entries = key => (Array.isArray(manifest[key]) ? manifest[key] : [])
+      .filter(entry => typeof entry?.src === 'string' && (entry.src.startsWith('/assets/waifu/') ||
+        (classic && entry.src.startsWith('/assets/mewpocket-qts/'))));
+    return { revision: manifest.revision, tops: entries('topLeft'), bottoms: entries('bottomRight') };
+  }
+
+  window.addEventListener('hashchange', () => {
+    if (!$('.classic-home')) return;
+    if (location.hash === '#artwork') showArtworkGallery();
+    else $('#art-gallery')?.close();
+  });
+
+  async function showArtworkGallery() {
+    if ($('#art-gallery')) return;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'art-gallery';
+    dialog.setAttribute('aria-labelledby', 'gallery-title');
+    dialog.innerHTML = `<header><h2 id="gallery-title">Corner artwork</h2>
+      <button type="button" class="button button-quiet" autofocus>Close</button></header>
+      <div class="art-scroll">
+        <p>Open any illustration at full size. <a href="/tools.php#corner-art">Change collection</a></p>
+        <div role="status">Loading artwork…</div>
+        <div class="art-sections"></div>
+      </div>`;
+    document.body.append(dialog);
+    $('button', dialog).onclick = () => dialog.close();
+    dialog.onclose = () => {
+      dialog.remove();
+      if (location.hash === '#artwork') history.replaceState(null, '', location.pathname + location.search);
+    };
+    dialog.showModal();
+    const results = await Promise.allSettled([readArtwork(false), readArtwork(true)]);
+    const seen = new Set();
+    function section(title, entries, portraits) {
+      const group = document.createElement('section');
+      const heading = document.createElement('h3');
+      const grid = document.createElement('div');
+      grid.className = portraits ? 'art-grid art-portraits' : 'art-grid';
+      for (const item of entries) {
+        if (seen.has(item.src)) continue;
+        seen.add(item.src);
+        const link = document.createElement('a');
+        link.href = item.src;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        const image = new Image();
+        image.loading = 'lazy';
+        image.decoding = 'async';
+        image.alt = '';
+        image.src = item.src;
+        const name = document.createElement('span');
+        name.textContent = item.character
+          ? item.character + (item.src.includes('with_a_camera') ? ' · Camera' : '')
+          : 'No. ' + String(grid.childElementCount + 1).padStart(2, '0');
+        link.append(image, name);
+        grid.append(link);
+      }
+      heading.textContent = title + ' · ' + grid.childElementCount;
+      group.append(heading, grid);
+      $('.art-sections', dialog).append(group);
+    }
+    const [portraits, classic] = results;
+    if (portraits.value) {
+      section('Mew Pocket · Top left', portraits.value.tops, true);
+      section('Kasuga · Bottom right', portraits.value.bottoms, true);
+    }
+    if (classic.value) {
+      section('Classic · Top left', classic.value.tops);
+      section('Classic · Bottom right', classic.value.bottoms);
+    }
+    $('[role=status]', dialog).textContent = seen.size + ' illustrations' +
+      (results.some(r => r.status === 'rejected') ? ' · Some artwork could not load. Reopen to retry.' : '');
   }
 
   async function initArtworkRotation(corners) {
-    let manifest;
+    const classic = artworkCollection() === 'classic';
+    let pair;
     try {
-      const response = await fetch('/assets/waifu/manifest.json?v=25812770d20b', { signal: AbortSignal.timeout(5000) });
-      if (!response.ok) throw new Error(`Artwork manifest returned ${response.status}`);
-      manifest = await response.json();
-    } catch (error) {
-      console.warn('Artwork rotation unavailable; keeping the default images.', error);
-      return;
-    }
-
-    const groups = Object.entries(corners).map(([key, image]) => ({
-      image,
-      sources: [...new Set((Array.isArray(manifest?.[key]) ? manifest[key] : [])
-        .map(entry => entry?.src)
-        .filter(src => typeof src === 'string' && (src.startsWith('/assets/waifu/') || src.startsWith('/assets/catbox-qts/'))))],
-      remaining: [],
-    })).filter(group => group.sources.length > 1);
-    if (!groups.length) return;
-
-    // Rotate on reload only, after a randomized 2-3 reload window (not every reload, no timer).
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    await Promise.all(groups.map(async group => {
-      const { image, sources } = group;
-      const key = `mewpocket-waifu:v1:${image.classList.contains('bottom-right-waifu') ? 'bottomRight' : 'topLeft'}`;
-      let state = null;
-      try { state = JSON.parse(sessionStorage.getItem(key) || 'null'); } catch {}
-      const valid = state && typeof state.src === 'string' && sources.includes(state.src);
-      let nextSrc = valid ? state.src : (image.getAttribute('src') || sources[0]);
-      let count = valid && Number.isFinite(state.count) ? state.count + 1 : 1;
-      let threshold = valid && (state.threshold === 2 || state.threshold === 3) ? state.threshold : (2 + Math.floor(Math.random() * 2));
-      let shouldRotate = !valid || count >= threshold;
-
-      if (shouldRotate) {
-        const choices = sources.filter(src => src !== nextSrc);
-        if (choices.length) nextSrc = choices[Math.floor(Math.random() * choices.length)];
-        count = 1;
-        threshold = 2 + Math.floor(Math.random() * 2);
-      }
-
-      const apply = async (src, fade) => {
+      const { revision, tops, bottoms } = await readArtwork(classic);
+      // Advance through all bottom images once per cycle. Choose a different
+      // portrait for the upper corner, skipping the character already shown.
+      const key = 'mewpocket-cycle:' + revision;
+      let state;
+      try { state = JSON.parse(sessionStorage.getItem(key)); } catch {}
+      const index = Number.isSafeInteger(state?.index) && state.index >= 0
+        ? state.index % bottoms.length : Math.floor(Math.random() * bottoms.length);
+      const bottom = bottoms[index];
+      const eligible = tops.filter(item => (item.character || item.src) !== (bottom.character || bottom.src));
+      // Prefer the least recently seen eligible portrait, even when two
+      // bottom images depict the same character.
+      const recent = Array.isArray(state?.recent) ? state.recent : [];
+      eligible.sort((a, b) => recent.indexOf(a.src) - recent.indexOf(b.src));
+      const top = eligible[0];
+      pair = { topLeft: top.src, bottomRight: bottom.src };
+      const next = { index: index + 1, recent: [...recent.filter(src => src !== top.src), top.src] };
+      try { sessionStorage.setItem(key, JSON.stringify(next)); } catch {}
+    } catch { /* The bundled pair is available even if the manifest fails. */ }
+    const paint = async selection => {
+      const decoded = await Promise.all(Object.entries(corners).map(async ([corner, image]) => {
         const preload = new Image();
-        preload.src = src;
-        try { await preload.decode(); } catch { return false; }
-        if (!image.isConnected) return false;
-        if (fade && !reducedMotion.matches) {
-          image.classList.add('is-changing');
-          await new Promise(resolve => setTimeout(resolve, 500));
-        }
-        if (image.isConnected) image.src = src;
-        image.classList.remove('is-changing');
-        return true;
-      };
-
-      if (nextSrc !== image.getAttribute('src')) {
-        const ok = await apply(nextSrc, valid && shouldRotate);
-        if (!ok) nextSrc = image.getAttribute('src') || nextSrc;
+        preload.src = selection?.[corner] || image.dataset.fallback;
+        await preload.decode();
+        return { image, src: preload.src };
+      }));
+      for (const { image, src } of decoded) if (image.isConnected) image.src = src;
+    };
+    try { await paint(pair); }
+    catch {
+      // A broken download should not leave a broken-image icon in either corner.
+      for (const image of Object.values(corners)) {
+        image.onerror = () => { image.hidden = true; };
+        if (image.isConnected) image.src = image.dataset.fallback;
       }
-
-      try { sessionStorage.setItem(key, JSON.stringify({ src: nextSrc, count, threshold })); } catch {}
-    }));
+    }
   }
 
   const pages = {
@@ -1200,11 +1285,15 @@
     tools: {
       title: 'Upload and sharing tools', eyebrow: 'WHAT YOU CAN DO',
       intro: 'Pick the upload method that fits, then share the link you receive.',
-      body: `<section class="tool-section"><h2>Upload from your device</h2><ol><li>Open the <a href="/">upload page</a>.</li><li>Tap the upload area or drag a file onto it.</li><li>Wait for the completion message, then copy the generated link.</li></ol><p>Small files upload without an account; larger files require one. Files ending in <code>.exe</code>, <code>.scr</code>, <code>.doc</code>, or <code>.jar</code> are blocked.</p></section>
+      body: `<section class="tool-section" id="corner-art"><h2>Corner artwork</h2>
+        <label for="art-collection">Illustrations on this device</label>
+        <select class="select-small" id="art-collection"><option value="kasuga">Plum &amp; Kasuga</option><option value="classic">Classic collection</option></select>
+        <p>The bottom-right illustration changes on each page load. <a href="/#artwork">Browse all artwork</a> · <a href="/">View homepage</a> · <a href="/legal.php#artwork">Artist credits</a></p></section>
+        <section class="tool-section"><h2>Upload from your device</h2><ol><li>Open the <a href="/">upload page</a>.</li><li>Tap the upload area or drag a file onto it.</li><li>Wait for the completion message, then copy the generated link.</li></ol><p>Small files upload without an account; larger files require one. Files ending in <code>.exe</code>, <code>.scr</code>, <code>.doc</code>, or <code>.jar</code> are blocked.</p></section>
         <section class="tool-section"><h2>Upload from a URL</h2><ol><li>Choose <strong>Upload via URL</strong>.</li><li>Paste a direct HTTP or HTTPS link to a file.</li><li>Choose <strong>Upload</strong> and wait while the server fetches it.</li></ol><p>The source must allow the server to fetch the file without a login. URL uploads are limited to ${formatBytes(MAX_FILE_BYTES)} and share the blocked-file rules with device uploads.</p></section>
         <section class="tool-section"><h2>Create a temporary link</h2><p>Use <a href="/litterbox.php">Temporary uploads</a> to choose automatic removal after 1, 12, 24, or 72 hours. The link works until the expiry; anyone who has it can access the file during that time.</p></section>
         <section class="tool-section"><h2>Keep files in a library</h2><p>Create an account and sign in before uploading. Your files appear in <a href="/user/index.php">My files</a>, where you can search, open, copy, and delete files you own. Use <a href="/user/albums.php">Albums</a> to gather selected files on one public page.</p><p>Signed-out uploads are not attached to your library and cannot currently be deleted through the website.</p></section>
-        <section class="tool-section" id="api-tools"><h2>Upload from ShareX, scripts, or the command line</h2><p>Create a personal API token and send it as <code>Authorization: Bearer …</code> (or <code>X-API-Key</code>) to the Catbox-compatible <code>/user/api.php</code> endpoint. Tokens can upload, delete, and manage albums for your account, and you can revoke one at any time without changing your password.</p><div id="api-token-tools" class="token-tools" data-state="loading"><p class="muted">Loading API token options…</p></div></section>
+        <section class="tool-section" id="api-tools"><h2>Upload from ShareX, scripts, or the command line</h2><p>Create a personal API token and send it as <code>Authorization: Bearer …</code> (or <code>X-API-Key</code>) to the Mew Pocket <code>/user/api.php</code> endpoint. Tokens can upload, delete, and manage albums for your account, and you can revoke one at any time without changing your password.</p><div id="api-token-tools" class="token-tools" data-state="loading"><p class="muted">Loading API token options…</p></div></section>
         <section class="tool-section"><h2>Understand the limits</h2><p>This is a simple link-based file host. It does not add passwords to links, scan files for malware, edit media, or guarantee long-term availability. Do not use it for confidential material or as your only backup.</p><p>For details, read the <a href="/faq.php">FAQ</a> and <a href="/legal.php">Terms and privacy notes</a>.</p></section>`
     },
     legal: {
@@ -1218,6 +1307,14 @@
         <section class="policy-section"><h2>Information stored by the application</h2><ul><li><strong>Accounts:</strong> username, email address, password hash, account identifier, and account creation time.</li><li><strong>Sessions:</strong> a session token and expiry. The app uses a session cookie and a separate account identifier cookie to associate uploads with a signed-in account.</li><li><strong>Files:</strong> stored file bytes, original filename, content type, size, upload time, optional account owner, and optional expiry.</li><li><strong>Albums:</strong> title, description, owner, creation time, and the files included in the album.</li><li><strong>Contact messages:</strong> name, optional email address, message text, and submission time. Messages are recorded in the application database; this build does not send them by email.</li></ul><p>When you submit a URL, the server requests that address and stores the returned file. The remote site and the server operator may process ordinary connection metadata as part of that request.</p></section>
         <section class="policy-section"><h2>Cookies and security</h2><p>The app uses cookies to keep signed-in sessions working and to associate uploads with an account. Passwords are stored as password hashes rather than readable passwords. This does not make shared file links private or guarantee that the service is secure against every threat.</p><p>Files are served to anyone with their link. This is not a malware scanner, private vault, backup guarantee, or encrypted end-to-end file transfer system. Use a service designed for your security needs when those protections are required.</p></section>
         <section class="policy-section"><h2>File limits and availability</h2><p>Small files upload without an account; larger files require one and are subject to the limit shown on the upload page. The application blocks <code>.exe</code>, <code>.scr</code>, <code>.doc</code>, and <code>.jar</code> files. The service may be unavailable, links may stop working, and files may be removed or become unavailable. Keep a separate copy of important files.</p></section>
+        <section class="policy-section" id="artwork"><h2>Corner artwork</h2>
+          <p>Plum, the default top-left character, was created for Mew Pocket using AI. The default bottom-right illustrations are by <a href="https://en.wikipedia.org/wiki/User:Kasuga">Kasuga</a> via Wikimedia Commons.</p>
+          <ul><li><a href="https://commons.wikimedia.org/wiki/File:Adult_Wikipe-tan.png">Adult Wikipe-tan</a>,
+          <a href="https://commons.wikimedia.org/wiki/File:Adult_Commons-tan.png">Adult Commons-tan</a> and
+          <a href="https://commons.wikimedia.org/wiki/File:Adult_Commons-tan_with_a_camera.png">Adult Commons-tan with a camera</a>
+          (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>).</li>
+          <li><a href="https://commons.wikimedia.org/wiki/File:Adult_Quote-tan.png">Adult Quote-tan</a>
+          (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>).</li></ul></section>
         <section class="policy-section"><h2>Contact and requests</h2><p>Use the <a href="/contact.php">contact form</a> to send a question or report a file. Messages are recorded locally for the site operator; email is optional and no automatic email reply is sent. Include the relevant file link when reporting an issue, but do not include passwords or private credentials.</p></section>`
     },
     contact: {
@@ -1266,7 +1363,7 @@
   function renderSettings() {
     const content = `<section class="page-intro"><div><span class="eyebrow">YOUR ACCOUNT</span><h1>Settings</h1><p>View your account userhash and manage personal API tokens for ShareX or scripts.</p></div></section>
       <section class="library-card settings-card">
-        <div class="library-head"><div><h2>Account userhash</h2><p>Your userhash is generated automatically when you create an account. Use it with legacy Catbox-compatible tools that expect a <code>userhash</code> field.</p></div></div>
+        <div class="library-head"><div><h2>Account userhash</h2><p>Your userhash is generated automatically when you create an account. Use it with legacy tools that expect a <code>userhash</code> field.</p></div></div>
         <div class="token-card" id="userhash-panel">
           <div class="token-value-row">
             <code id="userhash-value">Loading…</code>
@@ -1388,6 +1485,7 @@
           const body = (await response.text()).trim();
           throw new Error(friendlyServerMessage(body, response) || 'Could not sign out. Please try again.');
         }
+        try { sessionStorage.removeItem('mewpocket.links.member'); } catch {}
         location.assign('/user/login.php');
       } catch (error) {
         button.disabled = false;
@@ -2555,6 +2653,7 @@
         label: 'Uploading',
       });
       meter.setPhase('preparing');
+      foregroundUploads++;
       input.disabled = true;
       $('#library-upload-close').disabled = true;
       triggers().forEach(button => { button.disabled = true; });
@@ -2598,11 +2697,13 @@
               meter.setPhase('processing');
               url = await pollJob(job.status_url, state => {
                 meter.setPhase(state === 'uploading' ? 'finalizing' : 'processing');
-              });
+              }, controller.signal);
               clearSession(file);
             }
           }
-          meter.finish();
+          meter.stop();
+          progress.hidden = true;
+          progress.classList.remove('is-indeterminate');
           const name = new URL(url, location.origin).pathname.split('/').pop();
           data.files.unshift({ name, originalName: file.name, mime: file.type || 'application/octet-stream', size: file.size, uploadedAt: Date.now(), url });
           if (data.stats) {
@@ -2633,6 +2734,7 @@
 
       function finish() {
         request = null;
+        foregroundUploads--;
         input.disabled = false;
         $('#library-upload-close').disabled = false;
         triggers().forEach(button => { button.disabled = false; });
@@ -2644,29 +2746,6 @@
         // it so a queue of uploads does not trigger one full refresh per file.
         scheduleLibraryRefresh(900);
       }
-    }
-
-    function renderLibraryBatch(stats, items, queue) {
-      status.textContent = `Uploading ${stats.done + stats.failed} of ${stats.total} · ${stats.percent}%`;
-      status.dataset.kind = stats.failed ? 'error' : '';
-      progress.hidden = false;
-      progress.setAttribute('aria-valuenow', String(stats.percent));
-      progressBar.style.transform = `scaleX(${(stats.percent / 100).toFixed(4)})`;
-      result.innerHTML = batchUI.actionsMarkup()
-        + `<ul class="batch-list" aria-label="Upload queue">${items.map(item => {
-        const label = item.label.length > 42 ? `${item.label.slice(0, 39)}…` : item.label;
-        const detail = item.status === 'done' ? 'Saved'
-          : item.status === 'failed' ? esc(item.error || 'Failed')
-          : item.status === 'processing' ? 'Saving to storage…'
-          : item.status === 'cancelled' ? 'Cancelled'
-          : item.status === 'uploading' ? `${item.sent}/${item.total} bytes` : 'Waiting…';
-        const pct = item.total > 0 ? Math.min(100, (item.sent / item.total) * 100) : 0;
-        const fill = item.status === 'uploading' || item.status === 'done'
-          ? `<span class="batch-bar" aria-hidden="true"><i style="transform:scaleX(${(pct / 100).toFixed(4)})"></i></span>`
-          : '';
-        return `<li class="batch-item" data-status="${item.status}"><span class="batch-name">${esc(label)}</span><span class="batch-detail">${detail}</span>${fill}</li>`;
-      }).join('')}</ul>`;
-      wireBatchActions(result, items, queue);
     }
 
     function batchUploadLibrary(files) {
@@ -2685,12 +2764,15 @@
       result.replaceChildren();
       progress.hidden = false;
       progressBar.style.transform = 'scaleX(0)';
+      foregroundUploads++;
       input.disabled = true;
       $('#library-upload-close').disabled = true;
       triggers().forEach(button => { button.disabled = true; });
       dropzone.setAttribute('aria-busy', 'true');
       input.value = '';
       let queue;
+      request = { abort: () => queue?.cancel() };
+      const renderLibraryBatch = batchView(result, status, progress, progressBar, file => upload(file));
       batchUploadFiles(files, { userhash: getCookie('userhash'), onQueue: q => { queue = q; }, onUpdate: (s, i) => renderLibraryBatch(s, i, queue) }).then(q => {
         queue = q;
         const fresh = q.items.filter(i => i.status === 'done' && i.url).map(i => {
@@ -2710,16 +2792,16 @@
         renderFileList(data.files);
         applySearch();
         const s = q.stats;
-        status.textContent = `Finished ${s.done} of ${s.total} files${s.failed ? ` · ${s.failed} failed` : ''}. Added to My files.`;
-        status.dataset.kind = s.failed ? 'error' : 'success';
+        status.textContent = batchSummary(s) + (s.done ? ' · Added to My files.' : '');
+        status.dataset.kind = s.failed ? 'error' : s.cancelled ? '' : 'success';
       }).catch(err => { status.textContent = messageForError(err, 'The batch could not be uploaded.'); status.dataset.kind = 'error'; })
         .finally(() => {
           request = null;
+          foregroundUploads--;
           input.disabled = false;
           $('#library-upload-close').disabled = false;
           triggers().forEach(button => { button.disabled = false; });
           dropzone.removeAttribute('aria-busy');
-          result.querySelector('[data-cancel-upload]')?.remove();
           const next = libraryQueue.shift();
           if (next) { showQueued(); queueMicrotask(() => upload(next)); }
         });
@@ -3155,120 +3237,197 @@
     toastTimer = setTimeout(() => node.remove(), 3400);
   }
 
+  function batchSummary(stats) {
+    return [stats.done && stats.done + ' uploaded', stats.failed && stats.failed + ' failed',
+      stats.cancelled && stats.cancelled + ' cancelled'].filter(Boolean).join(' · ');
+  }
+
+  // Keep controls mounted while bytes change so keyboard focus survives progress events.
+  function batchView(root, status, progress, bar, retry) {
+    let rows;
+    return (stats, items, queue) => {
+      if (!queue) return; // add() emits before the caller has the queue
+      if (!rows) {
+        root.innerHTML = batchUI.actionsMarkup() + '<ul class="batch-list" aria-label="Upload queue"></ul>';
+        wireBatchActions(root, items, queue);
+        rows = items.map(item => {
+          const row = document.createElement('li');
+          row.className = 'pocket-item';
+          row.innerHTML = '<div><strong></strong><small></small></div><button type="button"></button><progress max="100" aria-hidden="true"></progress>';
+          $('strong', row).textContent = item.label;
+          $('ul', root).append(row);
+          const action = $('button', row);
+          action.onclick = () => {
+            if (item.status === 'done') copyText(item.url);
+            else if (['failed','cancelled'].includes(item.status)) retry?.(item.file);
+            else queue.cancelItem(item.id);
+          };
+          return { row, action, detail: $('small', row), meter: $('progress', row) };
+        });
+      }
+      const active = stats.queued + stats.uploading + stats.processing;
+      const summary = active ? (stats.processing === active ? 'Saving files…' : 'Uploading ' + active + ' of ' + stats.total + ' · ' + stats.percent + '%') : batchSummary(stats);
+      if (status.textContent !== summary) status.textContent = summary;
+      status.dataset.kind = stats.failed ? 'error' : '';
+      progress.hidden = !active;
+      progress.setAttribute('aria-valuenow', String(stats.percent));
+      bar.style.transform = 'scaleX(' + stats.percent / 100 + ')';
+      $('[data-cancel-upload]', root).hidden = !active;
+      for (const el of $$('[data-batch-copy], [data-batch-csv]', root)) {
+        el.disabled = !stats.done;
+        el.hidden = !active && !stats.done;
+      }
+      items.forEach((item, i) => {
+        const {row, action, detail, meter} = rows[i];
+        const state = item.status;
+        const canRetry = state === 'cancelled' || state === 'failed';
+        row.dataset.status = state;
+        const text = state === 'done' ? 'Uploaded · ' + formatBytes(item.total)
+          : state === 'failed' ? item.error || 'Failed'
+          : state === 'cancelled' ? 'Cancelled'
+          : state === 'processing' ? 'Saving…'
+          : state === 'uploading' ? formatBytes(item.sent) + ' of ' + formatBytes(item.total)
+          : item.attempts ? 'Retrying…' : 'Waiting…';
+        if (detail.textContent !== text) detail.textContent = text;
+        meter.hidden = state !== 'uploading';
+        meter.value = item.total ? item.sent / item.total * 100 : 0;
+        const label = state === 'done' ? 'Copy link' : canRetry ? 'Retry' : 'Cancel';
+        if (action.textContent !== label) {
+          action.textContent = label;
+          action.setAttribute('aria-label', label + ' · ' + item.label);
+        }
+        action.hidden = canRetry && !retry;
+        action.disabled = canRetry && !!active;
+      });
+    };
+  }
+
   function initUpload() {
     const input = $('#file-input');
     if (!input) return;
-    const filePanel = $('#panel-file'); const urlPanel = $('#url-form'); const urlTab = $('#tab-url'); const fileReturn = $('#tab-file-return');
-    const status = $('#upload-status'); const result = $('#upload-result'); const progress = $('#progress-track'); const bar = $('#progress-bar'); const fileName = $('#file-name');
-    const dropzone = $('#dropzone');
+    const filePanel = $('#panel-file'), urlPanel = $('#url-form');
+    const urlTab = $('#tab-url'), fileTab = $('#tab-file-return');
+    const status = $('#upload-status'), result = $('#upload-result');
+    const progress = $('#progress-track'), bar = $('#progress-bar'), fileName = $('#file-name');
+    const dropzone = $('#dropzone'), expiry = $('#expiry'), recent = $('.pocket-recent');
+    const signedIn = !!getCookie('userhash');
     let uploadBusy = false;
-    let request = null;
-    function showFilePanel() {
-      filePanel.hidden = false; urlPanel.hidden = true; fileReturn?.setAttribute('aria-expanded', 'false');
-      urlTab?.setAttribute('aria-expanded', 'false');
-    }
-    function showUrlPanel() {
-      filePanel.hidden = true; urlPanel.hidden = false;
-      urlTab?.setAttribute('aria-expanded', 'true');
-      $('#file-url')?.focus();
-    }
-    urlTab?.addEventListener('click', showUrlPanel);
-    fileReturn?.addEventListener('click', showFilePanel);
-    function setStatus(message, kind = '') { if (!status) return; status.textContent = message; status.dataset.kind = kind; }
-    function showLink(url) {
-      result.innerHTML = `<div class="result-link"><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a><button class="classic-copy" type="button" data-result-copy>Copy link</button></div>`;
-      $('[data-result-copy]', result)?.addEventListener('click', () => copyText(url));
-    }
-
-    function renderBatch(stats, items, queue) {
-      if (!status || !result || !progress) return;
-      setStatus(`Uploading ${stats.done + stats.failed} of ${stats.total} · ${stats.percent}%`, stats.failed ? 'error' : '');
-      bar.style.transform = `scaleX(${(stats.percent / 100).toFixed(4)})`;
-      result.innerHTML = batchUI.actionsMarkup()
-        + `<ul class="batch-list" aria-label="Upload queue">${items.map(item => {
-        const label = item.label.length > 42 ? `${item.label.slice(0, 39)}…` : item.label;
-        const detail = item.status === 'done'
-          ? `<a href="${esc(item.url)}" target="_blank" rel="noopener">Open link</a>`
-          : item.status === 'failed' ? esc(item.error || 'Failed')
-          : item.status === 'processing' ? 'Saving to storage…'
-          : item.status === 'cancelled' ? 'Cancelled'
-          : item.status === 'uploading' ? `${item.sent}/${item.total} bytes`
-          : 'Waiting…';
-        const pct = item.total > 0 ? Math.min(100, (item.sent / item.total) * 100) : 0;
-        const fill = item.status === 'uploading' || item.status === 'done'
-          ? `<span class="batch-bar" aria-hidden="true"><i style="transform:scaleX(${(pct / 100).toFixed(4)})"></i></span>`
-          : '';
-        return `<li class="batch-item" data-status="${item.status}"><span class="batch-name">${esc(label)}</span><span class="batch-detail">${detail}</span>${fill}</li>`;
-      }).join('')}</ul>`;
-      wireBatchActions(result, items, queue);
-    }
-
-    function batchUploadHome(files) {
-      if (uploadBusy) { input.value = ''; setStatus('An upload is already in progress. Please wait for it to finish.', 'error'); return; }
-      const tooBig = files.find(f => f.size > MAX_UPLOAD_BYTES);
-      if (tooBig) {
-        input.value = '';
-        fileName.textContent = '';
-        setStatus(`${tooLargeMessage(tooBig.name)} No files were uploaded.`, 'error');
-        return;
-      }
-      // Large files need an account; refuse the whole batch before starting.
-      if (LARGE_UPLOADS && !getCookie('userhash') && files.some(f => f.size > MAX_FILE_BYTES)) {
-        input.value = '';
-        fileName.textContent = '';
-        setStatus(`${needsAccountMessage()} No files were uploaded.`, 'error');
-        return;
-      }
-      uploadBusy = true;
-      input.disabled = true;
-      dropzone?.classList.add('is-uploading');
-      dropzone?.setAttribute('aria-busy', 'true');
-      progress.hidden = false; bar.style.transform = 'scaleX(0)';
-      fileName.textContent = `${files.length} files selected`;
-      let queue;
-      batchUploadFiles(files, {
-        userhash: getCookie('userhash'),
-        time: isLitterbox ? $('#expiry').value : null,
-        onQueue: q => { queue = q; },
-        onUpdate: (s, i) => renderBatch(s, i, queue),
-      }).then(q => {
-        const s = q.stats;
-        setStatus(`Finished ${s.done} of ${s.total} files${s.failed ? ` · ${s.failed} failed` : ''}.`, s.failed ? 'error' : 'success');
-      }).catch(err => setStatus(messageForError(err, 'The batch could not be uploaded.'), 'error'))
-        .finally(() => { uploadBusy = false; input.disabled = false; input.value = ''; dropzone?.classList.remove('is-uploading'); dropzone?.removeAttribute('aria-busy'); result.querySelector('[data-cancel-upload]')?.remove(); });
-    }
-
-    // A file picked while another upload is running waits its turn instead of
-    // being refused. The batch path (several files at once) has its own queue.
     const waiting = [];
-    const showWaiting = () => {
-      if (!waiting.length) return;
-      setStatus(`${waiting.length} file${waiting.length === 1 ? '' : 's'} waiting to upload…`);
-    };
-
-    function upload(file) {
-      if (!file) return;
-      if (uploadBusy) { waiting.push(file); input.value = ''; showWaiting(); return; }
-      if (file.size > MAX_UPLOAD_BYTES) { fileName.textContent = ''; setStatus(tooLargeMessage(file.name), 'error'); input.value = ''; return; }
-      // Temporary (Litterbox) links still support large files, but only for a
-      // signed-in account; the server enforces that either way.
-      const useLarge = LARGE_UPLOADS && file.size > MAX_FILE_BYTES;
-      // Fail fast instead of sending an init request that the server will
-      // reject: the account gate is known in the browser.
-      if (useLarge && !getCookie('userhash')) {
-        fileName.textContent = '';
-        input.value = '';
-        setStatus(needsAccountMessage(), 'error');
-        return;
+    let maxBatch = Infinity;
+    let time = null;
+    const historyKey = 'mewpocket.links.' + (signedIn ? 'member' : 'guest');
+    let links = [];
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(historyKey));
+      if (Array.isArray(saved)) links = saved.filter(entry => entry && /^https?:\/\//i.test(entry.url));
+    } catch { /* session storage unavailable */ }
+    function renderLinks() {
+      recent.hidden = !links.length;
+      $('ul', recent).replaceChildren(...links.map(entry => {
+        const row = document.createElement('li');
+        row.className = 'pocket-item';
+        row.innerHTML = '<div><a target="_blank" rel="noopener"></a><small></small></div><button type="button">Copy link</button>';
+        const link = $('a', row);
+        link.href = entry.url;
+        link.textContent = entry.name;
+        $('small', row).textContent = entry.url + (entry.time ? ' · ' + entry.time + ' link' : '');
+        $('button', row).onclick = () => copyText(entry.url);
+        return row;
+      }));
+    }
+    function remember(entries) {
+      const byURL = new Map();
+      for (const entry of [...entries, ...links]) {
+        if (/^https?:\/\//i.test(entry.url) && !byURL.has(entry.url)) byURL.set(entry.url, entry);
       }
-      uploadBusy = true;
-      input.disabled = true;
-      dropzone?.classList.add('is-uploading');
-      dropzone?.setAttribute('aria-busy', 'true');
+      links = [...byURL.values()].slice(0, 30);
+      try { sessionStorage.setItem(historyKey, JSON.stringify(links)); } catch { /* in-memory only */ }
+      renderLinks();
+    }
+    $('#clear-recent').onclick = () => { links = []; remember([]); };
+    renderLinks();
+
+    function sharingHint() {
+      $('#sharing-hint').textContent = expiry.value
+        ? 'Anyone with the link can open the file for ' + expiry.selectedOptions[0].text + '.'
+        : 'Anyone with the link can open the file. ' + (signedIn ? 'Manage it in My files.' : 'Sign in before uploading to manage it later.');
+    }
+    expiry.onchange = sharingHint;
+    sharingHint();
+    uploadConfig.then(cfg => {
+      if (!input.isConnected) return;
+      maxBatch = Number(cfg?.maxBatchFiles) || Infinity;
+      $('#limit-hint').textContent = cfg ? (signedIn ? formatBytes(MAX_UPLOAD_BYTES) + ' per file' : uploadLimitHint())
+        : 'Could not check limits. Using the default 20 MB limit.';
+      if (signedIn) $('#storage-options').innerHTML = visibilitySelectMarkup();
+    });
+    function switchSource(url) {
+      filePanel.hidden = url;
+      urlPanel.hidden = !url;
+      urlTab.setAttribute('aria-expanded', String(url));
+      $('#storage-options').hidden = url;
+      (url ? $('#file-url') : input).focus();
+    }
+    urlTab.onclick = () => switchSource(true);
+    fileTab.onclick = () => switchSource(false);
+    function setStatus(message, kind = '') {
+      if (status.textContent !== message) status.textContent = message;
+      status.dataset.kind = kind;
+    }
+    function busy(value) {
+      uploadBusy = value;
+      foregroundUploads += value ? 1 : -1;
+      input.disabled = expiry.disabled = urlTab.disabled = fileTab.disabled = value;
+      for (const field of $$('input,button', urlPanel)) field.disabled = value;
+      const storage = $('#storage-visibility');
+      if (storage) storage.disabled = value;
+      dropzone.classList.toggle('is-uploading', value);
+      dropzone.setAttribute('aria-busy', String(value));
+      if (value) {
+        time = expiry.value || null;
+        result.replaceChildren();
+        progress.hidden = true;
+        fileName.textContent = '';
+      } else if (waiting.length) {
+        const next = waiting.shift();
+        queueMicrotask(() => pickFiles(next));
+      }
+    }
+    function complete(url, name) {
+      if (!/^https?:\/\//i.test(url)) throw new Error(UNEXPECTED_RESPONSE_MESSAGE);
+      result.replaceChildren();
+      progress.hidden = true;
+      setStatus(time ? 'Uploaded · Link expires in ' + expiry.selectedOptions[0].text + '.' : 'Upload complete.', 'success');
+      remember([{url, name, time}]);
+    }
+    async function batch(files) {
+      busy(true);
+      fileName.textContent = files.length + ' files selected';
+      let queue;
+      const render = batchView(result, status, progress, bar, file => pickFiles([file]));
+      try {
+        await batchUploadFiles(files, {
+          userhash: getCookie('userhash'), time, persistHistory: false,
+          onQueue: q => { queue = q; },
+          onUpdate: (stats, items) => render(stats, items, queue),
+        });
+        const stats = queue.stats;
+        setStatus(batchSummary(stats) + (time && stats.done ? ' · Expires in ' + expiry.selectedOptions[0].text : ''), stats.failed ? 'error' : stats.cancelled ? '' : 'success');
+        remember(queue.items.filter(item => item.status === 'done').map(item => ({ name: item.label, url: item.url, time })));
+        // The recent list already has a copy action for each successful upload.
+        if (stats.done === stats.total && stats.total <= links.length && !result.contains(document.activeElement)) {
+          $('.batch-list', result).hidden = true;
+        }
+      } catch (err) { setStatus(messageForError(err, 'Could not upload files.'), 'error'); }
+      finally { busy(false); }
+    }
+    function upload(file) {
+      const useLarge = LARGE_UPLOADS && file.size > MAX_FILE_BYTES;
+      busy(true);
       fileName.textContent = file.name; result.innerHTML = ''; setStatus('Uploading…');
       input.value = '';
       const controller = new AbortController();
-      request = controller;
+
       result.innerHTML = '<button class="button button-quiet button-small" type="button" data-cancel-upload>Cancel upload</button>';
       result.querySelector('[data-cancel-upload]').onclick = () => controller.abort();
       const meter = progress && bar
@@ -3284,7 +3443,7 @@
             url = await largeUpload(file, {
               userhash: getCookie('userhash'),
               // Expiry applies to large temporary uploads too.
-              time: isLitterbox ? $('#expiry').value : null,
+              time,
               signal: controller.signal,
               onProgress: (sent, total) => meter?.update(sent, total),
               onAck: bytes => meter?.ack(bytes),
@@ -3293,11 +3452,11 @@
           } else {
             meter?.setPhase('hashing');
             const sha256 = await sha256File(file);
-            const existing = findSession(file);
+            const existing = findSession(file, time);
             meter?.setPhase('uploading');
             const { session, job } = await chunkedUpload(file, {
-              userhash: !isLitterbox ? getCookie('userhash') : null,
-              time: isLitterbox ? $('#expiry').value : null,
+              userhash: !time ? getCookie('userhash') : null,
+              time,
               sha256, session: existing,
               signal: controller.signal,
               onProgress: (sent, total) => meter?.update(sent, total),
@@ -3308,73 +3467,106 @@
               url = session.url;
               clearSession(file);
             } else {
-              saveSession(file, session);
+              saveSession(file, session, time);
               meter?.setPhase('processing');
-              url = await pollJob(job.status_url, state => meter?.setPhase(state === 'uploading' ? 'finalizing' : 'processing'));
+              url = await pollJob(job.status_url, state => meter?.setPhase(state === 'uploading' ? 'finalizing' : 'processing'), controller.signal);
               clearSession(file);
             }
           }
-          meter?.finish();
-          setStatus((isLitterbox ? 'Upload complete. This file will expire as selected.' : 'Upload complete.') + embedHint(file), 'success');
-          showLink(url);
+          meter?.stop();
+          complete(url, file.name);
+          status.textContent += embedHint(file);
         } catch (error) {
           meter?.stop();
-          if (progress) { progress.hidden = true; progress.classList.remove('is-indeterminate'); }
-          const msg = controller.signal.aborted ? 'Upload cancelled.' : messageForError(error, 'The upload could not be completed.');
-          setStatus(msg, 'error');
-        } finally {
-          finish();
-        }
+          progress.hidden = true;
+          progress.classList.remove('is-indeterminate');
+          setStatus(controller.signal.aborted ? 'Upload cancelled.' : messageForError(error, 'The upload could not be completed.'), 'error');
+          result.innerHTML = '<button class="button" type="button">Retry</button>';
+          $('button', result).onclick = () => pickFiles([file]);
+        } finally { busy(false); }
       })();
-      const finish = () => {
-        uploadBusy = false;
-        input.disabled = false;
-        dropzone?.classList.remove('is-uploading');
-        dropzone?.removeAttribute('aria-busy');
-        request = null;
-        result.querySelector('[data-cancel-upload]')?.remove();
-        const next = waiting.shift();
-        if (next) { showWaiting(); queueMicrotask(() => upload(next)); }
-      };
     }
-    const pickFiles = list => {
+    async function pickFiles(list) {
       const files = Array.from(list || []);
+      input.value = '';
       if (!files.length) return;
-      if (files.length === 1) upload(files[0]);
-      else batchUploadHome(files);
+      await uploadConfig;
+      if (uploadBusy) {
+        waiting.push(files);
+        toast('Added to the upload queue.');
+        return;
+      }
+      if (files.length > maxBatch) {
+        setStatus('Choose up to ' + maxBatch + ' files at a time.', 'error');
+        return;
+      }
+      const valid = [], errors = [];
+      for (const file of files) {
+        if (file.size > MAX_UPLOAD_BYTES) errors.push(tooLargeMessage(file.name));
+        else if (!signedIn && file.size > MAX_FILE_BYTES) errors.push(file.name + ': ' + needsAccountMessage());
+        else valid.push(file);
+      }
+      if (errors.length) {
+        // Invalid entries need a decision. Keep any later drops in the same review.
+        if (waiting.length) return pickFiles([...files, ...waiting.splice(0).flat()]);
+        result.replaceChildren();
+        fileName.textContent = '';
+        setStatus(errors.join(' '), 'error');
+        if (valid.length) {
+          const proceed = document.createElement('button');
+          proceed.className = 'button';
+          proceed.textContent = 'Upload ' + valid.length + ' valid file' + (valid.length === 1 ? '' : 's');
+          proceed.onclick = () => pickFiles(valid);
+          result.append(proceed);
+        }
+        return;
+      }
+      if (valid.length === 1) upload(valid[0]);
+      else batch(valid);
+    }
+    input.onchange = () => pickFiles(input.files);
+    for (const type of ['dragenter','dragover','dragleave','drop']) {
+      dropzone.addEventListener(type, event => {
+        event.preventDefault();
+        dropzone.classList.toggle('is-dragging', type === 'dragenter' || type === 'dragover');
+        if (type === 'drop') pickFiles(event.dataTransfer.files);
+      });
+    }
+    document.onpaste = event => {
+      if (!input.isConnected || filePanel.hidden || !event.clipboardData?.files.length ||
+          event.target.closest('input:not([type=file]),textarea,[contenteditable]')) return;
+      event.preventDefault();
+      pickFiles(event.clipboardData.files);
     };
-    input.addEventListener('change', () => pickFiles(input.files));
-    ['dragenter', 'dragover'].forEach(type => dropzone.addEventListener(type, event => { event.preventDefault(); dropzone.classList.add('is-dragging'); }));
-    ['dragleave', 'drop'].forEach(type => dropzone.addEventListener(type, event => { event.preventDefault(); dropzone.classList.remove('is-dragging'); }));
-    dropzone.addEventListener('drop', event => { event.preventDefault(); pickFiles(event.dataTransfer.files); });
     urlPanel.addEventListener('submit', async event => {
-      event.preventDefault(); const field = $('#file-url'); const button = urlPanel.querySelector('button[type="submit"]');
-      if (uploadBusy) { setStatus('An upload is already in progress. Please wait for it to finish.', 'error'); return; }
-      if (!field.reportValidity()) return;
-      uploadBusy = true; button.disabled = true; setStatus('Fetching file…'); result.innerHTML = '';
-      const body = new FormData(); body.append('reqtype', 'urlupload'); body.append('url', field.value);
-      if (isLitterbox) body.append('time', $('#expiry').value);
-      else if (getCookie('userhash')) body.append('userhash', getCookie('userhash'));
+      event.preventDefault();
+      const field = $('#file-url');
+      if (uploadBusy || !field.reportValidity()) return;
+      const source = new URL(field.value);
+      if (!['http:', 'https:'].includes(source.protocol)) { setStatus('Use an HTTP or HTTPS link.', 'error'); return; }
+      busy(true);
+      setStatus('Fetching file…');
+      const body = new FormData();
+      body.append('reqtype', 'urlupload');
+      body.append('url', field.value);
+      if (time) body.append('time', time);
+      else if (signedIn) body.append('userhash', getCookie('userhash'));
       try {
-        const response = await fetch(isLitterbox ? '/litterbox/api.php' : '/user/api.php', {
-          method: 'POST', body,
-          headers: { 'X-Catbox-Async': '1' },
+        const response = await fetch(time ? '/litterbox/api.php' : '/user/api.php', {
+          method: 'POST', body, headers: { 'X-MewPocket-Async': '1', 'X-Catbox-Async': '1' },
           signal: AbortSignal.timeout(5 * 60 * 1000),
         });
-        const output = (await response.text()).trim();
-        if (response.status === 202) {
-          let job;
-          try { job = JSON.parse(output); } catch { setStatus(UNEXPECTED_RESPONSE_MESSAGE, 'error'); return; }
-          setStatus('Queued for upload…');
-          const url = await pollJob(job.status_url, state => setStatus(state === 'uploading' ? 'Uploading to storage…' : 'Queued for upload…'));
-          setStatus(isLitterbox ? 'Upload complete. This file will expire as selected.' : 'Upload complete.', 'success');
-          showLink(url);
-          return;
-        }
+        let output = (await response.text()).trim();
         if (!response.ok) { setStatus(friendlyServerMessage(output, response) || 'Could not fetch that URL.', 'error'); return; }
-        setStatus(isLitterbox ? 'Upload complete. This file will expire as selected.' : 'Upload complete.', 'success'); showLink(output);
+        if (response.status === 202) {
+          const job = JSON.parse(output);
+          setStatus('Queued for upload…');
+          output = await pollJob(job.status_url, state => setStatus(state === 'uploading' ? 'Saving file…' : 'Queued for upload…'));
+        }
+        complete(output, source.pathname.split('/').pop() || source.hostname);
+        field.value = '';
       } catch (err) { setStatus(messageForError(err, 'Could not fetch that URL.'), 'error'); }
-      finally { uploadBusy = false; button.disabled = false; }
+      finally { busy(false); }
     });
   }
 
@@ -3391,6 +3583,7 @@
         const message = await response.text();
         if (!response.ok) { error.textContent = friendlyServerMessage(message, response) || 'That request could not be completed. Please try again.'; return; }
         if (mode === 'forgot') { error.style.color = 'var(--color-green)'; error.textContent = message; button.disabled = false; button.innerHTML = previous; return; }
+        try { sessionStorage.removeItem('mewpocket.links.member'); } catch {}
         navigating = true;
         location.assign('/user/index.php');
       } catch (err) { error.textContent = messageForError(err, 'That request could not be completed. Please try again.'); }
@@ -3403,7 +3596,7 @@
   function sharexConfig(endpoint, token) {
     return {
       Version: '15.0.0',
-      Name: 'MewPocket',
+      Name: 'Mew Pocket',
       DestinationType: 'ImageUploader, TextUploader, FileUploader',
       RequestMethod: 'POST',
       RequestURL: endpoint,
@@ -3421,10 +3614,24 @@
     const curl = `curl -F "reqtype=fileupload" \\\n  -F "fileToUpload=@screenshot.png" \\\n  -H "Authorization: Bearer ${key}" \\\n  ${endpoint}`;
     const powershell = `curl.exe -F "reqtype=fileupload" -F "fileToUpload=@screenshot.png" \`\n  -H "Authorization: Bearer ${key}" ${endpoint}`;
     const block = (title, code) => `<div class="token-snippet"><div class="token-snippet-head"><span>${title}</span><button class="token-copy button button-quiet" type="button">Copy</button></div><pre tabindex="0" aria-label="${title} upload example"><code>${esc(code)}</code></pre></div>`;
-    return `<div class="token-snippets">${block('curl', curl)}${block('PowerShell', powershell)}<p class="field-hint">ShareX: create a token, download the <code>.sxcu</code> file, then open <strong>Destinations → Custom uploader settings → Import</strong> in ShareX. Any Catbox-compatible client also works — point it at <code>${esc(endpoint)}</code> and send the token as <code>Authorization: Bearer …</code>.</p></div>`;
+    return `<div class="token-snippets">${block('curl', curl)}${block('PowerShell', powershell)}<p class="field-hint">ShareX: create a token, download the <code>.sxcu</code> file, then open <strong>Destinations → Custom uploader settings → Import</strong> in ShareX. Any Mew Pocket-compatible client also works — point it at <code>${esc(endpoint)}</code> and send the token as <code>Authorization: Bearer …</code>.</p></div>`;
   }
 
   function initToolsPage() {
+    const collection = $('#art-collection');
+    if (collection) {
+      collection.value = artworkCollection();
+      collection.onchange = () => {
+        try { localStorage.setItem('mewpocket.artwork', collection.value); }
+        catch {
+          collection.value = artworkCollection();
+          toast('Could not save the artwork preference in this browser.', 'error');
+          return;
+        }
+        mountArtworks();
+        toast('Corner artwork updated.');
+      };
+    }
     const mount = $('#api-token-tools');
     if (!mount) return;
     const endpoint = `${location.origin}/user/api.php`;
@@ -3608,7 +3815,7 @@
     const short = path.replace(/\/+$/, '').split('/').pop();
     const albumShareUrl = `${location.origin}/a/${encodeURIComponent(short)}`;
     const backHref = /(?:^|;\s*)userhash=[^;]+/.test(document.cookie) ? '/user/albums.php' : '/';
-    const backLabel = backHref === '/user/albums.php' ? 'Albums' : 'MewPocket';
+    const backLabel = backHref === '/user/albums.php' ? 'Albums' : 'Mew Pocket';
 
     // Immediate layout-matching skeleton so cold loads never flash blank.
     app.innerHTML = `<div class="album-shell">${header()}<main id="main" class="wrap album-page" aria-busy="true">
@@ -3632,7 +3839,7 @@
           : (friendlyServerMessage(body, response) || 'This album could not be loaded right now.'));
       }
       let data; try { data = await response.json(); } catch { throw new Error(UNEXPECTED_RESPONSE_MESSAGE); }
-      document.title = `${data.album.title} · MewPocket`;
+      document.title = `${data.album.title} · Mew Pocket`;
       const owned = Boolean(data.album.owned);
       const albumFiles = Array.isArray(data.files) ? data.files : [];
       data.files = albumFiles;
@@ -3767,7 +3974,7 @@
         if (filtered) {
           return `<div class="album-empty" role="status">${icon('search')}<h3>No matching items</h3><p>Try a different search term or switch the media filter.</p><button class="button button-quiet button-small" type="button" id="album-reset-filters">Clear filters</button></div>`;
         }
-        return `<div class="album-empty">${icon('album')}<h3>This album is empty</h3><p>${owned ? 'Files you removed or deleted are no longer shown here. Upload new files or create a fresh album anytime.' : 'There are no files in this album right now.'}</p>${owned ? '<a class="button button-primary button-small" href="/user/albums.php">Back to albums</a>' : '<a class="button button-quiet button-small" href="/">Go to MewPocket</a>'}</div>`;
+        return `<div class="album-empty">${icon('album')}<h3>This album is empty</h3><p>${owned ? 'Files you removed or deleted are no longer shown here. Upload new files or create a fresh album anytime.' : 'There are no files in this album right now.'}</p>${owned ? '<a class="button button-primary button-small" href="/user/albums.php">Back to albums</a>' : '<a class="button button-quiet button-small" href="/">Go to Mew Pocket</a>'}</div>`;
       };
 
       const selectionDockMarkup = owned
@@ -3870,7 +4077,7 @@
             data.album.title = clean;
             const heading = $('.album-hero-body h1');
             if (heading) heading.textContent = clean;
-            document.title = `${clean} · MewPocket`;
+            document.title = `${clean} · Mew Pocket`;
             toast('Album renamed.', 'good');
           } catch (err) {
             toast(err.message || 'Could not rename album.', 'bad');
@@ -4617,7 +4824,7 @@
   const descriptions = { home: 'Upload and share files. Small files need no account; larger uploads need one.', litterbox: 'Upload a file and choose when its temporary sharing link expires.', faq: 'Answers about uploads, file links, account libraries, albums, and privacy.', tools: 'Upload files, create temporary links, and organize files into albums.', legal: 'Read how file links, storage, account data, and temporary file expiry work.', contact: 'Contact the site operator or report a file or broken link.' };
   const description = document.querySelector('meta[name="description"]');
   function renderCurrentRoute(targetPage = page, targetLitterbox = isLitterbox) {
-    document.title = `${pageTitles[targetPage] || 'File sharing'} · MewPocket`;
+    document.title = `${pageTitles[targetPage] || 'File sharing'} · Mew Pocket`;
     if (description && descriptions[targetPage]) description.content = descriptions[targetPage];
     if (targetPage === 'home' || targetPage === 'litterbox') { app.innerHTML = homeMarkup(targetLitterbox); initHomeLayout(); initUpload(); }
     else if (targetPage in pages) { app.innerHTML = renderStaticPage(pages[targetPage]); mountArtworks('page'); if (targetPage === 'contact') initContact(); if (targetPage === 'tools') initToolsPage(); }
@@ -4631,9 +4838,9 @@
   }
   renderCurrentRoute(page, isLitterbox);
 
-  // Keep active uploads alive when navigating between MewPocket pages.
+  // Keep active uploads alive when navigating between Mew Pocket pages.
   document.addEventListener('click', event => {
-    if (activeUploadCount <= 0) return;
+    if (foregroundUploads || activeUploadCount <= 0) return;
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target.closest('a[href]');
     if (!link || link.target === '_blank' || link.hasAttribute('download')) return;
@@ -4649,7 +4856,7 @@
     renderCurrentRoute(next.page, next.isLitterbox);
   });
   window.addEventListener('popstate', () => {
-    if (activeUploadCount <= 0) return;
+    if (foregroundUploads || activeUploadCount <= 0) return;
     const next = resolvePageName(location.pathname);
     renderCurrentRoute(next.page, next.isLitterbox);
   });
