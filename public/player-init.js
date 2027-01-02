@@ -122,7 +122,7 @@
     header.className = 'vc-settings-header';
     const title = document.createElement('h2');
     title.className = 'vc-settings-title';
-    title.textContent = 'Speed';
+    title.textContent = 'Playback settings';
     const closeButton = document.createElement('button');
     closeButton.type = 'button';
     closeButton.className = 'vc-settings-close';
@@ -130,6 +130,12 @@
     closeButton.appendChild(icon('plyr-close', { fill: 'none' }));
     header.append(title, closeButton);
 
+    // Speed section: wrapper with its own title, like the other sections.
+    const speedSection = document.createElement('div');
+    speedSection.className = 'vc-settings-section';
+    const speedTitle = document.createElement('h2');
+    speedTitle.className = 'vc-settings-title';
+    speedTitle.textContent = 'Speed';
     const speedGrid = document.createElement('div');
     speedGrid.className = 'vc-speed-options';
     speedGrid.setAttribute('role', 'group');
@@ -149,6 +155,7 @@
       speedButtons.set(speed, option);
       speedGrid.appendChild(option);
     }
+    speedSection.append(speedTitle, speedGrid);
 
     // Optional quality row (multi-rendition / adaptive videos only).
     const qualitySection = document.createElement('div');
@@ -243,7 +250,7 @@
       try { window.MewUpscaler.attach(root, video, upscaleSection); } catch { /* optional */ }
     }
 
-    panel.append(header, speedGrid, qualitySection, ccSection, upscaleSection, loopSection);
+    panel.append(header, speedSection, qualitySection, ccSection, upscaleSection, loopSection);
     root.appendChild(panel);
 
     function syncSpeed() {

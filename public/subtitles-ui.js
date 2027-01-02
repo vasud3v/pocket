@@ -17,12 +17,13 @@
     try {
       const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
       return {
-        lang: typeof raw.lang === 'string' ? raw.lang : 'off',
+        // 'auto' (default) shows the first ready track; 'off' opts out.
+        lang: typeof raw.lang === 'string' ? raw.lang : 'auto',
         size: raw.size === 'sm' || raw.size === 'lg' ? raw.size : 'md',
         opacity: Number.isFinite(raw.opacity) ? raw.opacity : 0.72,
       };
     } catch {
-      return { lang: 'off', size: 'md', opacity: 0.72 };
+      return { lang: 'auto', size: 'md', opacity: 0.72 };
     }
   }
 
@@ -69,15 +70,19 @@
   function selectTrack(video, lang) {
     const tracks = video.textTracks;
     let activeTrack = null;
+    let firstSub = true;
     for (let i = 0; i < tracks.length; i += 1) {
       const t = tracks[i];
       if (t.kind !== 'subtitles' && t.kind !== 'captions') continue;
-      if (lang !== 'off' && t.language === lang) {
-        t.mode = 'showing';
-        activeTrack = t;
-      } else {
-        t.mode = 'disabled';
-      }
+      // 'auto' (default) shows only the first ready track; a concrete lang
+      // shows the track with that language.
+      let show;
+      if (lang === 'off') show = false;
+      else if (lang === 'auto') show = firstSub;
+      else show = t.language === lang;
+      firstSub = false;
+      try { t.mode = show ? 'showing' : 'disabled'; } catch { /* ignore */ }
+      if (show) activeTrack = t;
     }
     return activeTrack;
   }
@@ -303,20 +308,26 @@
     });
 
     function syncButtons() {
+      // 'auto' (default) shows the first ready track, so highlight it.
+      const readyNow = tracksData.filter(t => t.status === 'ready');
+      const selected = currentLang === 'auto' && readyNow.length
+        ? readyNow[0].lang
+        : currentLang;
       grid.querySelectorAll('.vc-cc-option').forEach(btn => {
-        const on = btn.dataset.lang === currentLang;
+        const on = btn.dataset.lang === selected;
         btn.classList.toggle('is-selected', on);
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
-      const ready = tracksData.filter(t => t.status === 'ready');
-      txBtn.hidden = ready.length === 0;
-      tools.hidden = ready.length === 0;
-      sizeRow.hidden = ready.length === 0;
+      txBtn.hidden = readyNow.length === 0;
+      tools.hidden = readyNow.length === 0;
+      sizeRow.hidden = readyNow.length === 0;
     }
 
     function setLanguage(lang) {
       currentLang = lang;
       savePrefs({ lang });
+      // selectTrack sets mode='showing' on the chosen track; tracks that do
+      // not match go to 'disabled'.
       selectTrack(video, lang);
       offsetSec = 0;
       offsetLabel.textContent = 'Sync 0.0s';
@@ -335,8 +346,13 @@
         el.dataset.mwpSub = '1';
         video.appendChild(el);
       }
-      const chosen = tracks.find(t => t.lang === currentLang && t.status === 'ready');
-      setLanguage(chosen ? chosen.lang : 'off');
+      const ready = tracks.filter(t => t.status === 'ready');
+      // A saved lang that still has a ready track wins; otherwise 'auto'
+      // (the default) picks the first ready track, and 'off' only when
+      // there is nothing to show.
+      const chosen = ready.find(t => t.lang === currentLang && t.status === 'ready');
+      const next = chosen ? chosen.lang : (ready.length ? 'auto' : 'off');
+      setLanguage(next);
     }
 
     function renderMenu(tracks, engineAvailable) {
