@@ -92,9 +92,9 @@ body.watch-page .plyr video {
   background: #040207;
 }
 
-/* Seekbar sits cleanly ABOVE transport controls (player.css grid order) */
+/* Timeline sits flush at the very bottom edge below transport controls */
 body.watch-page .plyr--video .plyr__controls {
-  padding: 38px 16px 12px;
+  padding: 38px 16px 0;
   gap: 6px 8px;
 }
 body.watch-page .plyr__progress__container {
@@ -197,18 +197,35 @@ body.watch-page figcaption nav a:focus-visible,
   outline-offset: 2px;
 }
 
-/* Subtle refined Download button — prominent without overpowering the video */
+/* Primary Download button — crisp high-contrast ink pill matching the dock */
 body.watch-page figcaption nav a:first-child {
-  background: rgba(244, 114, 182, 0.16);
-  border-color: rgba(244, 114, 182, 0.42);
-  color: #fce7f3;
-  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 16px;
+  background: #f6f1fa;
+  border-color: transparent;
+  color: #140a1b;
+  font-weight: 700;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+  transition: background-color 0.15s ease, transform 0.14s ease-out, box-shadow 0.15s ease;
+}
+body.watch-page figcaption nav a:first-child svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  display: block;
 }
 @media (hover: hover) {
   body.watch-page figcaption nav a:first-child:hover {
-    background: rgba(244, 114, 182, 0.26);
-    border-color: rgba(244, 114, 182, 0.65);
+    background: #ffffff;
+    box-shadow: 0 6px 22px rgba(244, 114, 182, 0.22);
+    transform: translateY(-1px);
   }
+}
+body.watch-page figcaption nav a:first-child:active {
+  transform: scale(0.96);
 }
 
 /* Flatten watch-bar.js into ONE cohesive flush row under the title */
@@ -320,6 +337,11 @@ body.watch-page .processing-track i {
   }
 }
 .watch-chapter-pill:active { transform: scale(0.96); }
+.watch-chapter-pill:focus-visible,
+.watch-keys-close:focus-visible {
+  outline: 2px solid #fdd5ea;
+  outline-offset: 2px;
+}
 
 /* Theater & Lights-Off keyboard states */
 body.watch-page.is-theater main,
@@ -402,6 +424,13 @@ body.watch-page.is-lights-off .mwp-rec {
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+@media (hover: hover) {
+  .watch-keys-close:hover {
+    background: var(--cinema-glass-hover);
+    border-color: var(--cinema-border-strong);
+  }
 }
 .watch-keys-grid { display: grid; gap: 8px; }
 .watch-keys-row {

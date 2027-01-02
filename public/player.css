@@ -77,11 +77,11 @@
   display: grid;
   grid-template-columns: auto 1fr auto auto auto;
   grid-template-areas:
-    "progress progress progress progress progress"
-    "play slot volume settings fullscreen";
+    "play slot volume settings fullscreen"
+    "progress progress progress progress progress";
   align-items: center;
   gap: 6px 6px;
-  padding: 36px 14px 12px;
+  padding: 36px 14px 0;
   border-radius: 0;
   background: var(--plyr-video-controls-background);
   color: #fff;
@@ -693,7 +693,7 @@
   flex: none;
   width: calc(100% + 6px);
   max-width: none;
-  margin: 0 -3px 6px;
+  margin: 4px -3px 0;
   padding: 0 !important;
   box-sizing: border-box;
   order: 0;
@@ -798,7 +798,7 @@ dialog:has(.plyr:fullscreen) .player-foot {
 .plyr:fullscreen .plyr__controls .plyr__progress__container,
 .plyr--fullscreen-fallback .plyr__controls .plyr__progress__container {
   width: calc(100% + 14px);
-  margin: 0 -7px 10px;
+  margin: 6px -7px 0;
 }
 
 /* --------------------------------------------------------------------------
@@ -835,7 +835,7 @@ dialog:has(.plyr:fullscreen) .player-foot {
   }
   .plyr__controls .plyr__progress__container {
     width: calc(100% + 2px);
-    margin: 0 -1px 4px;
+    margin: 4px -1px 0;
   }
   .plyr.plyr--full-ui .plyr__control--overlaid {
     width: 44px;
@@ -922,24 +922,26 @@ dialog:has(.plyr:fullscreen) .player-foot {
 }
 
 .mwp-tl__rail {
+  top: auto;
+  bottom: 0;
   height: 3px;
-  margin-top: -1.5px;
+  margin-top: 0;
   border-radius: 0;
   background: rgba(255, 255, 255, 0.35);
   box-shadow: none;
-  transition: height 0.14s ease, margin-top 0.14s ease;
+  transition: height 0.14s ease;
 }
 
 .mwp-tl.is-hovering .mwp-tl__rail,
 .mwp-tl.is-scrubbing .mwp-tl__rail {
   height: 5px;
-  margin-top: -2.5px;
+  margin-top: 0;
   background: rgba(255, 255, 255, 0.3);
 }
 
 .plyr--hide-controls .mwp-tl__rail {
   height: 2.5px;
-  margin-top: -1.25px;
+  margin-top: 0;
 }
 
 .mwp-tl__buf {
@@ -960,13 +962,34 @@ dialog:has(.plyr:fullscreen) .player-foot {
    instead of crushed into an 8px slice inside it. */
 .mwp-tl__heat {
   top: auto;
-  bottom: 50%;
+  bottom: 3px;
   height: 32px;
   pointer-events: none;
 }
 
+.mwp-tl__preview .mwp-tl__heat-tag,
 .mwp-tl__heat-tag {
-  bottom: calc(50% + 36px);
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  margin: 0 auto 5px;
+  bottom: auto;
+  left: auto;
+  transform: none;
+  border-color: rgba(244, 114, 182, 0.48);
+  background: rgba(244, 114, 182, 0.16);
+  color: #fce7f3;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  padding: 2px 8px;
+}
+
+.mwp-tl__heat-tag[hidden] {
+  display: none !important;
 }
 
 .plyr--hide-controls .mwp-tl__heat {
@@ -1304,6 +1327,12 @@ dialog:has(.plyr:fullscreen) .player-foot {
   z-index: 3;
   cursor: ew-resize;
   touch-action: none;
+}
+
+.mwp-upscale-divider:focus-visible {
+  outline: 2px solid var(--vc-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .mwp-upscale-divider::after {

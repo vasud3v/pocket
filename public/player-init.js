@@ -449,14 +449,22 @@
     const Hls = window.Hls;
     if (Hls && Hls.isSupported()) {
       try {
-        // Fetch the first fragment immediately and keep more media ahead of the
-        // playhead: 60s of forward buffer (up to 120s as bandwidth allows) while
-        // still trimming playback history so memory stays bounded.
+        // Fetch the first fragment immediately, cap startup quality to player
+        // size, offload demuxing to a worker, and auto-recover from tiny .ts
+        // timestamp gaps so playback starts fast and stops stalling.
         const hls = new Hls({
           startFragPrefetch: true,
-          maxBufferLength: 60,
-          maxMaxBufferLength: 120,
+          enableWorker: true,
+          lowLatencyMode: false,
+          capLevelToPlayerSize: true,
+          maxBufferLength: 45,
+          maxMaxBufferLength: 90,
           backBufferLength: 30,
+          maxBufferHole: 0.5,
+          nudgeOffset: 0.1,
+          nudgeMaxRetry: 5,
+          fragLoadingMaxRetry: 4,
+          fragLoadingRetryDelay: 350,
         });
         hls.loadSource(master);
         hls.attachMedia(video);
@@ -729,6 +737,8 @@
     if (!video) return;
     try { if (video._mwpHls) video._mwpHls.destroy(); } catch { /* already gone */ }
     video._mwpHls = null;
+    try { if (video._mwpUpscaler && typeof video._mwpUpscaler.destroy === 'function') video._mwpUpscaler.destroy(); } catch { /* already gone */ }
+    video._mwpUpscaler = null;
     destroyMpegTsPlayer(video);
     try { if (video._mwpPlyr) video._mwpPlyr.destroy(); } catch { /* already gone */ }
     video._mwpPlyr = null;
@@ -817,7 +827,9 @@
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.onload = () => paintPoster(img, meta);
-        img.onerror = scheduleRetry;
+        // Stop on sheet error when metadata already reported ready to avoid
+        // repeating 404 requests for a missing sprite sheet.
+        img.onerror = () => {};
         img.src = sheetUrl;
       };
 
@@ -906,10 +918,29 @@
       const modal = document.querySelector('.media-modal video.plyr-player, #playerDialog[open] video.plyr-player, .mwp-player-shell video.plyr-player');
       const video = modal || (document.body.classList.contains('watch-page') ? document.querySelector('video.plyr-player') : null);
       if (!video) return;
-      if (video.closest('.plyr') && video.closest('.plyr').querySelector('.mwp-tl')) return;
-      const scope = modal ? (modal.closest('.media-modal, #playerDialog, .mwp-player-shell') || document) : document;
       if (typeof event.key !== 'string') return;
       const key = event.key.toLowerCase();
+      // Companion keys (CC toggle, subtitle sync nudge, Video Clarity) are not
+      // handled by timeline.js, so let them work even when .mwp-tl is active.
+      if (key === 'c' && video._mwpSubtitles) {
+        event.preventDefault();
+        video._mwpSubtitles.toggle();
+        return;
+      } else if (key === '[' && video._mwpSubtitles) {
+        event.preventDefault();
+        video._mwpSubtitles.nudgeOffset(-0.5);
+        return;
+      } else if (key === ']' && video._mwpSubtitles) {
+        event.preventDefault();
+        video._mwpSubtitles.nudgeOffset(0.5);
+        return;
+      } else if (key === 'u' && video._mwpUpscaler) {
+        event.preventDefault();
+        video._mwpUpscaler.cycle();
+        return;
+      }
+      if (video.closest('.plyr') && video.closest('.plyr').querySelector('.mwp-tl')) return;
+      const scope = modal ? (modal.closest('.media-modal, #playerDialog, .mwp-player-shell') || document) : document;
       if (key === 'k') {
         event.preventDefault();
         if (video.paused) video.play().catch(() => {}); else video.pause();
@@ -933,18 +964,6 @@
           const index = options.findIndex(o => o.classList.contains('is-selected'));
           options[(index + 1) % options.length].click();
         }
-      } else if (key === 'c' && video._mwpSubtitles) {
-        event.preventDefault();
-        video._mwpSubtitles.toggle();
-      } else if (key === '[' && video._mwpSubtitles) {
-        event.preventDefault();
-        video._mwpSubtitles.nudgeOffset(-0.5);
-      } else if (key === ']' && video._mwpSubtitles) {
-        event.preventDefault();
-        video._mwpSubtitles.nudgeOffset(0.5);
-      } else if (key === 'u' && video._mwpUpscaler) {
-        event.preventDefault();
-        video._mwpUpscaler.cycle();
       }
     });
   }

@@ -253,7 +253,7 @@
   text-shadow: none;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity 0.06s ease;
 }
 
 .mwp-tl__heat-tag.is-visible {
@@ -347,7 +347,7 @@
   pointer-events: none;
   transform: translateX(-50%) translateY(4px) scale(0.98);
   transform-origin: 50% 100%;
-  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+  transition: opacity 0.07s ease, transform 0.07s ease, visibility 0.07s;
 }
 
 .mwp-tl__preview.is-visible {
@@ -368,7 +368,7 @@
   width: 100%;
   height: auto;
   aspect-ratio: 16 / 9;
-  transition: opacity 0.12s ease;
+  transition: opacity 0.06s ease;
 }
 
 /* Loading shimmer covers the frame slot instead of jumping in size. */
@@ -384,7 +384,7 @@
   );
   background-size: 220% 100%;
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity 0.06s ease;
 }
 
 .mwp-tl__preview.is-loading .mwp-tl__pv-media::after {

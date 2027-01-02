@@ -342,12 +342,15 @@
       strengthInput.value = String(Math.round(strength * 100));
       strengthInput.className = 'vc-upscale-range';
       strengthInput.setAttribute('aria-label', 'HD Boost strength');
+      strengthInput.setAttribute('aria-valuetext', `${Math.round(strength * 100)}%`);
       strengthVal = document.createElement('span');
       strengthVal.className = 'vc-upscale-val';
       strengthVal.textContent = `${Math.round(strength * 100)}%`;
       strengthInput.addEventListener('input', () => {
         strength = Math.min(1, Math.max(0, Number(strengthInput.value) / 100));
-        strengthVal.textContent = `${Math.round(strength * 100)}%`;
+        const pct = `${Math.round(strength * 100)}%`;
+        strengthVal.textContent = pct;
+        strengthInput.setAttribute('aria-valuetext', pct);
         saveStrength(strength);
         if (mode === 'cas' && glCtx) drawFrame();
       });
@@ -356,21 +359,31 @@
       divider = document.createElement('div');
       divider.className = 'mwp-upscale-divider';
       divider.hidden = true;
+      divider.tabIndex = 0;
       divider.setAttribute('role', 'slider');
-      divider.setAttribute('aria-label', 'Drag to compare before and after');
+      divider.setAttribute('aria-label', 'Drag or use arrow keys to compare before and after');
       divider.setAttribute('aria-valuemin', '5');
       divider.setAttribute('aria-valuemax', '95');
       divider.setAttribute('aria-valuenow', '50');
       wrapper.appendChild(divider);
 
-      const moveDivider = (clientX) => {
-        const rect = wrapper.getBoundingClientRect();
-        if (!rect.width) return;
-        comparePos = Math.min(95, Math.max(5, ((clientX - rect.left) / rect.width) * 100));
+      const applyComparePos = (pos) => {
+        comparePos = Math.min(95, Math.max(5, pos));
         canvas.style.clipPath = `inset(0 0 0 ${comparePos.toFixed(1)}%)`;
         divider.style.left = `${comparePos.toFixed(1)}%`;
         divider.setAttribute('aria-valuenow', String(Math.round(comparePos)));
       };
+      const moveDivider = (clientX) => {
+        const rect = wrapper.getBoundingClientRect();
+        if (!rect.width) return;
+        applyComparePos(((clientX - rect.left) / rect.width) * 100);
+      };
+      divider.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); applyComparePos(comparePos - 5); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); applyComparePos(comparePos + 5); }
+        else if (e.key === 'Home') { e.preventDefault(); e.stopPropagation(); applyComparePos(5); }
+        else if (e.key === 'End') { e.preventDefault(); e.stopPropagation(); applyComparePos(95); }
+      });
       let dragging = false;
       divider.addEventListener('pointerdown', (e) => {
         dragging = true;
@@ -530,6 +543,7 @@
         return;
       }
       watchdog.reset();
+      root.classList.remove('mwp-upscale-boost-css');
       canvas.hidden = false;
       drawFrame();
       // Only overwrite the hint if WebGL succeeded (glCtx still alive).

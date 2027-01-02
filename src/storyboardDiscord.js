@@ -59,7 +59,11 @@ function getDiscordStorage() {
 
 function buildMetaFromRows(fileName, rows) {
   if (!Array.isArray(rows) || !rows.length) return null;
-  const sorted = [...rows].sort((a, b) => Number(a.sheet_index) - Number(b.sheet_index));
+  // Ignore synthetic/mock URLs (e.g. /__mock_cdn/...) leaked by test runs so
+  // the API never advertises ready:true for sheets that will 404.
+  const valid = rows.filter(r => r && /^https?:\/\//i.test(String(r.cdn_url || '')));
+  if (!valid.length) return null;
+  const sorted = [...valid].sort((a, b) => Number(a.sheet_index) - Number(b.sheet_index));
   // Require sheet 0 to exist; otherwise a partial upload would serve the wrong
   // sheet as the thumbnail or fail on ?i=0 requests.
   if (Number(sorted[0].sheet_index) !== 0) return null;
@@ -86,7 +90,6 @@ function buildMetaFromRows(fileName, rows) {
     version,
     sheet: sheets[0] || '',
     sheets,
-    provider: 'discord',
   };
 }
 
@@ -245,14 +248,16 @@ async function listBackedFileNames() {
   if (!sb) return names;
   try {
     const resp = await fetch(
-      `${sb.url}/rest/v1/video_storyboards?sheet_index=eq.0&select=file_name&limit=2000`,
+      `${sb.url}/rest/v1/video_storyboards?sheet_index=eq.0&select=file_name,cdn_url&limit=2000`,
       { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, 'User-Agent': 'curl/8.5.0' } },
     );
     if (!resp.ok) return names;
     const rows = await resp.json();
     if (Array.isArray(rows)) {
       for (const r of rows) {
-        if (r && r.file_name) names.add(String(r.file_name));
+        if (r && r.file_name && /^https?:\/\//i.test(String(r.cdn_url || ''))) {
+          names.add(String(r.file_name));
+        }
       }
     }
   } catch { /* non-fatal */ }
@@ -267,7 +272,7 @@ async function loadStoryboardMetas(fileNames) {
   try {
     const inList = names.join(',');
     const resp = await fetch(
-      `${sb.url}/rest/v1/video_storyboards?file_name=in.(${encodeURIComponent(inList).replace(/%2C/g, ',')})&select=file_name,sheet_index,cols,rows,frame_count,duration_sec,interval_sec,version&order=file_name.asc,sheet_index.asc`,
+      `${sb.url}/rest/v1/video_storyboards?file_name=in.(${encodeURIComponent(inList).replace(/%2C/g, ',')})&select=file_name,sheet_index,cols,rows,frame_count,duration_sec,interval_sec,version,cdn_url&order=file_name.asc,sheet_index.asc`,
       { headers: { apikey: sb.key, Authorization: `Bearer ${sb.key}`, 'User-Agent': 'curl/8.5.0' } },
     );
     if (!resp.ok) return result;

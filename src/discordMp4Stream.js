@@ -8,8 +8,8 @@ const { spawn } = require('child_process');
 const { config } = require('./config');
 const discordHlsStore = require('./discordHlsStore');
 
-const MAX_ACTIVE_REMUX = Math.max(1, Number(process.env.DISCORD_REMUX_CONCURRENCY) || 3);
-const MAX_PER_IP = 1;
+const MAX_ACTIVE_REMUX = Math.max(1, Number(process.env.DISCORD_REMUX_CONCURRENCY) || 4);
+const MAX_PER_IP = Math.max(1, Number(process.env.DISCORD_REMUX_PER_IP) || 3);
 const PREFETCH_CONCURRENCY = 3;
 
 const stats = {
@@ -125,6 +125,7 @@ async function streamDiscordHlsAsMp4({
     }
   };
   req.once('close', onClose);
+  res.once('close', onClose);
 
   try {
     const segs = await discordHlsStore.listDiscordHlsSegments(fileName, quality);
@@ -204,6 +205,7 @@ async function streamDiscordHlsAsMp4({
     else if (!res.writableEnded) res.end();
   } finally {
     req.removeListener('close', onClose);
+    res.removeListener('close', onClose);
     if (child && !child.killed) {
       try { child.kill('SIGKILL'); } catch { /* ignore */ }
     }

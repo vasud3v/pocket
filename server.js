@@ -51,6 +51,7 @@ const { uploadOrigins, mediaConnectSrc } = require('./src/csp');
 require('./src/discordDerivative');
 const cache = require('./src/cache');
 const edgePurge = require('./src/edgePurge');
+const uptimeMonitor = require('./src/uptimeMonitor');
 
 const app = express();
 app.disable('x-powered-by');
@@ -267,7 +268,7 @@ function safeUpload(req, res, next) {
         res.setHeader('X-Upload-Target', 'large');
         if (config.large.enabled) {
           return res.status(413).type('text/plain').send(
-            `Files up to ${util.humanSize(config.maxFileSize)} go to Discord. Larger files (up to ${util.humanSize(config.large.maxObjectSize)}) use the direct bucket upload.`,
+            `Files up to ${util.humanSize(config.maxFileSize)} use standard upload. Larger files (up to ${util.humanSize(config.large.maxObjectSize)}) use the direct large-file upload.`,
           );
         }
         return res.status(413).type('text/plain').send(`That file is larger than the ${util.humanSize(config.maxFileSize)} limit.`);
@@ -324,8 +325,14 @@ app.get('/status.html', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'status.html'));
 });
 
-app.use(auth.sessionMiddleware);
-app.use(adminAuth.middleware);
+app.use((req, res, next) => {
+  if (req.path === '/api/metrics' || req.path === '/api/status' || req.path === '/api/uptime') return next();
+  return auth.sessionMiddleware(req, res, next);
+});
+app.use((req, res, next) => {
+  if (req.path === '/api/metrics' || req.path === '/api/status' || req.path === '/api/uptime') return next();
+  return adminAuth.middleware(req, res, next);
+});
 // Personal API tokens (ShareX / CLI) authenticate the upload API only, with
 // `Authorization: Bearer mwp_...` or `X-API-Key`. Cookie sessions still work.
 app.use('/user/api.php', apiTokens.authenticateMiddleware);
@@ -817,9 +824,34 @@ async function ensurePublicDiscordHlsFile(name, res) {
   return row;
 }
 
+// In-memory cache for generated Discord HLS playlists (10 min TTL). Without
+// this, every cold watch-page load spent 3-4.5s querying Supabase for all
+// segment rows before the browser could even request segment 0.
+const discordPlaylistCache = new Map();
+const DISCORD_PLAYLIST_TTL_MS = 10 * 60 * 1000;
+function getCachedPlaylist(key) {
+  const hit = discordPlaylistCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.body;
+  if (hit) discordPlaylistCache.delete(key);
+  return null;
+}
+function setCachedPlaylist(key, body) {
+  if (discordPlaylistCache.size >= 300) {
+    const oldest = discordPlaylistCache.keys().next().value;
+    if (oldest) discordPlaylistCache.delete(oldest);
+  }
+  discordPlaylistCache.set(key, { body, expiresAt: Date.now() + DISCORD_PLAYLIST_TTL_MS });
+}
+
 app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
   const name = String(req.params.name || '');
   if (!(await ensurePublicDiscordHlsFile(name, res))) return;
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  const cacheKey = `m:${name}`;
+  const cached = getCachedPlaylist(cacheKey);
+  if (cached) return res.send(cached);
   const segs = await loadDiscordHlsSegments(name);
   if (!segs.length) return res.status(404).type('text/plain').send('No Discord HLS segments found.');
   const byQ = new Map();
@@ -836,10 +868,9 @@ app.get('/api/hls/:name/discord/master.m3u8', asyncRoute(async (req, res) => {
     codecs: 'avc1.640028,mp4a.40.2',
     bandwidth: v.totalDur > 0 ? Math.round((v.totalBytes * 8) / v.totalDur) : v.quality * 1500,
   }));
-  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  res.send(hlsDiscord.buildMasterPlaylist(variants, name));
+  const body = hlsDiscord.buildMasterPlaylist(variants, name);
+  setCachedPlaylist(cacheKey, body);
+  res.send(body);
 }));
 
 app.get('/api/hls/:name/discord/:quality.m3u8', asyncRoute(async (req, res) => {
@@ -847,12 +878,17 @@ app.get('/api/hls/:name/discord/:quality.m3u8', asyncRoute(async (req, res) => {
   const quality = Number(req.params.quality);
   if (!Number.isInteger(quality) || quality <= 0) return res.status(404).type('text/plain').send('Not found.');
   if (!(await ensurePublicDiscordHlsFile(name, res))) return;
-  const segs = await loadDiscordHlsSegments(name, quality);
-  if (!segs.length) return res.status(404).type('text/plain').send('Not found.');
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'public, max-age=3600');
-  res.send(hlsDiscord.buildMediaPlaylist(name, quality, segs));
+  const cacheKey = `q:${name}:${quality}`;
+  const cached = getCachedPlaylist(cacheKey);
+  if (cached) return res.send(cached);
+  const segs = await loadDiscordHlsSegments(name, quality);
+  if (!segs.length) return res.status(404).type('text/plain').send('Not found.');
+  const body = hlsDiscord.buildMediaPlaylist(name, quality, segs);
+  setCachedPlaylist(cacheKey, body);
+  res.send(body);
 }));
 
 app.get('/api/hls/:name/discord/:quality/:seg.ts', asyncRoute(async (req, res) => {
@@ -1053,7 +1089,6 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
   const payload = {
     ok: true,
     backend: db.backend || 'sqlite',
-    storage: config.discord.transport,
     cache: cache.health(),
     vault: (() => {
       if (process.env.VAULT_ENABLED !== '1') return { enabled: false };
@@ -1063,36 +1098,24 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
     edgeWarm: edgeWarm.enabled(),
     large: (() => {
       const pool = hfPoolState();
-      return pool ? pool.snapshot() : { enabled: false, available: false, accounts: [] };
+      if (!pool) return { enabled: false, available: false, accounts: [] };
+      const snap = pool.snapshot();
+      return {
+        enabled: Boolean(snap.enabled),
+        available: Boolean(snap.available),
+        accounts: (Array.isArray(snap.accounts) ? snap.accounts : []).map((a, idx) => ({
+          id: `pool-${idx + 1}`,
+          visibility: a.visibility || 'public',
+          quotaBytes: a.quotaBytes || 0,
+          usedBytes: a.usedBytes || 0,
+          headroomBytes: a.headroomBytes || 0,
+          healthy: Boolean(a.healthy),
+        })),
+      };
     })(),
-    edgeWarmQueue: edgeWarm.stats(),
-    derivative: {
-      queued: derivative.queueDepth(),
-      max: derivative.maxPending(),
-      dropped: derivative.droppedCount(),
-      // The worker pool: how many encodes run at once, how many may, and the
-      // thread budget each one gets.
-      ...derivative.poolState(),
-      live: derivativeProgress.activeCount(),
-      // How much of this session's 330-minute budget is left for new work.
-      sessionMinutesLeft: Math.max(0, Math.round(derivative.sessionRemainingMs() / 60000)),
-      // Bytes not spent because a duplicate original was removed after a
-      // lossless remux, and how many files that was.
-      storageEconomy: hfUpload.storageEconomy ? hfUpload.storageEconomy() : null,
-    },
-    storyboard: storyboard.metrics(),
-    discordRemux: discordMp4Stream.streamStats(),
-    jobs,
-    journal,
-    discord: storageStats,
-    staging: {
-      bytes: nodeRows.reduce((sum, n) => sum + (Number(n.staged_bytes) || 0), 0),
-      files: nodeRows.reduce((sum, n) => sum + (Number(n.staged_files) || 0), 0),
-    },
     nodes: nodeRows.map(n => ({
       id: n.node_id, status: n.status, pending: n.pending, active: n.active,
-      draining: Boolean(n.draining), stagedBytes: n.staged_bytes || 0,
-      stagedFiles: n.staged_files || 0, lastHeartbeat: n.last_heartbeat,
+      draining: Boolean(n.draining), lastHeartbeat: n.last_heartbeat,
     })),
     uptimeSeconds: Math.floor(process.uptime()),
   };
@@ -1105,6 +1128,11 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
 // Lightweight public health/status summary for the /status view and restart banner.
 let serverDraining = false;
 process.once('SIGTERM', () => { serverDraining = true; });
+
+app.get('/api/uptime', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(uptimeMonitor.snapshot());
+});
 
 app.get('/api/status', asyncRoute(async (req, res) => {
   const now = Date.now();
@@ -1823,9 +1851,9 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track{height:6px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
-<link rel="stylesheet" href="/timeline.css?v=mewpocket-12">
-<link rel="stylesheet" href="/player.css?v=mewpocket-22">
-<link rel="stylesheet" href="/watch-cinema.css?v=6">
+<link rel="stylesheet" href="/timeline.css?v=mewpocket-13">
+<link rel="stylesheet" href="/player.css?v=mewpocket-23">
+<link rel="stylesheet" href="/watch-cinema.css?v=7">
 </head>
 <body class="watch-page">
 <main>
@@ -1841,13 +1869,13 @@ ${media}
 <script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
-<script src="/timeline.js?v=mewpocket-16" defer></script>
-<script src="/subtitles-ui.js?v=6" defer></script>
+<script src="/timeline.js?v=mewpocket-18" defer></script>
+<script src="/subtitles-ui.js?v=7" defer></script>
 <script src="/upscaler.js?v=3" defer></script>
-<script src="/watch-bar.js?v=9" defer></script>
+<script src="/watch-bar.js?v=12" defer></script>
 <script src="/recommendations.js?v=11" defer></script>
 <script src="/watch-cinema.js?v=3" defer></script>
-<script src="/player-init.js?v=24" defer></script>
+<script src="/player-init.js?v=25" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){
@@ -3359,6 +3387,23 @@ if (require.main === module) {
 
   const server = app.listen(config.port, () => {
     console.log(`File sharing service listening on http://localhost:${config.port}${config.nodeMode ? ' (spoke)' : ' (hub)'}`);
+    if (!config.nodeMode) {
+      uptimeMonitor.start({
+        dataDir: config.dataDir,
+        dbBackend: db.backend,
+        getStorageHealth: () => {
+          const st = hfUpload.status ? hfUpload.status() : null;
+          const accts = (st && Array.isArray(st.accounts)) ? st.accounts : [];
+          return { total: accts.length, healthy: accts.filter(a => a && a.healthy).length };
+        },
+        getFleetHealth: async () => {
+          if (typeof db.listNodes !== 'function') return { total: 0, up: 0 };
+          const nodes = await db.listNodes();
+          const list = Array.isArray(nodes) ? nodes : [];
+          return { total: list.length, up: list.filter(n => n && n.status === 'up').length };
+        },
+      });
+    }
   });
   // Never let a half-sent body hold a connection indefinitely. The browser
   // watchdog reports a stalled transfer long before this ceiling is reached.
@@ -3369,6 +3414,7 @@ if (require.main === module) {
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    uptimeMonitor.stop();
     console.log(`Received ${signal}; shutting down.`);
     const finish = () => {
       if (vaultWorker) {

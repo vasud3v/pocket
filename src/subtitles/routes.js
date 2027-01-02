@@ -169,8 +169,22 @@ function registerSubtitles(app, { isPublicFileRow, makeThrottle, asyncRoute }) {
       };
       setCachedList(name, payload);
     }
-    res.setHeader('Cache-Control', ctx.isPublic ? 'public, max-age=15' : 'private, max-age=15');
-    return res.json(payload);
+    const canGenerate = isOwnerOrAdmin(req, ctx.row);
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (canGenerate) {
+      return res.json({
+        ...payload,
+        canGenerate: true,
+      });
+    }
+    // Hide internal engine details, source names, and pending/failed jobs from non-owners.
+    return res.json({
+      fileName: payload.fileName,
+      canGenerate: false,
+      tracks: (Array.isArray(payload.tracks) ? payload.tracks : [])
+        .filter(t => t && t.status === 'ready')
+        .map(({ source, ...rest }) => rest),
+    });
   }));
 
   // Structured transcript JSON for the Interactive Transcript Drawer

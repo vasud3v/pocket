@@ -33,7 +33,7 @@
   const LOOP_MIN = 0.3;         // shortest selectable loop (seconds)
   const LOOP_DEFAULT = 5;       // section created by a quick double-click on Loop
   const ZOOM_MAX_FACTOR = 160;  // deepest timeline zoom (total / span)
-  const PREVIEW_DEBOUNCE_MS = 80;
+  const PREVIEW_DEBOUNCE_MS = 16;
 
   const containerControllers = new WeakMap();
   const standaloneControllers = new Set();
@@ -724,7 +724,6 @@
     heatTag.hidden = true;
     heatTag.textContent = 'Most replayed';
     surface.insertBefore(heatCanvas, rail);
-    surface.appendChild(heatTag);
     progress.insertBefore(surface, progress.firstChild);
 
     // ---- DOM: hover / scrub preview card ----
@@ -736,6 +735,9 @@
       + '<span class="mwp-tl__pv-delta" hidden></span>'
       + '<span class="mwp-tl__pv-chapter" hidden></span></div>'
       + '<span class="mwp-tl__pv-buffer" hidden></span>';
+    // Mount the replay peak tag directly on top of the preview card so it can
+    // never be covered by the thumbnail frame at any viewport or zoom level.
+    preview.insertBefore(heatTag, preview.firstChild);
     const pvCanvas = preview.querySelector('.mwp-tl__pv-canvas');
     const pvTime = preview.querySelector('.mwp-tl__pv-time');
     const pvDelta = preview.querySelector('.mwp-tl__pv-delta');
@@ -1403,11 +1405,12 @@
           return;
         }
         writeCachedStoryboardMeta(data.name, data);
-        const firstUrl = sheetUrlFor(data, 0);
-        if (firstUrl && firstUrl !== at.url) prefetchSheetUrl(firstUrl);
-        if (sheetList.length === 2) {
-          const secondUrl = sheetUrlFor(data, 1);
-          if (secondUrl !== at.url && secondUrl !== firstUrl) prefetchSheetUrl(secondUrl);
+        // Warm all storyboard sheets (up to 6) in the background so hovering
+        // anywhere on long multi-sheet videos is instant instead of waiting on a
+        // cold fetch past the midpoint.
+        for (let i = 0; i < Math.min(sheetList.length, 6); i += 1) {
+          const url = sheetUrlFor(data, i);
+          if (url && url !== at.url) prefetchSheetUrl(url);
         }
         if (hoverVisible && desired) refreshPreview();
       });
@@ -1539,6 +1542,7 @@
     let heatSeekFrom = null;
     let heatPeakRatio = 0;
     let heatPeakTime = -1;
+    let heatPeaks = [];
     let heatRenderQueued = false;
     let heatShown = false;
 
@@ -1556,6 +1560,7 @@
       heatSeekFrom = null;
       heatPeakRatio = 0;
       heatPeakTime = -1;
+      heatPeaks = [];
       setHeatVisible(false);
     }
 
@@ -1731,23 +1736,62 @@
       ctx.lineWidth = 1.2;
       ctx.strokeStyle = 'rgba(255, 230, 245, 0.9)';
       ctx.stroke();
+
+      // Highlight top distinct replay peaks directly on the wave with subtle dots.
+      const rankedPeaks = [];
+      for (let i = 0; i < HEAT_BUCKETS; i++) {
+        const val = smooth[i] || 0;
+        if (val / curve.peak >= 0.35) rankedPeaks.push({ idx: i, val });
+      }
+      rankedPeaks.sort((a, b) => b.val - a.val);
+      const chosenPeaks = [];
+      for (const p of rankedPeaks) {
+        if (chosenPeaks.every(x => Math.abs(x.idx - p.idx) >= 8)) chosenPeaks.push(p);
+        if (chosenPeaks.length >= 3) break;
+      }
+      heatPeaks = chosenPeaks.map((p, rank) => {
+        const t = ((p.idx + 0.5) / HEAT_BUCKETS) * total;
+        const r = timeToRatio(t);
+        const py = height - 1 - Math.pow(clamp(p.val / curve.peak, 0, 1), 0.85) * (height - 3);
+        return { time: t, ratio: r, y: py, isTop: rank === 0 };
+      });
+      for (const p of heatPeaks) {
+        if (p.ratio < 0 || p.ratio > 1) continue;
+        const px = p.ratio * width;
+        ctx.beginPath();
+        ctx.arc(px, Math.max(2.5, p.y), p.isTop ? 2.6 : 2, 0, Math.PI * 2);
+        ctx.fillStyle = p.isTop ? '#ffffff' : 'rgba(253, 213, 234, 0.95)';
+        ctx.fill();
+        ctx.strokeStyle = p.isTop ? 'rgba(244, 114, 182, 0.95)' : 'rgba(244, 114, 182, 0.6)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
       heatPeakTime = ((curve.peakIndex + 0.5) / HEAT_BUCKETS) * total;
       heatPeakRatio = timeToRatio(heatPeakTime);
-      heatTag.style.left = (clamp(heatPeakRatio, 0, 1) * 100).toFixed(2) + '%';
       setHeatVisible(true);
       updateHeatTag(hoverVisible ? hoverRatio : null);
     }
 
     function updateHeatTag(ratio) {
-      if (!heatShown || heatPeakTime < 0 || ratio === null || !Number.isFinite(ratio)) {
+      if (!heatShown || ratio === null || !Number.isFinite(ratio)) {
         heatTag.classList.remove('is-visible');
+        heatTag.hidden = true;
         return;
       }
-      // Like YouTube, the "Most replayed" pill appears while the pointer is
-      // near the peak (timeline space, so a zoomed view works too).
-      const near = Math.abs(ratio - heatPeakRatio) <= 0.045;
-      if (near) heatTag.hidden = false;
-      heatTag.classList.toggle('is-visible', near);
+      // Show "Most replayed" on the #1 peak and "Popular moment" on secondary peaks.
+      const match = heatPeaks.find(p => Math.abs(ratio - p.ratio) <= 0.045)
+        || (heatPeakTime >= 0 && Math.abs(ratio - heatPeakRatio) <= 0.045
+          ? { ratio: heatPeakRatio, isTop: true }
+          : null);
+      if (!match) {
+        heatTag.classList.remove('is-visible');
+        heatTag.hidden = true;
+        return;
+      }
+      heatTag.textContent = match.isTop ? 'Most replayed' : 'Popular moment';
+      heatTag.hidden = false;
+      heatTag.classList.add('is-visible');
     }
 
     // ---- Preview capture queue ----

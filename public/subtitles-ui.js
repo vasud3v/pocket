@@ -111,12 +111,19 @@
 
   function openTranscriptDrawer({ fileName, track, video }) {
     const existing = document.getElementById('mwpTranscriptDrawer');
-    if (existing) existing.remove();
+    if (existing) {
+      const sameTrack = existing.dataset.mwpTrack === `${fileName}:${track && track.lang}`;
+      if (typeof existing._mwpCleanup === 'function') existing._mwpCleanup();
+      existing.remove();
+      if (sameTrack) return;
+    }
     if (!fileName || !track || !track.transcriptUrl) return;
 
+    const prevFocus = document.activeElement;
     const drawer = document.createElement('aside');
     drawer.id = 'mwpTranscriptDrawer';
     drawer.className = 'mwp-tx-drawer';
+    drawer.dataset.mwpTrack = `${fileName}:${track.lang}`;
     drawer.setAttribute('role', 'region');
     drawer.setAttribute('aria-label', 'Video transcript');
 
@@ -144,15 +151,31 @@
       srtLink.textContent = 'SRT';
       actions.appendChild(srtLink);
     }
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeDrawer();
+      }
+    };
+    function closeDrawer() {
+      video.removeEventListener('timeupdate', onTimeUpdate);
+      document.removeEventListener('keydown', onEsc);
+      drawer.remove();
+      if (prevFocus && typeof prevFocus.focus === 'function') {
+        try { prevFocus.focus(); } catch { /* ignore */ }
+      }
+    }
+    drawer._mwpCleanup = () => {
+      video.removeEventListener('timeupdate', onTimeUpdate);
+      document.removeEventListener('keydown', onEsc);
+    };
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'mwp-tx-close';
     closeBtn.setAttribute('aria-label', 'Close transcript');
     closeBtn.textContent = '×';
-    closeBtn.addEventListener('click', () => {
-      video.removeEventListener('timeupdate', onTimeUpdate);
-      drawer.remove();
-    });
+    closeBtn.addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', onEsc);
     actions.appendChild(closeBtn);
     head.append(title, actions);
 
@@ -390,18 +413,25 @@
     for (const [key, label] of [['sm', 'S'], ['md', 'M'], ['lg', 'L']]) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'vc-cc-mini' + (prefs.size === key ? ' is-selected' : '');
+      const active = prefs.size === key;
+      b.className = 'vc-cc-mini' + (active ? ' is-selected' : '');
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
       b.textContent = label;
       b.addEventListener('click', () => {
         savePrefs({ size: key });
         applySizeClass(root, key);
-        sizeRow.querySelectorAll('button').forEach(el => el.classList.toggle('is-selected', el === b));
+        sizeRow.querySelectorAll('button').forEach(el => {
+          const isOn = el === b;
+          el.classList.toggle('is-selected', isOn);
+          el.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+        });
       });
       sizeRow.appendChild(b);
     }
 
     const statusNote = document.createElement('p');
     statusNote.className = 'vc-loop-hint vc-cc-status';
+    statusNote.setAttribute('aria-live', 'polite');
     statusNote.textContent = 'Checking subtitles…';
 
     ccSection.append(title, grid, tools, sizeRow, statusNote);
@@ -485,7 +515,7 @@
       setLanguage(next);
     }
 
-    function renderMenu(tracks, engineAvailable) {
+    function renderMenu(tracks, engineAvailable, canGenerate) {
       tracksData = Array.isArray(tracks) ? tracks : [];
       const ready = tracksData.filter(t => t.status === 'ready');
       grid.replaceChildren();
@@ -511,7 +541,7 @@
         }
         const hasEnglish = ready.some(t => /^en(?:[-_]|$)/i.test(String(t.lang || '')));
         const enPending = tracksData.some(t => /^en(?:[-_]|$)/i.test(String(t.lang || '')) && (t.status === 'pending' || t.status === 'running'));
-        if (!hasEnglish) {
+        if (canGenerate && !hasEnglish) {
           const trBtn = document.createElement('button');
           trBtn.type = 'button';
           trBtn.className = 'vc-speed-option vc-cc-option vc-cc-generate';
@@ -527,16 +557,18 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ lang: 'en' }),
             })
-              .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+              .then(r => (r.ok ? r.json() : Promise.reject(Object.assign(new Error('HTTP ' + r.status), { status: r.status }))))
               .then(() => {
                 trBtn.textContent = 'English Queued';
                 statusNote.textContent = 'Queued for English translation';
                 setTimeout(refresh, 10000);
               })
-              .catch(() => {
+              .catch(err => {
                 trBtn.disabled = false;
                 trBtn.textContent = 'Translate to English';
-                statusNote.textContent = 'Sign in as owner to translate subtitles';
+                statusNote.textContent = (err && (err.status === 401 || err.status === 403))
+                  ? 'Sign in as owner to translate subtitles'
+                  : 'Could not queue translation — try again';
               });
           });
           grid.appendChild(trBtn);
@@ -554,42 +586,46 @@
         } else if (noSpeech) {
           statusNote.textContent = 'No speech detected in this video';
         } else if (failed) {
-          statusNote.textContent = 'Subtitle generation failed — tap to retry';
+          statusNote.textContent = canGenerate ? 'Subtitle generation failed — tap to retry' : 'No subtitles available';
         } else {
-          statusNote.textContent = engineAvailable
-            ? 'No subtitles yet'
-            : 'Auto-speech offline (embedded tracks supported)';
+          statusNote.textContent = canGenerate
+            ? (engineAvailable ? 'No subtitles yet' : 'Auto-speech offline (embedded tracks supported)')
+            : 'No subtitles available';
         }
-        const genBtn = document.createElement('button');
-        genBtn.type = 'button';
-        genBtn.className = 'vc-speed-option vc-cc-option vc-cc-generate';
-        genBtn.textContent = pending
-          ? (pending.status === 'running' ? 'Generating CC…' : 'CC Queued')
-          : (failed ? 'Retry CC' : (engineAvailable ? 'Generate CC' : 'Queue CC'));
-        genBtn.disabled = Boolean(pending);
-        genBtn.addEventListener('click', () => {
-          genBtn.disabled = true;
-          genBtn.textContent = 'Queuing…';
-          statusNote.textContent = 'Adding to subtitle queue…';
-          fetch(`/api/subtitles/${encodeURIComponent(fileName)}/generate`, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ lang: 'auto' }),
-          })
-            .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
-            .then(() => {
-              genBtn.textContent = 'CC Queued';
-              statusNote.textContent = engineAvailable ? 'Queued — waiting for worker' : 'Queued — waiting for TinyASR runner';
-              setTimeout(refresh, 10000);
+        if (canGenerate) {
+          const genBtn = document.createElement('button');
+          genBtn.type = 'button';
+          genBtn.className = 'vc-speed-option vc-cc-option vc-cc-generate';
+          genBtn.textContent = pending
+            ? (pending.status === 'running' ? 'Generating CC…' : 'CC Queued')
+            : (failed ? 'Retry CC' : (engineAvailable ? 'Generate CC' : 'Queue CC'));
+          genBtn.disabled = Boolean(pending);
+          genBtn.addEventListener('click', () => {
+            genBtn.disabled = true;
+            genBtn.textContent = 'Queuing…';
+            statusNote.textContent = 'Adding to subtitle queue…';
+            fetch(`/api/subtitles/${encodeURIComponent(fileName)}/generate`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ lang: 'auto' }),
             })
-            .catch(() => {
-              genBtn.disabled = false;
-              genBtn.textContent = 'Retry CC';
-              statusNote.textContent = 'Sign in as owner to queue subtitles';
-            });
-        });
-        grid.appendChild(genBtn);
+              .then(r => (r.ok ? r.json() : Promise.reject(Object.assign(new Error('HTTP ' + r.status), { status: r.status }))))
+              .then(() => {
+                genBtn.textContent = 'CC Queued';
+                statusNote.textContent = engineAvailable ? 'Queued — waiting for worker' : 'Queued — waiting for TinyASR runner';
+                setTimeout(refresh, 10000);
+              })
+              .catch(err => {
+                genBtn.disabled = false;
+                genBtn.textContent = 'Retry CC';
+                statusNote.textContent = (err && (err.status === 401 || err.status === 403))
+                  ? 'Sign in as owner to queue subtitles'
+                  : 'Could not queue subtitles — try again';
+              });
+          });
+          grid.appendChild(genBtn);
+        }
         ccSection.hidden = false;
         syncButtons();
         if (pending) setTimeout(refresh, pending.status === 'running' ? 5000 : 12000);
@@ -599,8 +635,12 @@
     function toggle() {
       const ready = tracksData.filter(t => t.status === 'ready');
       if (!ready.length) return;
-      if (currentLang === 'off') setLanguage(ready[0].lang);
-      else setLanguage('off');
+      if (currentLang === 'off') {
+        const pref = pickPreferredTrack(ready);
+        setLanguage(pref ? pref.lang : ready[0].lang);
+      } else {
+        setLanguage('off');
+      }
     }
 
     function refresh() {
@@ -608,7 +648,7 @@
         .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
         .then(data => {
           if (!data) return;
-          renderMenu(data.tracks || [], Boolean(data.engineAvailable));
+          renderMenu(data.tracks || [], Boolean(data.engineAvailable), Boolean(data.canGenerate));
         })
         .catch(() => {
           statusNote.textContent = 'Subtitles unavailable right now';

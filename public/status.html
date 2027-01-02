@@ -3,100 +3,595 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Status · MewPocket</title>
-<meta name="description" content="Live status of MewPocket services, storage pool, and fleet nodes.">
-<meta name="theme-color" content="#f3edf7">
-<link rel="icon" type="image/png" sizes="512x512" href="/assets/mewpocket-512.png?v=ec75992dced4">
-<link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=1576f9cbf2fe">
-<link rel="stylesheet" href="/styles.css?v=8aee60a42508">
+<title>System status · MewPocket</title>
+<meta name="description" content="Live availability, response latency, and incident history for MewPocket services.">
+<meta name="theme-color" content="#0d0814">
+<link rel="icon" type="image/svg+xml" href="/assets/mewpocket.svg?v=2">
 <style>
-  .status-wrap { width: min(760px, 100%); margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-  .classic-dashboard .legacy-page-header { position: static; margin-bottom: 10px; }
-  .classic-dashboard .legacy-content { padding-top: 8px; }
-  .status-hero { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  .status-pill {
-    display: inline-flex; align-items: center; gap: 8px;
-    min-height: 30px; padding: 4px 12px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--secondary);
-    color: var(--foreground); font-size: 13px; font-weight: 650;
+  *, *::before, *::after { box-sizing: border-box; }
+
+  :root {
+    --bg: #0d0814;
+    --bg-top: #1c1028;
+    --surface: rgba(23, 15, 34, 0.86);
+    --surface-subtle: rgba(255, 255, 255, 0.04);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.17);
+    --ink: #f6f1fa;
+    --ink-muted: rgba(232, 221, 242, 0.62);
+    --ink-faint: rgba(232, 221, 242, 0.4);
+    --accent: #f472b6;
+    --accent-soft: rgba(244, 114, 182, 0.14);
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --bad: #f87171;
+    --bad-soft: rgba(248, 113, 113, 0.15);
+    --bar-empty: rgba(255, 255, 255, 0.08);
+    --shadow: 0 20px 60px rgba(0, 0, 0, 0.42);
+    color-scheme: dark;
   }
-  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-foreground); flex: none; }
-  .status-dot.ok { background: #237446; }
-  .status-dot.warn { background: #b45309; }
-  .status-dot.bad { background: var(--destructive); }
-  :root[data-theme="dark"] .status-dot.ok { background: #8fd6a6; }
-  :root[data-theme="dark"] .status-dot.warn { background: #e6c07a; }
-  .status-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-  .status-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 12px 0; border-top: 1px solid var(--border); font-size: 14px;
+
+  :root[data-theme="light"] {
+    --bg: #f8f4fb;
+    --bg-top: #efe6f6;
+    --surface: #ffffff;
+    --surface-subtle: rgba(45, 24, 62, 0.04);
+    --border: rgba(45, 24, 62, 0.1);
+    --border-strong: rgba(45, 24, 62, 0.2);
+    --ink: #1c1224;
+    --ink-muted: #5f4f6b;
+    --ink-faint: #847390;
+    --accent: #db2777;
+    --accent-soft: rgba(219, 39, 119, 0.1);
+    --ok: #0f7648;
+    --ok-soft: rgba(15, 118, 72, 0.1);
+    --warn: #a15208;
+    --warn-soft: rgba(161, 82, 8, 0.1);
+    --bad: #b91c1c;
+    --bad-soft: rgba(185, 28, 28, 0.1);
+    --bar-empty: rgba(45, 24, 62, 0.08);
+    --shadow: 0 12px 32px rgba(34, 16, 48, 0.07);
+    color-scheme: light;
   }
-  .status-row:first-child { border-top: 0; padding-top: 2px; }
-  .status-row:last-child { padding-bottom: 2px; }
-  .status-name { font-weight: 650; color: var(--foreground); }
-  .status-detail { color: var(--muted-foreground); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; }
-  .status-state { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 650; white-space: nowrap; }
-  .status-meta { color: var(--muted-foreground); font-size: 12.5px; margin: 0; }
+
+  html { background: var(--bg); }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background:
+      radial-gradient(1000px 440px at 50% -12%, rgba(244, 114, 182, 0.11) 0%, transparent 66%),
+      linear-gradient(180deg, var(--bg-top) 0%, var(--bg) 320px);
+    -webkit-font-smoothing: antialiased;
+    padding: 20px 20px 64px;
+  }
+
+  .shell {
+    width: min(860px, 100%);
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  /* Top navigation */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 4px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--ink);
+    text-decoration: none;
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .brand img { width: 24px; height: 24px; display: block; }
+  .brand span.sep { color: var(--ink-faint); font-weight: 500; }
+  .brand span.page { color: var(--ink-muted); font-weight: 500; }
+
+  .toolbar {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tool-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--ink-muted);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+  .tool-btn:hover { background: var(--surface); border-color: var(--border-strong); color: var(--ink); }
+  .tool-btn:focus-visible, .brand:focus-visible, a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .tool-btn.is-icon { width: 32px; padding: 0; justify-content: center; }
+  .tool-btn svg { width: 14px; height: 14px; flex: none; }
+  .tool-btn.is-spinning svg { animation: spin 0.7s linear infinite; }
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    flex: none;
+  }
+  .tool-btn.is-paused .live-dot { background: var(--ink-faint); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Verdict Hero */
+  .verdict {
+    padding: 26px 28px;
+    border-radius: 20px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .verdict.is-ok { border-color: color-mix(in srgb, var(--ok) 30%, var(--border)); }
+  .verdict.is-warn { border-color: color-mix(in srgb, var(--warn) 36%, var(--border)); }
+  .verdict.is-bad { border-color: color-mix(in srgb, var(--bad) 42%, var(--border)); }
+
+  .verdict-top {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .verdict-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    flex: none;
+    background: var(--surface-subtle);
+    color: var(--ink-muted);
+  }
+  .verdict.is-ok .verdict-icon { background: var(--ok-soft); color: var(--ok); }
+  .verdict.is-warn .verdict-icon { background: var(--warn-soft); color: var(--warn); }
+  .verdict.is-bad .verdict-icon { background: var(--bad-soft); color: var(--bad); }
+  .verdict-icon svg { width: 22px; height: 22px; }
+
+  .verdict h1 {
+    margin: 0;
+    font-size: clamp(20px, 2.8vw, 26px);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.2;
+  }
+  .verdict-sub {
+    margin: 3px 0 0;
+    font-size: 13.5px;
+    color: var(--ink-muted);
+    line-height: 1.45;
+  }
+
+  .summary-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 26px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .stat { display: flex; flex-direction: column; gap: 2px; }
+  .stat-label { font-size: 11.5px; color: var(--ink-faint); font-weight: 500; }
+  .stat-val { font-size: 15px; font-weight: 700; color: var(--ink); letter-spacing: -0.015em; }
+
+  /* Panels */
+  .panel {
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    padding: 20px 24px;
+  }
+  .panel-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .panel h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+  .panel-meta {
+    font-size: 12px;
+    color: var(--ink-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Component rows with inline uptime strip */
+  .comp-list { display: flex; flex-direction: column; }
+  .comp-row {
+    padding: 15px 0;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .comp-row:first-child { border-top: 0; padding-top: 2px; }
+  .comp-row:last-child { padding-bottom: 2px; }
+
+  .comp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .comp-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .comp-name { font-size: 14px; font-weight: 650; color: var(--ink); }
+  .comp-desc { font-size: 12.5px; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+
+  .comp-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .comp-pct { font-size: 13px; font-weight: 700; color: var(--ink); }
+  .state-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 650;
+    padding: 3px 9px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .state-badge svg { width: 13px; height: 13px; flex: none; }
+  .state-badge.is-up { background: var(--ok-soft); color: var(--ok); }
+  .state-badge.is-degraded { background: var(--warn-soft); color: var(--warn); }
+  .state-badge.is-down { background: var(--bad-soft); color: var(--bad); }
+  .state-badge.is-unknown { background: var(--surface-subtle); color: var(--ink-muted); }
+
+  .uptime-bars {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    height: 20px;
+    width: 100%;
+    position: relative;
+  }
+  .ubar {
+    flex: 1 1 0;
+    min-width: 2px;
+    border-radius: 2.5px;
+    background: var(--bar-empty);
+    border: 0;
+    padding: 0;
+    cursor: default;
+    transition: transform 0.1s ease, filter 0.1s ease;
+  }
+  .ubar.is-up { background: var(--ok); opacity: 0.85; }
+  .ubar.is-degraded { background: var(--warn); }
+  .ubar.is-down { background: var(--bad); }
+  .ubar:hover, .ubar:focus-visible {
+    transform: scaleY(1.22);
+    opacity: 1;
+    filter: brightness(1.12);
+    outline: none;
+  }
+  .bars-axis {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--ink-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Latency sparkline chart */
+  .chart-wrap {
+    position: relative;
+    width: 100%;
+    height: 140px;
+  }
+  .chart-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  .chart-grid { stroke: var(--border); stroke-width: 1; }
+  .chart-area { fill: url(#latGrad); }
+  .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .chart-dot { fill: var(--accent); stroke: var(--bg); stroke-width: 2; opacity: 0; transition: opacity 0.12s ease; }
+  .chart-legend {
+    display: flex;
+    gap: 16px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .chart-empty {
+    height: 100px;
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+    color: var(--ink-faint);
+  }
+
+  /* Floating tooltip */
+  .tip {
+    position: fixed;
+    z-index: 50;
+    pointer-events: none;
+    padding: 6px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-top);
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4);
+    transform: translate(-50%, calc(-100% - 10px));
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 0.1s ease;
+  }
+  .tip.is-visible { opacity: 1; }
+
+  /* Two-column split for storage & fleet */
+  .split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .mini-list { display: flex; flex-direction: column; }
+  .mini-row {
+    padding: 11px 0;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .mini-row:first-child { border-top: 0; padding-top: 2px; }
+  .mini-row:last-child { padding-bottom: 2px; }
+  .mini-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13.5px; }
+  .mini-name { font-weight: 600; color: var(--ink); }
+  .mini-meta { font-size: 12px; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+  .cap-track { height: 5px; border-radius: 999px; background: var(--bar-empty); overflow: hidden; }
+  .cap-fill { height: 100%; border-radius: inherit; background: var(--accent); transition: width 0.3s ease; }
+
+  /* Incident timeline */
+  .timeline { display: flex; flex-direction: column; }
+  .inc-item {
+    position: relative;
+    padding: 0 0 16px 22px;
+    border-left: 1px solid var(--border-strong);
+    margin-left: 6px;
+  }
+  .inc-item:last-child { padding-bottom: 2px; border-left-color: transparent; }
+  .inc-item::before {
+    content: '';
+    position: absolute;
+    left: -5px;
+    top: 4px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--ink-muted);
+    border: 2px solid var(--bg);
+  }
+  .inc-item.is-up::before { background: var(--ok); }
+  .inc-item.is-degraded::before { background: var(--warn); }
+  .inc-item.is-down::before { background: var(--bad); }
+  .inc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .inc-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+  .inc-time { font-size: 12px; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+  .inc-detail { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-muted); }
+
+  .empty-state {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0 2px;
+    font-size: 13.5px;
+    color: var(--ink-muted);
+  }
+  .empty-state svg { width: 17px; height: 17px; color: var(--ok); flex: none; }
+
+  footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    font-size: 12.5px;
+    color: var(--ink-faint);
+  }
+  footer nav { display: flex; gap: 16px; flex-wrap: wrap; }
+  footer a { color: var(--ink-muted); text-decoration: none; }
+  footer a:hover { color: var(--ink); }
+
+  @media (max-width: 720px) {
+    body { padding: 14px 14px 48px; }
+    .verdict { padding: 20px; }
+    .panel { padding: 18px; }
+    .split { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tool-btn, .ubar, .cap-fill, .chart-dot, .tip { transition: none; }
+    .tool-btn.is-spinning svg { animation: none; }
+  }
 </style>
 <script>
 (function () {
-  var dark = /(?:^|;\s*)darktheme=1(?:;|$)/.test(document.cookie);
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  var m = document.cookie.match(/(?:^|;\s*)darktheme=([01])(?:;|$)/);
+  if (m) document.documentElement.dataset.theme = m[1] === '1' ? 'dark' : 'light';
+  else document.documentElement.dataset.theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 })();
 </script>
 </head>
 <body>
-<div class="classic-dashboard">
-  <header class="legacy-page-header">
-    <a class="home-button" href="/">Home</a>
+<div class="shell">
+  <header class="topbar">
+    <a class="brand" href="/">
+      <img src="/assets/mewpocket.svg?v=2" alt="">
+      <span>MewPocket</span>
+      <span class="sep">/</span>
+      <span class="page">Status</span>
+    </a>
+    <div class="toolbar">
+      <button type="button" class="tool-btn" id="autoBtn" aria-pressed="true" title="Toggle auto-refresh">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span id="autoText">Live · 15s</span>
+      </button>
+      <button type="button" class="tool-btn" id="refreshBtn" aria-label="Refresh status now">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        <span>Refresh</span>
+      </button>
+      <button type="button" class="tool-btn is-icon" id="themeBtn" aria-label="Switch color theme" title="Switch theme">
+        <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+      </button>
+    </div>
   </header>
 
-  <main id="main" class="legacy-content">
-    <div class="status-wrap">
-      <section class="library-card">
-        <div class="status-hero">
-          <div>
-            <span class="eyebrow">SYSTEM STATUS</span>
-            <h1 style="margin:2px 0 4px">MewPocket Status</h1>
-            <p class="status-meta" id="updatedAt">Checking live services…</p>
-          </div>
-          <span class="status-pill" id="overallPill"><span class="status-dot" id="overallDot"></span><span id="overallText">Checking…</span></span>
-        </div>
-      </section>
-
-      <section class="library-card" aria-labelledby="coreHeading">
-        <h2 id="coreHeading" style="margin:0 0 10px">Core services</h2>
-        <ul class="status-list" id="coreList"><li class="status-row"><span class="status-name">Loading…</span></li></ul>
-      </section>
-
-      <section class="library-card" aria-labelledby="storageHeading">
-        <h2 id="storageHeading" style="margin:0 0 10px">Storage pool</h2>
-        <ul class="status-list" id="storageList"><li class="status-row"><span class="status-name">Loading…</span></li></ul>
-      </section>
-
-      <section class="library-card" aria-labelledby="fleetHeading">
-        <h2 id="fleetHeading" style="margin:0 0 10px">Fleet nodes</h2>
-        <ul class="status-list" id="fleetList"><li class="status-row"><span class="status-name">Loading…</span></li></ul>
-      </section>
+  <section class="verdict" id="verdictCard" role="status" aria-live="polite">
+    <div class="verdict-top">
+      <div class="verdict-icon" id="verdictIcon"></div>
+      <div>
+        <h1 id="verdictTitle">Checking live services…</h1>
+        <p class="verdict-sub" id="verdictSub">Running health probes across the hub, database, storage pool, and fleet.</p>
+      </div>
     </div>
-  </main>
+    <div class="summary-strip" id="summaryStrip">
+      <div class="stat"><span class="stat-label">Overall uptime</span><span class="stat-val" id="statUptime">--</span></div>
+      <div class="stat"><span class="stat-label">Hub uptime</span><span class="stat-val" id="statHub">--</span></div>
+      <div class="stat"><span class="stat-label">DB latency (p50)</span><span class="stat-val" id="statP50">--</span></div>
+      <div class="stat"><span class="stat-label">DB latency (p95)</span><span class="stat-val" id="statP95">--</span></div>
+    </div>
+  </section>
 
-  <footer class="legacy-footer">
-    <a href="/vault">Vault</a>
-    <a href="/faq.php">FAQ</a>
-    <a href="/legal.php">Terms &amp; privacy</a>
-    <a href="/contact.php">Contact</a>
+  <section class="panel" aria-labelledby="servicesHeading">
+    <div class="panel-head">
+      <h2 id="servicesHeading">Services</h2>
+      <span class="panel-meta" id="servicesWindow">Last 30 min</span>
+    </div>
+    <div class="comp-list" id="compList">
+      <p class="comp-desc">Loading components…</p>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="latencyHeading">
+    <div class="panel-head">
+      <h2 id="latencyHeading">Database response latency</h2>
+      <div class="chart-legend" id="chartLegend"><span>Waiting for samples…</span></div>
+    </div>
+    <div class="chart-wrap" id="chartWrap">
+      <div class="chart-empty">Collecting probe timings…</div>
+    </div>
+  </section>
+
+  <div class="split">
+    <section class="panel" aria-labelledby="storageHeading">
+      <div class="panel-head">
+        <h2 id="storageHeading">Storage pool</h2>
+        <span class="panel-meta" id="storageMeta"></span>
+      </div>
+      <div class="mini-list" id="storageList"><p class="mini-meta">Loading…</p></div>
+    </section>
+
+    <section class="panel" aria-labelledby="fleetHeading">
+      <div class="panel-head">
+        <h2 id="fleetHeading">Fleet nodes</h2>
+        <span class="panel-meta" id="fleetMeta"></span>
+      </div>
+      <div class="mini-list" id="fleetList"><p class="mini-meta">Loading…</p></div>
+    </section>
+  </div>
+
+  <section class="panel" aria-labelledby="incidentsHeading">
+    <div class="panel-head">
+      <h2 id="incidentsHeading">Incident timeline</h2>
+      <span class="panel-meta" id="incidentsMeta">Recent transitions</span>
+    </div>
+    <div id="incidentsBody"></div>
+  </section>
+
+  <footer>
+    <span id="lastChecked">Probing every 30s</span>
+    <nav aria-label="Footer navigation">
+      <a href="/">Home</a>
+      <a href="/vault">Vault</a>
+      <a href="/faq.php">FAQ</a>
+      <a href="/legal.php">Terms &amp; privacy</a>
+    </nav>
   </footer>
 </div>
+
+<div class="tip" id="tooltip" role="tooltip"></div>
+
 <script>
 (function () {
   'use strict';
+
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var ICONS = {
+    check: ['M20 6 9 17l-5-5'],
+    checkCircle: ['M22 11.08V12a10 10 0 1 1-5.93-9.14', 'm9 11 3 3L22 4'],
+    alertTriangle: ['m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3', 'M12 9v4', 'M12 17h.01'],
+    xCircle: ['M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10Z', 'm15 9-6 6', 'm9 9 6 6'],
+    sun: ['M12 12m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0', 'M12 2v2', 'M12 20v2', 'm4.93 4.93 1.41 1.41', 'm17.66 17.66 1.41 1.41', 'M2 12h2', 'M20 12h2', 'm6.34 17.66-1.41 1.41', 'm19.07 4.93-1.41 1.41'],
+    moon: ['M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z'],
+  };
+
+  function icon(name) {
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    (ICONS[name] || []).forEach(function (d) {
+      var p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    });
+    return svg;
+  }
+
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text != null) n.textContent = text;
     return n;
   }
+
   function fmtBytes(n) {
     var b = Number(n) || 0;
     if (b >= 1024 ** 3) return (b / 1024 ** 3).toFixed(1) + ' GiB';
@@ -104,69 +599,364 @@
     if (b >= 1024) return (b / 1024).toFixed(1) + ' KiB';
     return b + ' B';
   }
+
   function fmtUptime(s) {
     var n = Math.max(0, Math.floor(Number(s) || 0));
-    var h = Math.floor(n / 3600);
+    var d = Math.floor(n / 86400);
+    var h = Math.floor((n % 86400) / 3600);
     var m = Math.floor((n % 3600) / 60);
-    return h ? h + 'h ' + m + 'm' : m + 'm ' + (n % 60) + 's';
+    if (d > 0) return d + 'd ' + h + 'h';
+    if (h > 0) return h + 'h ' + m + 'm';
+    return m + 'm ' + (n % 60) + 's';
   }
-  function row(name, detail, state, tone) {
-    var li = el('li', 'status-row');
-    var left = el('div');
-    left.appendChild(el('div', 'status-name', name));
-    if (detail) left.appendChild(el('div', 'status-detail', detail));
-    var badge = el('span', 'status-state');
-    badge.appendChild(el('span', 'status-dot ' + tone));
-    badge.appendChild(document.createTextNode(state));
-    li.appendChild(left);
-    li.appendChild(badge);
-    return li;
-  }
-  function fill(id, items) {
-    var host = document.getElementById(id);
-    host.replaceChildren.apply(host, items);
-  }
-  async function refresh() {
-    try {
-      var res = await fetch('/api/metrics', { cache: 'no-store' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      var m = await res.json();
-      var cache = m.cache || {};
-      var nodes = Array.isArray(m.nodes) ? m.nodes : [];
-      var upNodes = nodes.filter(function (n) { return n.status === 'up'; }).length;
-      var degraded = !cache.remoteReady || (nodes.length > 0 && upNodes < nodes.length);
 
-      document.getElementById('overallDot').className = 'status-dot ' + (m.ok ? (degraded ? 'warn' : 'ok') : 'bad');
-      document.getElementById('overallText').textContent = m.ok ? (degraded ? 'Degraded' : 'All systems operational') : 'Issues detected';
-      document.getElementById('updatedAt').textContent = 'Updated ' + new Date().toLocaleTimeString() + ' · Hub uptime ' + fmtUptime(m.uptimeSeconds);
+  function fmtRel(ts) {
+    var diff = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+    if (diff < 60) return diff + 's ago';
+    if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+    if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+    return new Date(ts).toLocaleDateString();
+  }
 
-      var core = [
-        row('Website & API', 'Backend: ' + (m.backend || 'unknown'), m.ok ? 'Operational' : 'Down', m.ok ? 'ok' : 'bad'),
-        row('Shared cache', (cache.backend || 'memory') + (cache.hitRate != null ? ' · ' + Math.round(cache.hitRate * 100) + '% hit rate' : ''), cache.remoteReady ? 'Operational' : 'Fallback (L1)', cache.remoteReady ? 'ok' : 'warn'),
-      ];
-      if (m.vault && m.vault.enabled) {
-        core.push(row('Vault worker', (m.vault.engine || 'auto') + ' · ' + (m.vault.active || 0) + '/' + (m.vault.concurrency || 0) + ' active', 'Operational', 'ok'));
+  // Tooltip helpers
+  var tip = document.getElementById('tooltip');
+  function showTip(text, x, y) {
+    tip.textContent = text;
+    tip.style.left = Math.min(window.innerWidth - 90, Math.max(90, x)) + 'px';
+    tip.style.top = Math.max(44, y) + 'px';
+    tip.classList.add('is-visible');
+  }
+  function hideTip() {
+    tip.classList.remove('is-visible');
+  }
+
+  // Theme toggle
+  var themeBtn = document.getElementById('themeBtn');
+  function syncThemeIcon() {
+    var isDark = document.documentElement.dataset.theme !== 'light';
+    themeBtn.replaceChildren(icon(isDark ? 'sun' : 'moon'));
+    themeBtn.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
+  }
+  themeBtn.addEventListener('click', function () {
+    var next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    document.cookie = 'darktheme=' + (next === 'dark' ? '1' : '0') + '; path=/; max-age=31536000; SameSite=Lax';
+    syncThemeIcon();
+  });
+  syncThemeIcon();
+
+  function statusBadge(state) {
+    var s = state === 'up' ? 'up' : (state === 'degraded' ? 'degraded' : (state === 'down' ? 'down' : 'unknown'));
+    var label = s === 'up' ? 'Operational' : (s === 'degraded' ? 'Degraded' : (s === 'down' ? 'Outage' : 'Checking'));
+    var ico = s === 'up' ? 'checkCircle' : (s === 'degraded' ? 'alertTriangle' : 'xCircle');
+    var b = el('span', 'state-badge is-' + s);
+    b.append(icon(ico), document.createTextNode(label));
+    return b;
+  }
+
+  function renderComponents(up) {
+    var host = document.getElementById('compList');
+    if (!up || !Array.isArray(up.components) || !up.components.length) {
+      host.replaceChildren(el('p', 'comp-desc', 'No health checks recorded yet.'));
+      return;
+    }
+    var maxSlots = 60;
+    var spanMin = Math.round((maxSlots * (Number(up.intervalSec) || 30)) / 60);
+    document.getElementById('servicesWindow').textContent = 'Last ' + spanMin + ' min (' + (up.intervalSec || 30) + 's probes)';
+
+    var rows = up.components.map(function (c) {
+      var row = el('div', 'comp-row');
+      var head = el('div', 'comp-head');
+      var title = el('div', 'comp-title');
+      title.appendChild(el('span', 'comp-name', c.label));
+      if (c.lastLatencyMs != null) {
+        title.appendChild(el('span', 'comp-desc', c.lastLatencyMs + ' ms'));
       }
-      fill('coreList', core);
+      var right = el('div', 'comp-right');
+      right.appendChild(el('span', 'comp-pct', Number(c.uptimePct).toFixed(1) + '%'));
+      right.appendChild(statusBadge(c.status));
+      head.append(title, right);
 
-      var accounts = (m.large && Array.isArray(m.large.accounts)) ? m.large.accounts : [];
-      fill('storageList', accounts.length ? accounts.map(function (a) {
-        var used = fmtBytes(a.usedBytes) + ' / ' + fmtBytes(a.quotaBytes);
-        return row((a.id || 'bucket') + ' (' + (a.visibility || 'public') + ')', used + ' · ' + fmtBytes(a.headroomBytes) + ' free', a.healthy ? 'Healthy' : 'Degraded', a.healthy ? 'ok' : 'bad');
-      }) : [row('Storage pool', 'No buckets reported', 'Unknown', 'warn')]);
+      var bars = el('div', 'uptime-bars');
+      bars.setAttribute('role', 'group');
+      bars.setAttribute('aria-label', c.label + ' uptime history');
+      var samples = Array.isArray(c.samples) ? c.samples.slice(-maxSlots) : [];
+      var pad = Math.max(0, maxSlots - samples.length);
+      for (var p = 0; p < pad; p++) {
+        bars.appendChild(el('span', 'ubar'));
+      }
+      samples.forEach(function (s) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ubar is-' + (s.s === 'up' ? 'up' : (s.s === 'degraded' ? 'degraded' : 'down'));
+        var label = new Date(s.t).toLocaleTimeString() + ' — ' + s.s.toUpperCase() + (s.ms != null ? ' (' + s.ms + ' ms)' : '');
+        btn.setAttribute('aria-label', label);
+        var enter = function () {
+          var rect = btn.getBoundingClientRect();
+          showTip(label, rect.left + rect.width / 2, rect.top);
+        };
+        btn.addEventListener('mouseenter', enter);
+        btn.addEventListener('focus', enter);
+        btn.addEventListener('mouseleave', hideTip);
+        btn.addEventListener('blur', hideTip);
+        bars.appendChild(btn);
+      });
 
-      fill('fleetList', nodes.length ? nodes.map(function (n) {
-        var detail = (n.pending || 0) + ' pending · ' + (n.active || 0) + ' active' + (n.draining ? ' · draining' : '');
-        return row(n.id, detail, n.status === 'up' ? 'Online' : 'Offline', n.status === 'up' ? 'ok' : 'bad');
-      }) : [row('Fleet', 'No nodes reporting', 'Unknown', 'warn')]);
+      var axis = el('div', 'bars-axis');
+      axis.append(el('span', '', spanMin + 'm ago'), el('span', '', 'Now'));
+
+      row.append(head, bars, axis);
+      return row;
+    });
+    host.replaceChildren.apply(host, rows);
+  }
+
+  function renderLatencyChart(dbComp) {
+    var wrap = document.getElementById('chartWrap');
+    var legend = document.getElementById('chartLegend');
+    var raw = (dbComp && Array.isArray(dbComp.samples)) ? dbComp.samples.filter(function (s) { return Number.isFinite(s.ms) && s.ms >= 0; }) : [];
+    if (raw.length < 2) {
+      legend.replaceChildren(el('span', '', raw.length === 1 ? 'Latest: ' + raw[0].ms + ' ms' : 'Waiting for samples…'));
+      wrap.replaceChildren(el('div', 'chart-empty', 'Collecting latency samples…'));
+      return;
+    }
+
+    var maxMs = Math.max(100, Math.max.apply(null, raw.map(function (s) { return s.ms; })));
+    var minMs = 0;
+    var W = 800, H = 132, padT = 10, padB = 20;
+    var plotH = H - padT - padB;
+
+    var pts = raw.map(function (s, i) {
+      var x = (i / Math.max(1, raw.length - 1)) * W;
+      var y = padT + plotH - ((s.ms - minMs) / (maxMs - minMs)) * plotH;
+      return { x: x, y: y, s: s };
+    });
+
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.setAttribute('class', 'chart-svg');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Database response latency over time');
+
+    var defs = document.createElementNS(SVG_NS, 'defs');
+    var grad = document.createElementNS(SVG_NS, 'linearGradient');
+    grad.setAttribute('id', 'latGrad');
+    grad.setAttribute('x1', '0'); grad.setAttribute('y1', '0');
+    grad.setAttribute('x2', '0'); grad.setAttribute('y2', '1');
+    var s1 = document.createElementNS(SVG_NS, 'stop');
+    s1.setAttribute('offset', '0%'); s1.setAttribute('stop-color', '#f472b6'); s1.setAttribute('stop-opacity', '0.32');
+    var s2 = document.createElementNS(SVG_NS, 'stop');
+    s2.setAttribute('offset', '100%'); s2.setAttribute('stop-color', '#f472b6'); s2.setAttribute('stop-opacity', '0');
+    grad.append(s1, s2);
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+
+    [0, 0.5, 1].forEach(function (f) {
+      var ln = document.createElementNS(SVG_NS, 'line');
+      var y = padT + plotH * f;
+      ln.setAttribute('x1', '0'); ln.setAttribute('x2', String(W));
+      ln.setAttribute('y1', String(y)); ln.setAttribute('y2', String(y));
+      ln.setAttribute('class', 'chart-grid');
+      svg.appendChild(ln);
+    });
+
+    var dLine = pts.map(function (p, i) { return (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1); }).join(' ');
+    var dArea = dLine + ' L' + W + ',' + (padT + plotH) + ' L0,' + (padT + plotH) + ' Z';
+    var area = document.createElementNS(SVG_NS, 'path');
+    area.setAttribute('d', dArea); area.setAttribute('class', 'chart-area');
+    var line = document.createElementNS(SVG_NS, 'path');
+    line.setAttribute('d', dLine); line.setAttribute('class', 'chart-line');
+    svg.append(area, line);
+
+    var dot = document.createElementNS(SVG_NS, 'circle');
+    dot.setAttribute('r', '4.5'); dot.setAttribute('class', 'chart-dot');
+    svg.appendChild(dot);
+
+    svg.addEventListener('pointermove', function (e) {
+      var rect = svg.getBoundingClientRect();
+      var ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      var idx = Math.round(ratio * (pts.length - 1));
+      var p = pts[idx];
+      if (!p) return;
+      dot.setAttribute('cx', p.x.toFixed(1));
+      dot.setAttribute('cy', p.y.toFixed(1));
+      dot.style.opacity = '1';
+      showTip(new Date(p.s.t).toLocaleTimeString() + ' — ' + p.s.ms + ' ms (' + p.s.s.toUpperCase() + ')', rect.left + (p.x / W) * rect.width, rect.top + (p.y / H) * rect.height);
+    });
+    svg.addEventListener('pointerleave', function () {
+      dot.style.opacity = '0';
+      hideTip();
+    });
+
+    legend.replaceChildren(
+      el('span', '', 'Avg ' + (dbComp.avgLatencyMs != null ? dbComp.avgLatencyMs + ' ms' : '--')),
+      el('span', '', 'Max ' + maxMs + ' ms')
+    );
+    wrap.replaceChildren(svg);
+  }
+
+  function renderStorage(m) {
+    var list = document.getElementById('storageList');
+    var meta = document.getElementById('storageMeta');
+    var accounts = (m.large && Array.isArray(m.large.accounts)) ? m.large.accounts : [];
+    var healthy = accounts.filter(function (a) { return a.healthy; }).length;
+    meta.textContent = accounts.length ? healthy + '/' + accounts.length + ' healthy' : '';
+    if (!accounts.length) {
+      list.replaceChildren(el('p', 'mini-meta', 'No storage buckets reported.'));
+      return;
+    }
+    list.replaceChildren.apply(list, accounts.map(function (a) {
+      var row = el('div', 'mini-row');
+      var head = el('div', 'mini-head');
+      head.appendChild(el('span', 'mini-name', (a.id || 'bucket') + ' (' + (a.visibility || 'public') + ')'));
+      head.appendChild(statusBadge(a.healthy ? 'up' : 'degraded'));
+      var pct = a.quotaBytes > 0 ? Math.min(100, Math.round((Number(a.usedBytes) / Number(a.quotaBytes)) * 100)) : 0;
+      var track = el('div', 'cap-track');
+      var fill = el('div', 'cap-fill');
+      fill.style.width = Math.max(pct, 1) + '%';
+      track.appendChild(fill);
+      var sub = el('div', 'mini-meta', fmtBytes(a.usedBytes) + ' used of ' + fmtBytes(a.quotaBytes) + ' (' + fmtBytes(a.headroomBytes) + ' free)');
+      row.append(head, track, sub);
+      return row;
+    }));
+  }
+
+  function renderFleet(m) {
+    var list = document.getElementById('fleetList');
+    var meta = document.getElementById('fleetMeta');
+    var nodes = Array.isArray(m.nodes) ? m.nodes : [];
+    var up = nodes.filter(function (n) { return n.status === 'up'; }).length;
+    meta.textContent = nodes.length ? up + '/' + nodes.length + ' online' : 'Standalone';
+    if (!nodes.length) {
+      list.replaceChildren(el('p', 'mini-meta', 'No external fleet nodes reporting.'));
+      return;
+    }
+    list.replaceChildren.apply(list, nodes.map(function (n) {
+      var row = el('div', 'mini-row');
+      var head = el('div', 'mini-head');
+      head.appendChild(el('span', 'mini-name', n.id || 'node'));
+      head.appendChild(statusBadge(n.status === 'up' ? 'up' : 'down'));
+      var sub = el('div', 'mini-meta', (n.active || 0) + ' active, ' + (n.pending || 0) + ' queued' + (n.draining ? ' (draining)' : ''));
+      row.append(head, sub);
+      return row;
+    }));
+  }
+
+  function renderIncidents(up) {
+    var body = document.getElementById('incidentsBody');
+    var meta = document.getElementById('incidentsMeta');
+    var incs = (up && Array.isArray(up.incidents)) ? up.incidents.slice(0, 10) : [];
+    meta.textContent = incs.length ? incs.length + ' recorded' : 'All clear';
+    if (!incs.length) {
+      var empty = el('div', 'empty-state');
+      empty.append(icon('checkCircle'), el('span', '', 'No outages or state changes recorded in the current window.'));
+      body.replaceChildren(empty);
+      return;
+    }
+    var tl = el('div', 'timeline');
+    incs.forEach(function (inc) {
+      var item = el('div', 'inc-item is-' + (inc.to === 'up' ? 'up' : (inc.to === 'degraded' ? 'degraded' : 'down')));
+      var head = el('div', 'inc-head');
+      var verb = inc.to === 'up' ? 'recovered' : (inc.to === 'degraded' ? 'degraded' : 'went down');
+      head.appendChild(el('span', 'inc-title', inc.label + ' ' + verb));
+      head.appendChild(el('span', 'inc-time', fmtRel(inc.at) + ' (' + new Date(inc.at).toLocaleTimeString() + ')'));
+      item.appendChild(head);
+      if (inc.detail) item.appendChild(el('p', 'inc-detail', inc.detail));
+      tl.appendChild(item);
+    });
+    body.replaceChildren(tl);
+  }
+
+  var autoOn = true;
+  var countdown = 15;
+  var refreshBtn = document.getElementById('refreshBtn');
+  var autoBtn = document.getElementById('autoBtn');
+  var autoText = document.getElementById('autoText');
+
+  async function refresh() {
+    refreshBtn.classList.add('is-spinning');
+    try {
+      var pair = await Promise.all([
+        fetch('/api/metrics', { cache: 'no-store' }),
+        fetch('/api/uptime', { cache: 'no-store' }).catch(function () { return null; }),
+      ]);
+      if (!pair[0].ok) throw new Error('HTTP ' + pair[0].status);
+      var m = await pair[0].json();
+      var up = (pair[1] && pair[1].ok) ? await pair[1].json().catch(function () { return null; }) : null;
+
+      var comps = (up && Array.isArray(up.components)) ? up.components : [];
+      var dbComp = comps.find(function (c) { return c.id === 'database'; }) || null;
+      var fleetComp = comps.find(function (c) { return c.id === 'fleet'; }) || null;
+      var dbDown = Boolean(dbComp && dbComp.status === 'down');
+      var fleetDegraded = Boolean(fleetComp && fleetComp.status !== 'up');
+
+      var card = document.getElementById('verdictCard');
+      var vIcon = document.getElementById('verdictIcon');
+      var vTitle = document.getElementById('verdictTitle');
+      var vSub = document.getElementById('verdictSub');
+
+      if (!m.ok || dbDown) {
+        card.className = 'verdict is-bad';
+        vIcon.replaceChildren(icon('xCircle'));
+        vTitle.textContent = dbDown ? 'Database connection interrupted' : 'Service disruption detected';
+        vSub.textContent = dbDown
+          ? 'The hub is online, but the database is not responding right now. Retrying automatically.'
+          : 'One or more core services are unavailable. Monitoring continues automatically.';
+      } else if (fleetDegraded) {
+        card.className = 'verdict is-warn';
+        vIcon.replaceChildren(icon('alertTriangle'));
+        vTitle.textContent = 'Core services operational, fleet degraded';
+        vSub.textContent = 'The website and database are healthy, though one or more worker nodes are offline.';
+      } else {
+        card.className = 'verdict is-ok';
+        vIcon.replaceChildren(icon('checkCircle'));
+        vTitle.textContent = 'All services are operational';
+        vSub.textContent = 'Everything is responding normally across the hub, database, and storage pool.';
+      }
+
+      if (comps.length) {
+        var avgPct = comps.reduce(function (a, c) { return a + (Number(c.uptimePct) || 0); }, 0) / comps.length;
+        document.getElementById('statUptime').textContent = avgPct.toFixed(1) + '%';
+      }
+      document.getElementById('statHub').textContent = fmtUptime(m.uptimeSeconds);
+      document.getElementById('statP50').textContent = (dbComp && dbComp.p50LatencyMs != null) ? dbComp.p50LatencyMs + ' ms' : '--';
+      document.getElementById('statP95').textContent = (dbComp && dbComp.p95LatencyMs != null) ? dbComp.p95LatencyMs + ' ms' : '--';
+
+      renderComponents(up);
+      renderLatencyChart(dbComp);
+      renderStorage(m);
+      renderFleet(m);
+      renderIncidents(up);
+      document.getElementById('lastChecked').textContent = 'Last checked at ' + new Date().toLocaleTimeString();
     } catch (e) {
-      document.getElementById('overallDot').className = 'status-dot bad';
-      document.getElementById('overallText').textContent = 'Unreachable';
-      document.getElementById('updatedAt').textContent = 'Last check failed (' + e.message + ')';
+      var card2 = document.getElementById('verdictCard');
+      card2.className = 'verdict is-bad';
+      document.getElementById('verdictIcon').replaceChildren(icon('xCircle'));
+      document.getElementById('verdictTitle').textContent = 'Status endpoint unreachable';
+      document.getElementById('verdictSub').textContent = 'Could not reach the hub (' + e.message + '). Retrying shortly.';
+    } finally {
+      countdown = 15;
+      setTimeout(function () { refreshBtn.classList.remove('is-spinning'); }, 350);
     }
   }
+
+  refreshBtn.addEventListener('click', refresh);
+  autoBtn.addEventListener('click', function () {
+    autoOn = !autoOn;
+    autoBtn.setAttribute('aria-pressed', autoOn ? 'true' : 'false');
+    autoBtn.classList.toggle('is-paused', !autoOn);
+    autoText.textContent = autoOn ? 'Live · ' + countdown + 's' : 'Paused';
+  });
+
+  setInterval(function () {
+    if (!autoOn || document.hidden) return;
+    countdown -= 1;
+    if (countdown <= 0) refresh();
+    else autoText.textContent = 'Live · ' + countdown + 's';
+  }, 1000);
+
   refresh();
-  setInterval(refresh, 15000);
 })();
 </script>
 </body>

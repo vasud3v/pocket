@@ -62,7 +62,24 @@
     document.body.classList.toggle('is-lights-off', next);
     const btn = document.getElementById('mwpLightsBtn');
     if (btn) btn.setAttribute('aria-pressed', next ? 'true' : 'false');
-    showToast(next ? 'Lights dimmed (L to restore)' : 'Lights restored');
+    showToast(next ? 'Lights dimmed (D to restore)' : 'Lights restored');
+  }
+
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
   }
 
   function copyTimestampLink() {
@@ -71,19 +88,27 @@
     const url = new URL(window.location.href);
     if (sec > 0) url.searchParams.set('t', String(sec));
     const text = url.toString();
+    const done = () => showToast(sec > 0 ? `Copied link at ${fmtTime(sec)}` : 'Copied link');
+    const fail = () => showToast(`Link ready (${fmtTime(sec)})`);
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(
-        () => showToast(`Copied link at ${fmtTime(sec)}`),
-        () => showToast(`Link: ${fmtTime(sec)}`),
-      );
+      navigator.clipboard.writeText(text).then(done, () => (fallbackCopy(text) ? done() : fail()));
+    } else if (fallbackCopy(text)) {
+      done();
     } else {
-      showToast(`Timestamp: ${fmtTime(sec)}`);
+      fail();
     }
   }
 
+  let lastFocusBeforeModal = null;
   function closeShortcuts() {
     const modal = document.getElementById('mwpKeysModal');
-    if (modal) modal.remove();
+    if (modal) {
+      modal.remove();
+      if (lastFocusBeforeModal && typeof lastFocusBeforeModal.focus === 'function') {
+        try { lastFocusBeforeModal.focus(); } catch { /* ignore */ }
+      }
+      lastFocusBeforeModal = null;
+    }
   }
 
   function toggleShortcuts() {
@@ -91,6 +116,7 @@
       closeShortcuts();
       return;
     }
+    lastFocusBeforeModal = document.activeElement;
     const overlay = document.createElement('div');
     overlay.id = 'mwpKeysModal';
     overlay.className = 'watch-keys-backdrop';
@@ -117,14 +143,17 @@
     const grid = document.createElement('div');
     grid.className = 'watch-keys-grid';
     const pairs = [
-      ['Space', 'Play / Pause'],
-      ['← / →', 'Seek 5s'],
+      ['Space / K', 'Play / Pause'],
+      ['← / →', 'Seek 5s–10s'],
+      ['J / L', 'Seek −10s / +10s'],
       ['M', 'Mute / Unmute'],
       ['F', 'Fullscreen'],
-      ['I', 'Picture-in-Picture'],
+      ['C', 'Toggle subtitles (CC)'],
+      ['[ / ]', 'Nudge subtitle sync'],
       ['U', 'Video Clarity (HD Boost)'],
+      ['A / B', 'Loop start / end'],
       ['T', 'Theater Mode'],
-      ['L', 'Lights Off'],
+      ['D', 'Lights Off (dim page)'],
       ['Shift + C', 'Copy timestamp link'],
       ['?', 'Toggle this guide'],
       ['Esc', 'Close overlay'],
@@ -217,10 +246,15 @@
       closeShortcuts();
       return;
     }
+    if (e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 't' || e.key === 'T') { e.preventDefault(); toggleTheater(); }
-    else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); toggleLights(); }
-    else if (e.key === '?') { e.preventDefault(); toggleShortcuts(); }
+    else if (e.key === 'd' || e.key === 'D') { e.preventDefault(); toggleLights(); }
+    else if (e.key === '?') {
+      // Defer to timeline.js's shortcuts dialog when it owns the player.
+      const hasTimeline = Boolean(document.querySelector('.plyr .mwp-tl'));
+      if (!hasTimeline) { e.preventDefault(); toggleShortcuts(); }
+    }
     else if (e.shiftKey && (e.key === 'C' || e.key === 'c')) { e.preventDefault(); copyTimestampLink(); }
   }
 

@@ -258,12 +258,6 @@
             thumb.classList.remove('is-loading');
           };
           loadThumb(0);
-          if (it.isDiscord) {
-            const b = document.createElement('span');
-            b.className = 'mwp-rec-badge';
-            b.textContent = 'Discord';
-            thumb.appendChild(b);
-          }
 
           const meta = document.createElement('div');
           meta.className = 'mwp-rec-meta';

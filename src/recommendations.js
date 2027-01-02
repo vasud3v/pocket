@@ -144,7 +144,7 @@ function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now(
     else if (sim >= 0.18) reason = 'Similar';
     else if (trending >= 1.2) reason = 'Trending';
     else if (views >= 5) reason = 'Popular';
-    else if (hasDiscordHls(c)) reason = 'Discord HD';
+    else if (hasDiscordHls(c)) reason = 'HD';
     else if (recency >= 0.85) reason = 'New';
 
     const isPrivate = !c.album_shared && (c.visibility || 'public') !== 'public';
@@ -157,7 +157,6 @@ function rankRecommendations(target, candidates, { limit = 12, nowMs = Date.now(
         ? `/vault/watch/${encodeURIComponent(c.name)}`
         : `/watch/${encodeURIComponent(c.name)}`,
       thumbUrl: `/api/storyboard/${encodeURIComponent(c.name)}/sheet.jpg?i=0`,
-      isDiscord: hasDiscordHls(c),
       isReady: c.preview_status === 'ready' || hasDiscordHls(c),
       score: Number(score.toFixed(4)),
       reason,
@@ -261,6 +260,13 @@ function registerRecommendations(app, { isPublicFileRow, asyncRoute }) {
         for (const it of items) {
           it.storyboard = sbMetas.get(it.name) || null;
         }
+        // Show videos that actually have ready storyboard thumbnails first,
+        // keeping the relevance order within each group.
+        items.sort((a, b) => {
+          const aHas = a.storyboard && a.storyboard.ready !== false ? 1 : 0;
+          const bHas = b.storyboard && b.storyboard.ready !== false ? 1 : 0;
+          return bHas - aHas;
+        });
       } catch { /* non-fatal: client falls back to on-demand fetch */ }
     }
     const payload = { fileName: name, items };
