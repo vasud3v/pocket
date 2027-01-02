@@ -27,6 +27,12 @@ def main():
     args = p.parse_args()
 
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    cache_root = os.environ.get("WHISPER_CACHE_DIR") or os.environ.get("SUBTITLE_TMPDIR") or os.environ.get("MEWPOCKET_TMPDIR")
+    if cache_root:
+        os.environ.setdefault("HF_HOME", os.path.join(cache_root, "hf-cache"))
+        os.environ.setdefault("HUGGINGFACE_HUB_CACHE", os.path.join(cache_root, "hf-cache", "hub"))
+        os.environ.setdefault("XDG_CACHE_HOME", os.path.join(cache_root, "xdg-cache"))
+        os.environ.setdefault("TORCH_HOME", os.path.join(cache_root, "torch-cache"))
     import wave  # noqa: PLC0415
     import numpy as np  # noqa: PLC0415
     from faster_whisper import WhisperModel  # noqa: PLC0415

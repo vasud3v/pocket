@@ -119,14 +119,20 @@ jobs:
       run: |
         $d = 'D:\mewpocket-tmp'
         if (-not (Test-Path 'D:\')) { $d = Join-Path $env:RUNNER_TEMP 'mewpocket-tmp' }
-        New-Item -ItemType Directory -Force -Path $d | Out-Null
+        New-Item -ItemType Directory -Force -Path $d, "$d\whisper-models", "$d\tinyasr-models", "$d\hf-cache\hub", "$d\xdg-cache", "$d\pip-cache", "$d\torch-cache" | Out-Null
         "MEWPOCKET_TMPDIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "SUBTITLE_TMPDIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "VAULT_TEMP_DIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "TMP=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "TEMP=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "TMPDIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "TINYASR_MODEL_DIR=$d\tinyasr-models" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "WHISPER_CACHE_DIR=$d\whisper-models" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "HF_HOME=$d\hf-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "HUGGINGFACE_HUB_CACHE=$d\hf-cache\hub" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "XDG_CACHE_HOME=$d\xdg-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "PIP_CACHE_DIR=$d\pip-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "TORCH_HOME=$d\torch-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "WHISPER_MODEL=${{ vars.HUB_WHISPER_MODEL || 'small' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "WHISPER_TASK=${{ vars.HUB_WHISPER_TASK || 'translate' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "WHISPER_MAX_DURATION_SEC=${{ vars.HUB_WHISPER_MAX_DURATION_SEC || '14400' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -1039,19 +1045,22 @@ jobs:
           } else {
             # The GPL build carries libsvtav1 (the essentials build does not):
             # that encoder is what lets a short clip get an AV1 sidecar.
-            $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+            $ffRoot = if ($env:MEWPOCKET_TMPDIR) { $env:MEWPOCKET_TMPDIR } else { $env:RUNNER_TEMP }
+            New-Item -ItemType Directory -Force -Path $ffRoot | Out-Null
+            $zip = "$ffRoot\ffmpeg.zip"
             $source = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
             $bin = $null
             try {
               Invoke-WebRequest -Uri $source -OutFile $zip -UseBasicParsing -TimeoutSec 600
-              Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-build" -Force
-              $bin = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-build" -Directory | Select-Object -First 1).FullName + '\bin'
+              Expand-Archive $zip -DestinationPath "$ffRoot\ffmpeg-build" -Force
+              $bin = (Get-ChildItem "$ffRoot\ffmpeg-build" -Directory | Select-Object -First 1).FullName + '\bin'
             } catch {
               Write-Host "::notice::GPL ffmpeg build unavailable ($($_.Exception.Message)); falling back to essentials (no AV1)."
               Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip -UseBasicParsing -TimeoutSec 600
-              Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-build-essentials" -Force
-              $bin = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-build-essentials" -Directory | Select-Object -First 1).FullName + '\bin'
+              Expand-Archive $zip -DestinationPath "$ffRoot\ffmpeg-build-essentials" -Force
+              $bin = (Get-ChildItem "$ffRoot\ffmpeg-build-essentials" -Directory | Select-Object -First 1).FullName + '\bin'
             }
+            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
             $bin >> $env:GITHUB_PATH
             & "$bin\ffmpeg.exe" -version | Select-Object -First 1
             $hasAv1 = (& "$bin\ffmpeg.exe" -hide_banner -encoders 2>$null | Select-String "libsvtav1") -ne $null
