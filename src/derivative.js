@@ -1275,7 +1275,6 @@ async function deriveOnce(job) {
         const subInput = locals.get(primary.key || previewKey) || input;
         const sRes = await require('./subtitles/worker').processLocalVideo(job.name, subInput, {
           allowAsr: process.env.SUBTITLE_ASR !== '0',
-          queueIfUnavailable: process.env.SUBTITLE_QUEUE_WHEN_UNAVAILABLE === '1',
         });
         if (sRes && sRes.tracks && sRes.tracks.length) {
           console.log(`[derivative] subtitles for ${job.name}: ${sRes.mode} (${sRes.tracks.map(t => `${t.lang}:${t.source}`).join(', ')})`);

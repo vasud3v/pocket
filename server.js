@@ -478,6 +478,7 @@ app.post('/internal/files', express.json({ limit: '64kb' }), asyncRoute(async (r
   };
   try {
     await db.recordFile(metadata);
+    require('./src/subtitles/worker').queueForVideoIfNeeded(metadata).catch(() => {});
     return res.status(201).json({ ok: true });
   } catch (err) {
     // Discord already has the durable bytes. Journal the metadata and let the

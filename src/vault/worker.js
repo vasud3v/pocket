@@ -708,6 +708,7 @@ async function readTorrentBuffer(src) {
                   cdnExpiresAt: stored.cdnExpiresAt || stored.cdn_expires_at || null,
                   status: 'ready', visibility: 'private', vaultItemId: transfer.item_id,
                 });
+                require('../subtitles/worker').queueForVideoIfNeeded({ name: fileName, mime, originalName }).catch(() => {});
                 lastCompletedFile = { name: fileName, original_name: originalName, mime, size: upSize, object_key: null, account_id: null };
                 savedOnDiscord = true;
               } catch (de) {
@@ -744,6 +745,7 @@ async function readTorrentBuffer(src) {
                 objectKey: repResult.key || objectKey, status: 'ready',
                 visibility: 'private', vaultItemId: transfer.item_id,
               });
+              require('../subtitles/worker').queueForVideoIfNeeded({ name: fileName, mime, originalName }).catch(() => {});
               lastCompletedFile = {
                 name: fileName, original_name: originalName, mime, size: finalSize,
                 object_key: repResult.key || objectKey, account_id: repResult.accountId || null,
@@ -807,6 +809,7 @@ async function readTorrentBuffer(src) {
                 visibility: 'private',
                 vaultItemId: transfer.item_id,
               });
+              require('../subtitles/worker').queueForVideoIfNeeded({ name: fileName, mime, originalName }).catch(() => {});
               lastCompletedFile = {
                 name: fileName,
                 original_name: originalName,
@@ -888,6 +891,7 @@ async function readTorrentBuffer(src) {
           visibility: 'private',
           vaultItemId: transfer.item_id,
         });
+        require('../subtitles/worker').queueForVideoIfNeeded({ name: fileName, mime, originalName }).catch(() => {});
         lastCompletedFile = {
           name: fileName,
           original_name: originalName,

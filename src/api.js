@@ -84,6 +84,7 @@ async function commitUpload(context, tmpPath, originalName, mime, size, expiresA
     expiresAt,
     ...stored,
   });
+  require('./subtitles/worker').queueForVideoIfNeeded({ name, mime: finalMime, originalName }).catch(() => {});
   await fs.promises.unlink(tmpPath).catch(() => {});
   // Prime the edge for the first viewer. Fire and forget: the upload response
   // must never wait on the CDN, and a failure only costs a log line.

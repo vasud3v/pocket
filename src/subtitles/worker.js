@@ -92,9 +92,55 @@ async function transcribeBestEngine(inputPath, { lang = 'auto', inputHeaders = n
   throw err;
 }
 
+const VIDEO_EXT_RE = /\.(mp4|mkv|webm|mov|avi|m4v|ts|mts|m2ts|flv|wmv)$/i;
+
+function isVideoMeta(meta) {
+  if (!meta) return false;
+  const mime = String(meta.mime || '');
+  const name = String(meta.name || meta.originalName || meta.original_name || '');
+  if (/^video\//i.test(mime)) return true;
+  if (VIDEO_EXT_RE.test(name)) return true;
+  return false;
+}
+
+async function queueForVideoIfNeeded(meta, opts = {}) {
+  if (process.env.SUBTITLE_AUTO === '0') return { queued: false, reason: 'disabled' };
+  const fileName = typeof meta === 'string' ? meta : (meta && meta.name);
+  if (!fileName) return { queued: false, reason: 'no_name' };
+  if (typeof meta === 'object' && !isVideoMeta(meta)) return { queued: false, reason: 'not_video' };
+  const lang = normalizeLang(opts.lang) || (process.env.WHISPER_TASK === 'transcribe' ? 'auto' : 'en');
+  try {
+    const existingList = await store.listSubtitles(fileName);
+    if (Array.isArray(existingList)) {
+      const hasEn = existingList.some(r => r && /^en(?:[-_]|$)/i.test(String(r.lang || ''))
+        && (r.status === 'ready' || r.status === 'running' || r.status === 'pending'));
+      if (hasEn) return { queued: false, reason: 'already_present' };
+    }
+    await store.saveSubtitle({
+      file_name: fileName,
+      lang,
+      label: labelForLang(lang, 'Auto'),
+      source: 'tinyasr',
+      status: 'pending',
+      vtt_content: null,
+      transcript_text: null,
+      word_count: 0,
+      duration_s: 0,
+      attempts: 0,
+      last_error: null,
+      locked_by: null,
+      locked_at: null,
+    });
+    return { queued: true, lang };
+  } catch (err) {
+    console.warn(`[subtitles] auto-queue failed for ${fileName}: ${err.message}`);
+    return { queued: false, reason: 'error', error: err.message };
+  }
+}
+
 async function processLocalVideo(fileName, inputPath, opts = {}) {
   const allowAsr = opts.allowAsr !== false;
-  const defaultLang = normalizeLang(opts.defaultLang) || 'auto';
+  const defaultLang = normalizeLang(opts.defaultLang) || (process.env.WHISPER_TASK === 'transcribe' ? 'auto' : 'en');
   let embedded = [];
   try {
     embedded = await extractEmbeddedSubtitles(inputPath);
@@ -121,29 +167,21 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
   if (embedded.length > 0) {
     console.log(`[subtitles] ${fileName}: saved ${embedded.length} embedded track(s)`);
     const hasEnglishEmbedded = embedded.some(t => /^en(?:[-_]|$)/i.test(String(t.lang || '')));
-    if (!hasEnglishEmbedded && allowAsr && await hasAsrEngine()) {
-      try {
-        await store.saveSubtitle({
-          file_name: fileName,
-          lang: 'en',
-          label: labelForLang('en', 'Auto'),
-          source: 'tinyasr',
-          status: 'pending',
-          attempts: 0,
-          last_error: null,
-          locked_by: null,
-          locked_at: null,
-        });
-        console.log(`[subtitles] ${fileName}: queued English translation (embedded tracks are non-English)`);
-      } catch { /* non-fatal */ }
+    if (!hasEnglishEmbedded) {
+      await queueForVideoIfNeeded(fileName, { lang: 'en' });
+      console.log(`[subtitles] ${fileName}: queued English translation (embedded tracks are non-English)`);
     }
     return { embedded: embedded.length, asr: false, queuedTranslation: !hasEnglishEmbedded };
   }
 
-  if (!allowAsr) return { embedded: 0, asr: false };
+  if (!allowAsr) {
+    await queueForVideoIfNeeded(fileName, { lang: defaultLang });
+    return { embedded: 0, asr: false, queued: true };
+  }
   if (!(await hasAsrEngine())) {
-    console.log(`[subtitles] ${fileName}: no embedded subs and no ASR engine available`);
-    return { embedded: 0, asr: false, reason: 'no_engine' };
+    await queueForVideoIfNeeded(fileName, { lang: defaultLang });
+    console.log(`[subtitles] ${fileName}: no embedded subs locally; queued for fleet ASR`);
+    return { embedded: 0, asr: false, queued: true, reason: 'no_engine' };
   }
 
   try {
@@ -321,6 +359,8 @@ async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath =
 module.exports = {
   processLocalVideo,
   runNextQueuedJob,
+  queueForVideoIfNeeded,
+  isVideoMeta,
   hasTinyAsr,
   hasFasterWhisper,
   hasAsrEngine,

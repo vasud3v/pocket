@@ -527,6 +527,7 @@ function register(app) {
             previewStatus: derivativePlan({ mime: payload.m, originalName: payload.n, size: payload.s, expiresAt: payload.x || null }) ? 'pending' : null,
           });
           row = { name };
+          require('./subtitles/worker').queueForVideoIfNeeded({ name, mime: payload.m, originalName: payload.n }).catch(() => {});
         }
         pool.commit(payload.k);
         // Prime the edge for the first viewer of the original bytes.

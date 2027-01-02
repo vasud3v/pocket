@@ -51,7 +51,8 @@ def main():
                 audio_input = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
     compute_type = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
-    beam_size = max(1, int(os.environ.get("WHISPER_BEAM_SIZE", "3")))
+    beam_size = max(1, int(os.environ.get("WHISPER_BEAM_SIZE", "5")))
+    vad_threshold = float(os.environ.get("WHISPER_VAD_THRESHOLD", "0.25"))
     if args.task == "translate" and "turbo" in str(args.model or "").lower():
         sys.stderr.write(
             f"[faster_whisper_run] WARNING: model '{args.model}' is distilled without full translation data; "
@@ -72,56 +73,72 @@ def main():
     if task == "translate" and lang_arg == "en":
         task = "transcribe"
 
-    transcribe_opts = dict(
-        language=lang_arg,
-        task=task,
-        beam_size=beam_size,
-        condition_on_previous_text=False,
-        temperature=(0.0, 0.2, 0.4),
-        no_speech_threshold=0.6,
-        compression_ratio_threshold=2.4,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 500},
-        word_timestamps=True,
-    )
-    if task == "translate":
-        transcribe_opts["initial_prompt"] = (
-            "The following is an accurate English translation of the spoken dialogue."
+    def run_pass(use_vad, no_speech_thr):
+        opts = dict(
+            language=lang_arg,
+            task=task,
+            beam_size=beam_size,
+            condition_on_previous_text=False,
+            temperature=(0.0, 0.2, 0.4, 0.6),
+            no_speech_threshold=no_speech_thr,
+            log_prob_threshold=-1.2,
+            compression_ratio_threshold=2.6,
+            vad_filter=use_vad,
+            word_timestamps=True,
         )
+        if use_vad:
+            opts["vad_parameters"] = {
+                "threshold": vad_threshold,
+                "min_speech_duration_ms": 100,
+                "min_silence_duration_ms": 700,
+                "speech_pad_ms": 500,
+            }
+        if task == "translate":
+            opts["initial_prompt"] = (
+                "The following is an accurate English translation of all spoken dialogue."
+            )
+        segs, inf = model.transcribe(audio_input, **opts)
+        out_words = []
+        speech_secs = 0.0
+        for seg in segs:
+            no_speech_prob = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+            avg_logprob = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
+            # Only drop segments that are strongly both silence AND low-confidence
+            # so quiet, whispered, or heavily accented dialogue is preserved.
+            if no_speech_prob > 0.85 and avg_logprob < -1.4:
+                continue
+            seg_dur = max(0.0, float(seg.end or 0) - float(seg.start or 0))
+            speech_secs += seg_dur
+            if getattr(seg, "words", None):
+                for w in seg.words:
+                    txt = (w.word or "").strip()
+                    if not txt:
+                        continue
+                    ws = float(w.start or 0)
+                    we = float(w.end or ws)
+                    if we <= ws:
+                        we = ws + 0.1
+                    out_words.append({
+                        "word": txt,
+                        "start": round(ws, 3),
+                        "end": round(we, 3),
+                    })
+            else:
+                txt = (seg.text or "").strip()
+                if txt:
+                    out_words.append({
+                        "word": txt,
+                        "start": round(float(seg.start or 0), 3),
+                        "end": round(float(seg.end or 0), 3),
+                    })
+        return out_words, speech_secs, inf
 
-    segments, info = model.transcribe(audio_input, **transcribe_opts)
-
-    words = []
-    speech_seconds = 0.0
-    for seg in segments:
-        no_speech_prob = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
-        avg_logprob = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
-        if no_speech_prob > 0.6 and avg_logprob < -1.0:
-            continue
-        seg_dur = max(0.0, float(seg.end or 0) - float(seg.start or 0))
-        speech_seconds += seg_dur
-        if getattr(seg, "words", None):
-            for w in seg.words:
-                txt = (w.word or "").strip()
-                if not txt:
-                    continue
-                ws = float(w.start or 0)
-                we = float(w.end or ws)
-                if we <= ws:
-                    we = ws + 0.1
-                words.append({
-                    "word": txt,
-                    "start": round(ws, 3),
-                    "end": round(we, 3),
-                })
-        else:
-            txt = (seg.text or "").strip()
-            if txt:
-                words.append({
-                    "word": txt,
-                    "start": round(float(seg.start or 0), 3),
-                    "end": round(float(seg.end or 0), 3),
-                })
+    words, speech_seconds, info = run_pass(True, 0.75)
+    # Fallback: if Silero VAD stripped everything on a noisy/quiet/music-heavy
+    # chunk, retry once without VAD so spoken dialogue is never silently lost.
+    if not words and float(getattr(info, "duration", 0) or 0) > 1.0:
+        sys.stderr.write("[faster_whisper_run] VAD pass returned 0 words; retrying with vad_filter=False\n")
+        words, speech_seconds, info = run_pass(False, 0.85)
 
     source_lang = getattr(info, "language", None) or (lang_arg or "und")
     source_prob = round(float(getattr(info, "language_probability", 0.0) or 0.0), 4)
