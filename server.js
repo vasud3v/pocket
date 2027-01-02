@@ -302,6 +302,28 @@ function spokeAuth(req, res, next) {
   next();
 }
 
+// Serve 503 artwork, brand icons, favicon, and the standalone status page
+// BEFORE session middleware so the Mew 503 page always renders with all assets
+// when the metadata store is temporarily unreachable.
+app.get('/favicon.ico', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.type('image/svg+xml').sendFile(path.join(__dirname, 'public', 'assets', 'mewpocket.svg'));
+});
+app.use('/assets', express.static(path.join(__dirname, 'public', 'assets'), {
+  setHeaders(res) {
+    const reqUrl = String((res.req && res.req.originalUrl) || '');
+    if (/[?&]v=/.test(reqUrl)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+  },
+}));
+app.get('/status.html', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.sendFile(path.join(__dirname, 'public', 'status.html'));
+});
+
 app.use(auth.sessionMiddleware);
 app.use(adminAuth.middleware);
 // Personal API tokens (ShareX / CLI) authenticate the upload API only, with
@@ -1819,13 +1841,13 @@ ${media}
 <script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
-<script src="/timeline.js?v=mewpocket-15" defer></script>
+<script src="/timeline.js?v=mewpocket-16" defer></script>
 <script src="/subtitles-ui.js?v=6" defer></script>
 <script src="/upscaler.js?v=3" defer></script>
-<script src="/watch-bar.js?v=7" defer></script>
+<script src="/watch-bar.js?v=9" defer></script>
 <script src="/recommendations.js?v=11" defer></script>
 <script src="/watch-cinema.js?v=3" defer></script>
-<script src="/player-init.js?v=23" defer></script>
+<script src="/player-init.js?v=24" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){
@@ -3145,7 +3167,7 @@ if (!config.nodeMode) {
   if (process.env.SUBTITLE_WORKER !== '0') {
     let subRunning = false;
     let subLoggedDiag = false;
-    const workerId = String(process.env.NODE_ID || require('os').hostname() || 'node');
+    const workerId = String(process.env.NODE_ID || `${config.nodeMode ? 'spoke' : 'hub'}-${require('os').hostname()}-${process.pid}`);
     const resolveSubtitleInput = async (fileName) => {
       const row = await db.getFile(fileName);
       if (!row) return null;

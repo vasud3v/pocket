@@ -17,3 +17,7 @@ data/
 
 # local runtime state (credentials) - never commit
 local-state/
+
+# Python bytecode cache
+__pycache__/
+*.pyc

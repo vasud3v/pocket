@@ -269,6 +269,23 @@ function isForeignScriptFallback(text) {
   return foreign > 0 && foreign / clean.length >= 0.4;
 }
 
+async function runWhisperBatchPython(py, items, { task, timeoutMs }) {
+  const script = path.join(__dirname, 'faster_whisper_run.py');
+  const threads = Math.max(1, Math.min(os.cpus().length, Number(process.env.WHISPER_THREADS || os.cpus().length || 2)));
+  const resolvedTask = resolveTask(task);
+  const args = [script, '--batch-json', JSON.stringify(items), '--task', resolvedTask, '--threads', String(threads)];
+  if (process.env.WHISPER_MODEL) args.push('--model', process.env.WHISPER_MODEL);
+  const res = await spawnCollect(py, args, { timeoutMs });
+  const line = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
+  let parsed;
+  try {
+    parsed = JSON.parse(line);
+  } catch (err) {
+    throw new Error(`Invalid faster-whisper batch JSON output: ${err.message}`);
+  }
+  return Array.isArray(parsed && parsed.results) ? parsed.results : [];
+}
+
 async function runWhisperPython(py, wavPath, { lang, task, timeoutMs }) {
   const script = path.join(__dirname, 'faster_whisper_run.py');
   const threads = Math.max(1, Math.min(os.cpus().length, Number(process.env.WHISPER_THREADS || os.cpus().length || 2)));
@@ -352,80 +369,90 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', task = null, in
     let detectedSourceLang = hasExplicitLang ? explicitLang : 'und';
     const overlapSec = 10;
     const stepSec = Math.max(60, chunkSec - overlapSec);
+    const batchSize = Math.max(1, Math.min(6, Number(process.env.WHISPER_BATCH_CHUNKS || 4)));
     let chunkCount = 0;
     let droppedForeignTotal = 0;
     let rawWordsTotal = 0;
     const loopLimitSec = durationSec || maxDur;
     const maxChunks = Math.ceil(Math.min(loopLimitSec, maxDur) / stepSec) + 2;
     let consecutiveEmpty = 0;
-    for (let offset = 0; offset < loopLimitSec; offset += stepSec) {
-      chunkCount++;
-      if (chunkCount > maxChunks) break;
-      const wavPath = path.join(tmpDir, `chunk-${chunkCount}.wav`);
-      const remaining = durationSec ? Math.max(0, durationSec - offset) : chunkSec;
-      const thisLen = durationSec ? Math.min(chunkSec, remaining) : chunkSec;
-      if (thisLen <= 0.5) break;
-      const cutoffSec = chunkCount === 1 ? 0 : offset + overlapSec / 2;
-      // disk preflight per chunk
-      await ensureDiskSpace(tmpDir, estimateWavBytes(thisLen), `whisper chunk ${chunkCount}`);
-      const extractTimeout = Math.min(15 * 60 * 1000, Math.max(3 * 60 * 1000, Math.round(thisLen * 1500)));
-      await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, ss: offset, t: thisLen, timeoutMs: extractTimeout });
-      if (heartbeat) await heartbeat({ phase: 'transcribe', offset, chunk: chunkCount });
-      const perTimeout = computePerChunkTimeoutMs(thisLen);
-      // Never lock auto-detection to 'en' during translation: if chunk 1 is
-      // intro music/English and chunk 2 is Japanese/Russian, locking 'en' would
-      // disable task='translate' for all remaining chunks!
-      const langForChunk = hasExplicitLang
-        ? explicitLang
-        : (detectedSourceLang !== 'und' && !(resolvedTask === 'translate' && detectedSourceLang === 'en')
-            ? detectedSourceLang
-            : 'auto');
-      const parsed = await runWhisperPython(py, wavPath, {
-        lang: langForChunk,
-        task: resolvedTask,
-        timeoutMs: perTimeout,
-      });
-      const chunkSource = normalizeLang(parsed.source_language || parsed.language) || (hasExplicitLang ? explicitLang : 'und');
-      const chunkProb = Number(parsed.source_language_prob);
-      const chunkSpeech = Number(parsed.speech_seconds) || 0;
-      const chunkWords = Array.isArray(parsed.words) ? parsed.words : [];
-      const confidentSource = hasExplicitLang
-        || (chunkSource !== 'und' && chunkWords.length >= 20 && chunkSpeech >= 10 && (!Number.isFinite(chunkProb) || chunkProb >= 0.7 || chunkProb === 0));
-      if (!hasExplicitLang && detectedSourceLang === 'und' && confidentSource) {
-        detectedSourceLang = chunkSource;
-      } else if (!hasExplicitLang && resolvedTask === 'translate' && detectedSourceLang === 'en' && chunkSource !== 'en' && chunkSource !== 'und' && confidentSource) {
-        detectedSourceLang = chunkSource;
-      }
-      speechSeconds += chunkSpeech;
-      rawWordsTotal += chunkWords.length;
-      for (const w of chunkWords) {
-        const token = String(w && w.word != null ? w.word : '').trim();
-        if (!token) continue;
-        if (resolvedTask === 'translate' && isForeignScriptFallback(token)) {
-          droppedForeignTotal += 1;
-          continue;
+    let offset = 0;
+    let hitEnd = false;
+    while (offset < loopLimitSec && !hitEnd && chunkCount < maxChunks) {
+      const batch = [];
+      for (let b = 0; b < batchSize && offset < loopLimitSec && chunkCount < maxChunks; b += 1) {
+        chunkCount++;
+        const wavPath = path.join(tmpDir, `chunk-${chunkCount}.wav`);
+        const remaining = durationSec ? Math.max(0, durationSec - offset) : chunkSec;
+        const thisLen = durationSec ? Math.min(chunkSec, remaining) : chunkSec;
+        if (thisLen <= 0.5) { hitEnd = true; break; }
+        const cutoffSec = chunkCount === 1 ? 0 : offset + overlapSec / 2;
+        await ensureDiskSpace(tmpDir, estimateWavBytes(thisLen), `whisper chunk ${chunkCount}`);
+        const extractTimeout = Math.min(15 * 60 * 1000, Math.max(3 * 60 * 1000, Math.round(thisLen * 1500)));
+        await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, ss: offset, t: thisLen, timeoutMs: extractTimeout });
+        let wavSize = 0;
+        try { const st = await fsp.stat(wavPath); wavSize = st.size || 0; } catch {}
+        if (!durationSec && wavSize < 4000) {
+          await fsp.rm(wavPath, { force: true }).catch(() => {});
+          hitEnd = true;
+          break;
         }
-        const start = (Number(w.start) || 0) + offset;
-        const end = (Number(w.end) || 0) + offset;
-        // Skip words inside the first half of the overlap region (already covered by previous chunk).
-        if (cutoffSec > 0 && start < cutoffSec) continue;
-        // dedupe overlap: skip words that start close to the previous word with the same token
-        const last = allWords[allWords.length - 1];
-        if (last && token.toLowerCase() === String(last.word).toLowerCase() && Math.abs(start - last.start) < 1.0) continue;
-        allWords.push({ word: token, start: round3(start), end: round3(Math.max(start, end)) });
+        const langForChunk = hasExplicitLang
+          ? explicitLang
+          : (detectedSourceLang !== 'und' && !(resolvedTask === 'translate' && detectedSourceLang === 'en')
+              ? detectedSourceLang
+              : 'auto');
+        batch.push({ input: wavPath, lang: langForChunk, task: resolvedTask, offset, thisLen, cutoffSec, wavSize });
+        if (durationSec && offset + thisLen >= durationSec - 0.5) { hitEnd = true; break; }
+        offset += stepSec;
       }
-      let wavSize = 0;
-      try { const st = await fsp.stat(wavPath); wavSize = st.size || 0; } catch {}
-      await fsp.rm(wavPath, { force: true }).catch(() => {});
-      if (!durationSec) {
-        if (chunkWords.length === 0) consecutiveEmpty++; else consecutiveEmpty = 0;
-        // unknown duration (e.g. some remotes): stop after 3 empty chunks in a row,
-        // or immediately if ffmpeg produced almost no audio (end of stream).
-        if (wavSize < 4000) break;
-        if (consecutiveEmpty >= 3) break;
+      if (!batch.length) break;
+      if (heartbeat) await heartbeat({ phase: 'transcribe', offset: batch[0].offset, chunk: chunkCount });
+      const totalBatchSec = batch.reduce((s, item) => s + item.thisLen, 0);
+      const batchTimeout = Math.min(60 * 60 * 1000, Math.max(computePerChunkTimeoutMs(batch[0].thisLen), computePerChunkTimeoutMs(totalBatchSec)));
+      const parsedList = batch.length === 1
+        ? [await runWhisperPython(py, batch[0].input, { lang: batch[0].lang, task: resolvedTask, timeoutMs: batchTimeout })]
+        : await runWhisperBatchPython(
+            py,
+            batch.map(({ input, lang: l, task: t }) => ({ input, lang: l, task: t })),
+            { task: resolvedTask, timeoutMs: batchTimeout },
+          );
+      for (let i = 0; i < batch.length; i += 1) {
+        const meta = batch[i];
+        const parsed = parsedList[i] || {};
+        const chunkSource = normalizeLang(parsed.source_language || parsed.language) || (hasExplicitLang ? explicitLang : 'und');
+        const chunkProb = Number(parsed.source_language_prob);
+        const chunkSpeech = Number(parsed.speech_seconds) || 0;
+        const chunkWords = Array.isArray(parsed.words) ? parsed.words : [];
+        const confidentSource = hasExplicitLang
+          || (chunkSource !== 'und' && chunkWords.length >= 20 && chunkSpeech >= 10 && (!Number.isFinite(chunkProb) || chunkProb >= 0.7 || chunkProb === 0));
+        if (!hasExplicitLang && detectedSourceLang === 'und' && confidentSource) {
+          detectedSourceLang = chunkSource;
+        } else if (!hasExplicitLang && resolvedTask === 'translate' && detectedSourceLang === 'en' && chunkSource !== 'en' && chunkSource !== 'und' && confidentSource) {
+          detectedSourceLang = chunkSource;
+        }
+        speechSeconds += chunkSpeech;
+        rawWordsTotal += chunkWords.length;
+        for (const w of chunkWords) {
+          const token = String(w && w.word != null ? w.word : '').trim();
+          if (!token) continue;
+          if (resolvedTask === 'translate' && isForeignScriptFallback(token)) {
+            droppedForeignTotal += 1;
+            continue;
+          }
+          const start = (Number(w.start) || 0) + meta.offset;
+          const end = (Number(w.end) || 0) + meta.offset;
+          if (meta.cutoffSec > 0 && start < meta.cutoffSec) continue;
+          const last = allWords[allWords.length - 1];
+          if (last && token.toLowerCase() === String(last.word).toLowerCase() && Math.abs(start - last.start) < 1.0) continue;
+          allWords.push({ word: token, start: round3(start), end: round3(Math.max(start, end)) });
+        }
+        await fsp.rm(meta.input, { force: true }).catch(() => {});
+        if (!durationSec) {
+          if (chunkWords.length === 0) consecutiveEmpty++; else consecutiveEmpty = 0;
+          if (consecutiveEmpty >= 3) { hitEnd = true; break; }
+        }
       }
-      if (durationSec && offset + thisLen >= durationSec - 0.5) break;
-      if (chunkCount >= maxChunks) break;
     }
 
     if (resolvedTask === 'translate' && rawWordsTotal >= 10 && droppedForeignTotal / rawWordsTotal >= 0.8) {
