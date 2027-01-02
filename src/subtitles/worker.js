@@ -2,7 +2,7 @@
 
 const db = require('../dbAdapter');
 const store = require('../subtitleStore');
-const { extractEmbeddedTextTracks, normalizeLang, langToCountry } = require('./embedded');
+const { extractEmbeddedSubtitles, normalizeLang, labelForLang } = require('./embedded');
 const { hasTinyAsr, transcribeWithTinyAsr, isJunkCaptionText } = require('./tinyasr');
 const { hasFasterWhisper, transcribeWithWhisper } = require('./whisper');
 const { parseVtt } = require('./vtt');
@@ -74,25 +74,23 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
   const defaultLang = normalizeLang(opts.defaultLang) || 'auto';
   let embedded = [];
   try {
-    embedded = await extractEmbeddedTextTracks(inputPath);
+    embedded = await extractEmbeddedSubtitles(inputPath);
   } catch (err) {
     console.warn(`[subtitles] ffprobe extract failed for ${fileName}: ${err.message}`);
   }
   for (const track of embedded) {
-    const cues = parseVtt(track.vtt);
-    const text = cues.map((c) => c.text).join(' ').trim();
     await store.saveSubtitle({
       file_name: fileName,
       lang: track.lang,
       label: track.label,
-      source: 'embedded',
-      status: 'ready',
-      vtt_content: track.vtt,
-      transcript_text: text,
+      source: track.source || 'embedded',
+      status: track.status || 'ready',
+      vtt_content: track.vtt_content,
+      transcript_text: track.transcript_text,
       speech_ratio: null,
-      word_count: text ? text.split(/\s+/).length : 0,
-      duration_s: null,
-      engine_version: 'ffmpeg-subtitles',
+      word_count: track.word_count || 0,
+      duration_s: track.duration_s || null,
+      engine_version: track.engine_version || 'ffmpeg-subtitles',
       attempts: 0,
       last_error: null,
     });
@@ -119,7 +117,7 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
     const pendingRow = await store.saveSubtitle({
       file_name: fileName,
       lang: defaultLang,
-      label: langToCountry(defaultLang),
+      label: labelForLang(defaultLang, 'Auto'),
       source: 'tinyasr',
       status: 'running',
       vtt_content: null,
@@ -148,10 +146,14 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
       await hb.catch(() => {});
     }
     const isJunk = isJunkCaptionText(result.text);
+    const outLang = result.lang || defaultLang;
+    const srcLabel = result.sourceLang && result.sourceLang !== 'en' && result.sourceLang !== 'und'
+      ? `from ${labelForLang(result.sourceLang)}`
+      : 'Auto';
     await store.saveSubtitle({
       file_name: fileName,
-      lang: result.lang || defaultLang,
-      label: langToCountry(result.lang || defaultLang),
+      lang: outLang,
+      label: labelForLang(outLang, srcLabel),
       source: 'tinyasr',
       status: result.wordCount === 0 || isJunk ? 'no_speech' : 'ready',
       vtt_content: isJunk ? 'WEBVTT\n' : result.vtt,
@@ -172,7 +174,7 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
       await store.saveSubtitle({
         file_name: fileName,
         lang: defaultLang,
-        label: langToCountry(defaultLang),
+        label: labelForLang(defaultLang, 'Auto'),
         source: 'tinyasr',
         status: 'failed',
         vtt_content: existing && existing.vtt_content || null,
@@ -225,10 +227,14 @@ async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath =
     } catch { /* ignore */ }
 
     const { engine, result } = await transcribeBestEngine(inputUrl, { lang: job.lang || 'auto', inputHeaders, durationSec, heartbeat: () => store.renewSubtitleLease(job.id, workerId).catch(() => {}) });
+    const outLang = result.lang || job.lang || 'und';
+    const srcLabel = result.sourceLang && result.sourceLang !== 'en' && result.sourceLang !== 'und'
+      ? `from ${labelForLang(result.sourceLang)}`
+      : 'Auto';
     await store.saveSubtitle({
       file_name: job.file_name,
-      lang: result.lang || job.lang || 'und',
-      label: langToCountry(result.lang || job.lang || 'und'),
+      lang: outLang,
+      label: labelForLang(outLang, srcLabel),
       source: job.source || 'tinyasr',
       status: result.wordCount === 0 ? 'no_speech' : 'ready',
       vtt_content: result.vtt,

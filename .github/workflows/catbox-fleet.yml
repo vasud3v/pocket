@@ -127,7 +127,8 @@ jobs:
         "TEMP=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "TINYASR_MODEL_DIR=$d\tinyasr-models" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "WHISPER_CACHE_DIR=$d\whisper-models" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-        "WHISPER_MODEL=${{ vars.HUB_WHISPER_MODEL || 'base' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "WHISPER_MODEL=${{ vars.HUB_WHISPER_MODEL || 'small' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "WHISPER_TASK=${{ vars.HUB_WHISPER_TASK || 'translate' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "WHISPER_MAX_DURATION_SEC=${{ vars.HUB_WHISPER_MAX_DURATION_SEC || '14400' }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         $drive = Split-Path -Qualifier $d
         $dn = $drive.TrimEnd(':')

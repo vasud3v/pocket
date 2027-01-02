@@ -228,10 +228,25 @@ function wordsToVtt(words) {
   return vtt.formatCuesToVtt(cues);
 }
 
-async function runWhisperPython(py, wavPath, { lang, timeoutMs }) {
+function resolveTask(taskHint) {
+  const raw = String(taskHint || process.env.WHISPER_TASK || 'translate').trim().toLowerCase();
+  return raw === 'transcribe' ? 'transcribe' : 'translate';
+}
+
+const FOREIGN_SCRIPT_RE = /[\u0400-\u04FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u0600-\u06FF]/g;
+
+function isForeignScriptFallback(text) {
+  const clean = String(text || '').replace(/\s+/g, '');
+  if (!clean) return false;
+  const foreign = (clean.match(FOREIGN_SCRIPT_RE) || []).length;
+  return foreign > 0 && foreign / clean.length >= 0.4;
+}
+
+async function runWhisperPython(py, wavPath, { lang, task, timeoutMs }) {
   const script = path.join(__dirname, 'faster_whisper_run.py');
   const threads = Math.max(1, Math.min(os.cpus().length, Number(process.env.WHISPER_THREADS || os.cpus().length || 2)));
-  const args = [script, '--input', wavPath, '--lang', String(lang || 'auto'), '--threads', String(threads)];
+  const resolvedTask = resolveTask(task);
+  const args = [script, '--input', wavPath, '--lang', String(lang || 'auto'), '--task', resolvedTask, '--threads', String(threads)];
   if (process.env.WHISPER_MODEL) args.push('--model', process.env.WHISPER_MODEL);
   const res = await spawnCollect(py, args, { timeoutMs });
   const line = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
@@ -244,7 +259,8 @@ async function runWhisperPython(py, wavPath, { lang, timeoutMs }) {
   return parsed;
 }
 
-async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = null, timeoutMs = 20 * 60 * 1000, heartbeat = null } = {}) {
+async function transcribeWithWhisper(inputPath, { lang = 'auto', task = null, inputHeaders = null, timeoutMs = 20 * 60 * 1000, heartbeat = null } = {}) {
+  const resolvedTask = resolveTask(task);
   const py = await findPythonWithWhisper();
   if (!py) {
     const err = new Error('faster-whisper is not installed');
@@ -287,8 +303,8 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = 
       await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, timeoutMs: extractTimeout });
       if (heartbeat) await heartbeat({ phase: 'transcribe' });
       const perTimeout = computePerChunkTimeoutMs(totalSec || 1200);
-      const parsed = await runWhisperPython(py, wavPath, { lang, timeoutMs: Math.max(timeoutMs, perTimeout) });
-      return normalizeWhisperResult(parsed, lang);
+      const parsed = await runWhisperPython(py, wavPath, { lang, task: resolvedTask, timeoutMs: Math.max(timeoutMs, perTimeout) });
+      return normalizeWhisperResult(parsed, lang, resolvedTask);
     }
 
     if (!useChunking) {
@@ -297,14 +313,14 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = 
       await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, timeoutMs: extractTimeout });
       if (heartbeat) await heartbeat({ phase: 'transcribe' });
       const perTimeout = computePerChunkTimeoutMs(totalSec || durationSec || 600);
-      const parsed = await runWhisperPython(py, wavPath, { lang, timeoutMs: Math.max(timeoutMs, perTimeout) });
-      return normalizeWhisperResult(parsed, lang);
+      const parsed = await runWhisperPython(py, wavPath, { lang, task: resolvedTask, timeoutMs: Math.max(timeoutMs, perTimeout) });
+      return normalizeWhisperResult(parsed, lang, resolvedTask);
     }
 
     // Chunked path: extract+transcribe per window, merge.
     const allWords = [];
     let speechSeconds = 0;
-    let detectedLang = normalizeLang(lang) || 'und';
+    let detectedSourceLang = normalizeLang(lang) || 'und';
     let chunkCount = 0;
     const loopLimitSec = durationSec || maxDur;
     const maxChunks = Math.ceil(Math.min(loopLimitSec, maxDur) / chunkSec) + 2;
@@ -322,14 +338,19 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = 
       await extractAudioWavSegment(inputStr, wavPath, { ffmpegBin, inputHeaders, ss: offset, t: thisLen, timeoutMs: extractTimeout });
       if (heartbeat) await heartbeat({ phase: 'transcribe', offset, chunk: chunkCount });
       const perTimeout = computePerChunkTimeoutMs(thisLen);
-      const parsed = await runWhisperPython(py, wavPath, { lang: detectedLang !== 'und' ? detectedLang : lang, timeoutMs: perTimeout });
-      const chunkLang = normalizeLang(parsed.language) || (normalizeLang(lang) || 'und');
-      if (detectedLang === 'und' && chunkLang !== 'und') detectedLang = chunkLang;
+      const parsed = await runWhisperPython(py, wavPath, {
+        lang: detectedSourceLang !== 'und' ? detectedSourceLang : lang,
+        task: resolvedTask,
+        timeoutMs: perTimeout,
+      });
+      const chunkSource = normalizeLang(parsed.source_language || parsed.language) || (normalizeLang(lang) || 'und');
+      if (detectedSourceLang === 'und' && chunkSource !== 'und') detectedSourceLang = chunkSource;
       speechSeconds += Number(parsed.speech_seconds) || 0;
       const chunkWords = Array.isArray(parsed.words) ? parsed.words : [];
       for (const w of chunkWords) {
         const token = String(w && w.word != null ? w.word : '').trim();
         if (!token) continue;
+        if (resolvedTask === 'translate' && isForeignScriptFallback(token)) continue;
         const start = (Number(w.start) || 0) + offset;
         const end = (Number(w.end) || 0) + offset;
         // dedupe overlap (small): skip words that start before last end-0.4s with same token
@@ -356,7 +377,9 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = 
     const fullText = vtt.buildTranscriptText(cues, 4);
     const durationOut = durationSec ? round2(durationSec) : (allWords.length ? round2(allWords[allWords.length - 1].end) : 0);
     return {
-      lang: detectedLang,
+      lang: resolvedTask === 'translate' ? 'en' : detectedSourceLang,
+      sourceLang: detectedSourceLang,
+      task: resolvedTask,
       vtt: vttText,
       text: fullText,
       wordCount: allWords.length,
@@ -371,8 +394,12 @@ async function transcribeWithWhisper(inputPath, { lang = 'auto', inputHeaders = 
 function round2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
 function round3(n) { return Math.round((Number(n) || 0) * 1000) / 1000; }
 
-function normalizeWhisperResult(parsed, langHint) {
-  const words = Array.isArray(parsed.words) ? parsed.words : [];
+function normalizeWhisperResult(parsed, langHint, taskHint = 'transcribe') {
+  const resolvedTask = resolveTask(taskHint || (parsed && parsed.task));
+  const rawWords = Array.isArray(parsed.words) ? parsed.words : [];
+  const words = resolvedTask === 'translate'
+    ? rawWords.filter(w => !isForeignScriptFallback(w && w.word))
+    : rawWords;
   const cues = [];
   let cur = null;
   const flush = () => { if (cur && cur.text.trim()) cues.push(cur); cur = null; };
@@ -391,8 +418,11 @@ function normalizeWhisperResult(parsed, langHint) {
   const vttText = vtt.formatCuesToVtt(cues);
   const parsedCues = vtt.parseVtt(vttText);
   const fullText = vtt.buildTranscriptText(parsedCues, 4);
+  const sourceLang = normalizeLang(parsed.source_language || parsed.language) || normalizeLang(langHint) || 'und';
   return {
-    lang: normalizeLang(parsed.language) || normalizeLang(langHint) || 'und',
+    lang: resolvedTask === 'translate' ? 'en' : sourceLang,
+    sourceLang,
+    task: resolvedTask,
     vtt: vttText,
     text: fullText,
     wordCount: words.length,
@@ -422,11 +452,12 @@ function makeWavHeader(dataBytes, sampleRate = 16000, channels = 1, bitsPerSampl
 }
 
 function formatWhisperOutput(parsed) {
-  const norm = normalizeWhisperResult(parsed, parsed && parsed.language);
+  const norm = normalizeWhisperResult(parsed, parsed && parsed.language, parsed && parsed.task ? parsed.task : 'transcribe');
   const isNoSpeech = !norm.wordCount || (Number(parsed && parsed.speech_seconds) <= 0.2 && norm.wordCount === 0);
   return {
     status: isNoSpeech ? 'no_speech' : 'ready',
     lang: norm.lang,
+    source_lang: norm.sourceLang,
     vtt_content: norm.vtt,
     transcript_text: norm.text,
     word_count: norm.wordCount,
@@ -441,5 +472,7 @@ module.exports = {
   probeDurationSeconds,
   makeWavHeader,
   formatWhisperOutput,
+  isForeignScriptFallback,
+  resolveTask,
   _internals: { computePerChunkTimeoutMs, computeChunkSeconds, ensureDiskSpace, classifyError },
 };

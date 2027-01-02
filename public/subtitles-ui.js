@@ -422,11 +422,17 @@
       if (active) openTranscriptDrawer({ fileName, track: active, video });
     });
 
+    function pickPreferredTrack(ready) {
+      if (!Array.isArray(ready) || !ready.length) return null;
+      return ready.find(t => String(t.lang || '').toLowerCase() === 'en') || ready[0];
+    }
+
     function syncButtons() {
-      // 'auto' (default) shows the first ready track, so highlight it.
+      // 'auto' (default) prefers English, falling back to the first ready track.
       const readyNow = tracksData.filter(t => t.status === 'ready');
-      const selected = currentLang === 'auto' && readyNow.length
-        ? readyNow[0].lang
+      const preferred = pickPreferredTrack(readyNow);
+      const selected = currentLang === 'auto' && preferred
+        ? preferred.lang
         : currentLang;
       grid.querySelectorAll('.vc-cc-option').forEach(btn => {
         const on = btn.dataset.lang === selected;
@@ -451,8 +457,8 @@
         renderActiveCue();
       } else {
         const picked = lang === 'auto'
-          ? ready[0]
-          : (ready.find(t => t.lang === lang) || ready[0]);
+          ? pickPreferredTrack(ready)
+          : (ready.find(t => t.lang === lang) || pickPreferredTrack(ready));
         loadCuesForTrack(picked);
       }
       syncButtons();

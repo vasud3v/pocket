@@ -1757,7 +1757,7 @@ ${media}
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
 <script src="/timeline.js?v=mewpocket-15" defer></script>
-<script src="/subtitles-ui.js?v=2" defer></script>
+<script src="/subtitles-ui.js?v=3" defer></script>
 <script src="/upscaler.js?v=2" defer></script>
 <script src="/watch-bar.js?v=5" defer></script>
 <script src="/recommendations.js?v=8" defer></script>

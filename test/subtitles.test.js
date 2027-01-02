@@ -184,3 +184,31 @@ test('whisper: makeWavHeader writes valid 16kHz mono PCM header', () => {
   assert.equal(hdr.readUInt32LE(24), 16000);
   assert.equal(hdr.readUInt32LE(40), 32000);
 });
+
+test('whisper: defaults to translate task and filters foreign-script fallbacks', () => {
+  const whisper = require('../src/subtitles/whisper');
+  assert.equal(whisper.resolveTask(''), 'translate');
+  assert.equal(whisper.resolveTask('transcribe'), 'transcribe');
+  assert.equal(whisper.isForeignScriptFallback('こんにちは'), true);
+  assert.equal(whisper.isForeignScriptFallback('Привет мир'), true);
+  assert.equal(whisper.isForeignScriptFallback('Hello world'), false);
+
+  const translated = whisper.formatWhisperOutput({
+    task: 'translate',
+    language: 'en',
+    source_language: 'ja',
+    duration: 12,
+    speech_seconds: 8,
+    words: [
+      { word: 'こんにちは', start: 0.1, end: 0.6 },
+      { word: 'Hello', start: 0.7, end: 1.0 },
+      { word: 'everyone.', start: 1.1, end: 1.6 },
+    ],
+  });
+  assert.equal(translated.status, 'ready');
+  assert.equal(translated.lang, 'en');
+  assert.equal(translated.source_lang, 'ja');
+  assert.equal(translated.word_count, 2);
+  assert.ok(!translated.transcript_text.includes('こんにちは'));
+  assert.ok(translated.transcript_text.includes('Hello everyone.'));
+});
