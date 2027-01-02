@@ -54,8 +54,22 @@ async function findPythonWithWhisper() {
   return null;
 }
 
+let _cachedFfmpegOk = undefined;
+
+async function hasFfmpeg() {
+  if (_cachedFfmpegOk !== undefined) return _cachedFfmpegOk;
+  const bin = ffmpegBinPath();
+  _cachedFfmpegOk = await new Promise((resolve) => {
+    const child = spawn(bin, ['-version'], { stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true });
+    child.on('error', () => resolve(false));
+    child.on('close', (code) => resolve(code === 0));
+  });
+  return _cachedFfmpegOk;
+}
+
 async function hasFasterWhisper() {
-  return Boolean(await findPythonWithWhisper());
+  const [py, ff] = await Promise.all([findPythonWithWhisper(), hasFfmpeg()]);
+  return Boolean(py && ff);
 }
 
 function ffmpegBinPath() {
@@ -490,14 +504,15 @@ function formatWhisperOutput(parsed) {
     source_lang: norm.sourceLang,
     vtt_content: norm.vtt,
     transcript_text: norm.text,
-    word_count: norm.wordCount,
-    duration_s: norm.duration,
+    word_count: Math.round(Number(norm.wordCount) || 0),
+    duration_s: Math.round(Number(norm.duration) || 0),
     speech_seconds: norm.speechSeconds,
   };
 }
 
 module.exports = {
   hasFasterWhisper,
+  hasFfmpeg,
   transcribeWithWhisper,
   probeDurationSeconds,
   makeWavHeader,

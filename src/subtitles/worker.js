@@ -4,7 +4,7 @@ const db = require('../dbAdapter');
 const store = require('../subtitleStore');
 const { extractEmbeddedSubtitles, normalizeLang, labelForLang } = require('./embedded');
 const { isAvailable: hasTinyAsr, transcribeWithTinyAsr } = require('./tinyasr');
-const { hasFasterWhisper, transcribeWithWhisper } = require('./whisper');
+const { hasFasterWhisper, hasFfmpeg, transcribeWithWhisper } = require('./whisper');
 const { parseVtt } = require('./vtt');
 
 let _asrProbe = null; // { whisper, tinyasr, checkedAt }
@@ -19,13 +19,16 @@ function isJunkCaptionText(text) {
 }
 
 async function hasAsrEngine() {
-  // Fast path: when a model is explicitly configured we trust it without
-  // shelling out to a Python probe on every server tick.
-  if (process.env.WHISPER_MODEL || process.env.WHISPER_BIN) return true;
-  if (process.env.TINYASR_MODEL_DIR || process.env.TINYASR_BIN) return true;
   const now = Date.now();
   if (_asrProbe && (now - _asrProbe.checkedAt) < 5 * 60 * 1000) {
     return Boolean(_asrProbe.whisper || _asrProbe.tinyasr);
+  }
+  if (process.env.WHISPER_MODEL || process.env.WHISPER_BIN || process.env.TINYASR_MODEL_DIR || process.env.TINYASR_BIN) {
+    const ff = await hasFfmpeg();
+    const whisper = Boolean((process.env.WHISPER_MODEL || process.env.WHISPER_BIN) && ff);
+    const tinyasr = Boolean((process.env.TINYASR_MODEL_DIR || process.env.TINYASR_BIN) && ff);
+    _asrProbe = { whisper, tinyasr, checkedAt: now };
+    return Boolean(whisper || tinyasr);
   }
   const [whisper, tinyasr] = await Promise.all([hasFasterWhisper(), hasTinyAsr()]);
   _asrProbe = { whisper: Boolean(whisper), tinyasr: Boolean(tinyasr), checkedAt: now };
@@ -33,12 +36,9 @@ async function hasAsrEngine() {
 }
 
 async function preferredEngine() {
-  if (process.env.WHISPER_MODEL || process.env.WHISPER_BIN) return 'whisper';
-  if (process.env.TINYASR_MODEL_DIR || process.env.TINYASR_BIN) return 'tinyasr';
   const now = Date.now();
   if (!_asrProbe || (now - _asrProbe.checkedAt) >= 5 * 60 * 1000) {
-    const [whisper, tinyasr] = await Promise.all([hasFasterWhisper(), hasTinyAsr()]);
-    _asrProbe = { whisper: Boolean(whisper), tinyasr: Boolean(tinyasr), checkedAt: now };
+    await hasAsrEngine();
   }
   if (_asrProbe.whisper) return 'whisper';
   if (_asrProbe.tinyasr) return 'tinyasr';
@@ -186,7 +186,7 @@ async function processLocalVideo(fileName, inputPath, opts = {}) {
       transcript_text: isJunk ? '' : result.text,
       speech_ratio: result.duration > 0 ? Math.min(1, result.speechSeconds / result.duration) : 0,
       word_count: isJunk ? 0 : result.wordCount,
-      duration_s: result.duration || 0,
+      duration_s: Math.round(Number(result.duration) || 0),
       engine_version: usedEngine === 'tinyasr' ? 'tinyasr-cli' : 'faster-whisper',
       attempts: ((existing && existing.attempts) || 0) + 1,
       last_error: null,
@@ -267,7 +267,7 @@ async function runNextQueuedJob({ workerId, resolveInputPath, releaseInputPath =
       transcript_text: result.text,
       speech_ratio: result.duration > 0 ? Math.min(1, result.speechSeconds / result.duration) : 0,
       word_count: result.wordCount,
-      duration_s: result.duration || 0,
+      duration_s: Math.round(Number(result.duration) || 0),
       engine_version: 'faster-whisper',
       attempts: job.attempts || 1,
       last_error: null,

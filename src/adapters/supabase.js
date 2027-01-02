@@ -204,8 +204,8 @@ async function saveSubtitle(row) {
   if (row.vtt_content !== undefined) body.vtt_content = row.vtt_content;
   if (row.transcript_text !== undefined) body.transcript_text = row.transcript_text;
   if (row.speech_ratio !== undefined) body.speech_ratio = row.speech_ratio;
-  if (row.word_count !== undefined) body.word_count = Number(row.word_count) || 0;
-  if (row.duration_s !== undefined) body.duration_s = Number(row.duration_s) || 0;
+  if (row.word_count !== undefined) body.word_count = Math.round(Number(row.word_count) || 0);
+  if (row.duration_s !== undefined) body.duration_s = Math.round(Number(row.duration_s) || 0);
   if (row.engine_version !== undefined) body.engine_version = row.engine_version;
   if (row.locked_by !== undefined) body.locked_by = row.locked_by;
   if (row.locked_at !== undefined) body.locked_at = row.locked_at;
@@ -227,7 +227,11 @@ async function updateSubtitle(id, row = {}) {
     'word_count', 'duration_s', 'engine_version', 'locked_by', 'locked_at',
     'attempts', 'last_error',
   ]) {
-    if (row[key] !== undefined) body[key] = row[key];
+    if (row[key] !== undefined) {
+      body[key] = (key === 'duration_s' || key === 'word_count' || key === 'attempts')
+        ? (row[key] === null ? null : Math.round(Number(row[key]) || 0))
+        : row[key];
+    }
   }
   const rows = await patch('video_subtitles', { id: `eq.${id}` }, body);
   return Array.isArray(rows) ? (rows[0] || null) : rows;
