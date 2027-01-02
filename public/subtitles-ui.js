@@ -74,17 +74,39 @@
     for (let i = 0; i < tracks.length; i += 1) {
       const t = tracks[i];
       if (t.kind !== 'subtitles' && t.kind !== 'captions') continue;
-      // 'auto' (default) shows only the first ready track; a concrete lang
-      // shows the track with that language.
-      let show;
-      if (lang === 'off') show = false;
-      else if (lang === 'auto') show = firstSub;
-      else show = t.language === lang;
+      // Keep native/Plyr textTrack rendering disabled because MewSubtitles
+      // renders the active track directly into .mwp-cc-overlay (eliminates
+      // Plyr dynamic-track bugs, duplicate cues, and read-only cue timing).
+      let match;
+      if (lang === 'off') match = false;
+      else if (lang === 'auto') match = firstSub;
+      else match = t.language === lang;
       firstSub = false;
-      try { t.mode = show ? 'showing' : 'disabled'; } catch { /* ignore */ }
-      if (show) activeTrack = t;
+      try { t.mode = 'disabled'; } catch { /* ignore */ }
+      if (match) activeTrack = t;
     }
     return activeTrack;
+  }
+
+  function parseVttCues(raw) {
+    const lines = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+    const timingRe = /^(?:(\d{1,3}):)?(\d{1,2}):(\d{2})[.,](\d{3})\s+-->\s+(?:(\d{1,3}):)?(\d{1,2}):(\d{2})[.,](\d{3})/;
+    const cues = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = timingRe.exec(lines[i].trim());
+      if (!m) continue;
+      const start = Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+      const end = Number(m[5] || 0) * 3600 + Number(m[6]) * 60 + Number(m[7]) + Number(m[8]) / 1000;
+      const textLines = [];
+      i += 1;
+      while (i < lines.length && lines[i].trim() !== '') {
+        textLines.push(lines[i].trim().replace(/<[^>]+>/g, ''));
+        i += 1;
+      }
+      const text = textLines.join('\n').trim();
+      if (text && end > start) cues.push({ start, end, text });
+    }
+    return cues;
   }
 
   function openTranscriptDrawer({ fileName, track, video }) {
@@ -232,6 +254,100 @@
     // Default to 'auto' so a ready track shows up on first open (user can choose Off; choice is saved).
     let currentLang = (prefs && typeof prefs.lang === 'string' && prefs.lang) ? prefs.lang : 'auto';
     let offsetSec = 0;
+    let activeCues = [];
+    let lastCueText = '';
+    const cueCache = new Map();
+    let loadToken = 0;
+
+    // Dedicated overlay rendered inside .plyr so subtitles work identically
+    // across Chrome, Firefox, Safari, modals, and fullscreen — immune to
+    // Plyr's dynamic-track quirks and read-only TextTrackCue timing.
+    let overlay = root.querySelector('.mwp-cc-overlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.className = 'mwp-cc-overlay';
+      overlay.setAttribute('aria-live', 'off');
+      overlay.setAttribute('aria-hidden', 'true');
+      root.appendChild(overlay);
+    }
+    const cueBox = overlay.querySelector('.mwp-cc-cue') || (() => {
+      const span = document.createElement('span');
+      span.className = 'mwp-cc-cue';
+      span.hidden = true;
+      overlay.appendChild(span);
+      return span;
+    })();
+
+    function renderActiveCue() {
+      if (currentLang === 'off' || !activeCues.length) {
+        if (lastCueText !== '') {
+          cueBox.textContent = '';
+          cueBox.hidden = true;
+          lastCueText = '';
+        }
+        return;
+      }
+      const t = (Number(video.currentTime) || 0) - offsetSec;
+      let text = '';
+      for (let i = 0; i < activeCues.length; i += 1) {
+        const c = activeCues[i];
+        if (t >= c.start && t <= c.end) {
+          text = text ? text + '\n' + c.text : c.text;
+        } else if (c.start > t && text) {
+          break;
+        }
+      }
+      if (text !== lastCueText) {
+        lastCueText = text;
+        cueBox.textContent = text;
+        cueBox.hidden = !text;
+      }
+    }
+
+    function loadCuesForTrack(track) {
+      if (!track) {
+        activeCues = [];
+        renderActiveCue();
+        return;
+      }
+      const cacheKey = track.lang + '|' + (track.url || track.transcriptUrl || '');
+      if (cueCache.has(cacheKey)) {
+        activeCues = cueCache.get(cacheKey);
+        renderActiveCue();
+        return;
+      }
+      const token = ++loadToken;
+      const fromVtt = () => {
+        if (!track.url) return Promise.resolve([]);
+        return fetch(track.url, { credentials: 'same-origin' })
+          .then(r => (r.ok ? r.text() : ''))
+          .then(raw => parseVttCues(raw))
+          .catch(() => []);
+      };
+      const promise = track.transcriptUrl
+        ? fetch(track.transcriptUrl, { credentials: 'same-origin' })
+            .then(r => (r.ok ? r.json() : null))
+            .then(data => {
+              const list = data && Array.isArray(data.cues)
+                ? data.cues.filter(c => c && Number.isFinite(c.start) && Number.isFinite(c.end) && c.text)
+                : [];
+              return list.length ? list : fromVtt();
+            })
+            .catch(() => fromVtt())
+        : fromVtt();
+
+      promise.then(cues => {
+        cueCache.set(cacheKey, cues);
+        if (token !== loadToken) return;
+        activeCues = cues;
+        renderActiveCue();
+      });
+    }
+
+    const onCueTick = () => renderActiveCue();
+    ['timeupdate', 'seeked', 'seeking', 'loadeddata', 'play'].forEach(ev => {
+      video.addEventListener(ev, onCueTick);
+    });
 
     const title = document.createElement('h2');
     title.className = 'vc-settings-title';
@@ -292,11 +408,10 @@
     ccSection.hidden = false;
 
     function nudgeOffset(delta) {
-      const active = selectTrack(video, currentLang);
-      if (!active) return;
-      applyCueOffset(active, delta);
+      if (currentLang === 'off') return;
       offsetSec = Math.round((offsetSec + delta) * 10) / 10;
       offsetLabel.textContent = `Sync ${offsetSec > 0 ? '+' : ''}${offsetSec.toFixed(1)}s`;
+      renderActiveCue();
     }
     btnMinus.addEventListener('click', () => nudgeOffset(-0.5));
     btnPlus.addEventListener('click', () => nudgeOffset(0.5));
@@ -326,11 +441,20 @@
     function setLanguage(lang) {
       currentLang = lang;
       savePrefs({ lang });
-      // selectTrack sets mode='showing' on the chosen track; tracks that do
-      // not match go to 'disabled'.
       selectTrack(video, lang);
       offsetSec = 0;
       offsetLabel.textContent = 'Sync 0.0s';
+      const ready = tracksData.filter(t => t.status === 'ready');
+      if (lang === 'off' || !ready.length) {
+        loadToken += 1;
+        activeCues = [];
+        renderActiveCue();
+      } else {
+        const picked = lang === 'auto'
+          ? ready[0]
+          : (ready.find(t => t.lang === lang) || ready[0]);
+        loadCuesForTrack(picked);
+      }
       syncButtons();
     }
 

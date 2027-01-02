@@ -3833,7 +3833,26 @@
       // sheet fall back to the per-card polling endpoint.
       const storyboardMetaByFile = new Map();
 
-      const applyStoryboardMeta = (node, meta) => {
+      const applyPosterFallback = node => {
+        const name = node && node.dataset && node.dataset.videoThumb;
+        if (!name || !node.isConnected) return false;
+        const posterUrl = `/api/poster/${encodeURIComponent(name)}.jpg?single=1`;
+        const img = new Image();
+        img.onload = () => {
+          if (!node.isConnected) return;
+          node.style.backgroundImage = `url("${posterUrl}")`;
+          node.style.backgroundSize = 'cover';
+          node.style.backgroundPosition = 'center';
+          node.dataset.thumbState = 'done';
+        };
+        img.onerror = () => {
+          if (node.isConnected) node.dataset.thumbState = 'failed';
+        };
+        img.src = posterUrl;
+        return true;
+      };
+
+      const applyStoryboardMeta = (node, meta, onFail) => {
         const sheet = meta && meta.ready !== false
           ? (meta.sheet || `/api/storyboard/${encodeURIComponent(node.dataset.videoThumb)}/sheet.jpg?i=0${meta && meta.version ? `&v=${encodeURIComponent(meta.version)}` : ''}`)
           : '';
@@ -3846,10 +3865,20 @@
         const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
         const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
         const safeSheet = String(sheet).replace(/["\\]/g, '\\$&');
-        node.style.backgroundImage = `url("${safeSheet}")`;
-        node.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
-        node.style.backgroundPosition = `${x}% ${y}%`;
-        node.dataset.thumbState = 'done';
+        const img = new Image();
+        img.onload = () => {
+          if (!node.isConnected) return;
+          node.style.backgroundImage = `url("${safeSheet}")`;
+          node.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+          node.style.backgroundPosition = `${x}% ${y}%`;
+          node.dataset.thumbState = 'done';
+        };
+        img.onerror = () => {
+          if (!node.isConnected) return;
+          if (typeof onFail === 'function') onFail();
+          else applyPosterFallback(node);
+        };
+        img.src = sheet;
         return true;
       };
 
@@ -3864,21 +3893,21 @@
             const res = await fetch(`/api/storyboard/${encodeURIComponent(name)}`, { cache: 'no-cache' });
             if (res.ok) {
               const meta = await res.json();
-              if (applyStoryboardMeta(node, meta)) return;
-            } else if (res.status !== 202 && res.status !== 404 && res.status < 500) {
-              node.dataset.thumbState = 'failed';
+              if (applyStoryboardMeta(node, meta, () => applyPosterFallback(node))) return;
+            } else if (res.status !== 202 && res.status < 500) {
+              applyPosterFallback(node);
               return;
             }
           } catch { /* network hiccup: fall through to retry */ }
           const delay = STORYBOARD_RETRY_MS[attempt++];
           if (delay == null) {
-            node.dataset.thumbState = 'failed';
+            applyPosterFallback(node);
             return;
           }
           setTimeout(attemptFetch, delay);
         };
         const cached = storyboardMetaByFile.get(name);
-        if (cached && applyStoryboardMeta(node, cached)) return;
+        if (cached && applyStoryboardMeta(node, cached, () => attemptFetch())) return;
         attemptFetch();
       };
 

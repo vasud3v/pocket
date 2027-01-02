@@ -191,8 +191,9 @@
           // briefly on 202 pending so newly backfilled thumbs pop in smoothly.
           const loadThumb = (attempt = 0) => {
             if (!thumb.isConnected && attempt > 0) return;
-            // Prefer real server poster (stable URL). Fall back to sprite tile while poster is pending.
-            const poster = `/api/poster/${encodeURIComponent(it.name)}.jpg`;
+            // Prefer real server poster (single frame, cache-busted past old
+            // cached 5x5 storyboard sheets). Fall back to cropping one tile.
+            const poster = `/api/poster/${encodeURIComponent(it.name)}.jpg?single=1`;
             const img = new Image();
             img.onload = () => {
               thumb.style.backgroundImage = `url("${poster}")`;

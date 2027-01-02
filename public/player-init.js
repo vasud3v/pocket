@@ -121,7 +121,7 @@
     const header = document.createElement('div');
     header.className = 'vc-settings-header';
     const title = document.createElement('h2');
-    title.className = 'vc-settings-title';
+    title.className = 'vc-settings-heading';
     title.textContent = 'Playback settings';
     const closeButton = document.createElement('button');
     closeButton.type = 'button';
@@ -823,8 +823,9 @@
 
       const tryPoster = () => {
         if (video.getAttribute('poster')) return;
-        // Prefer the server-generated poster (real frame, stable/cacheable). Fall back to a sprite tile.
-        const posterUrl = `/api/poster/${encodeURIComponent(name)}.jpg`;
+        // Prefer the server-generated single-frame poster (cache-busted past
+        // any previously cached 5x5 storyboard sheet). Fall back to one tile.
+        const posterUrl = `/api/poster/${encodeURIComponent(name)}.jpg?single=1`;
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.onload = () => {
@@ -841,8 +842,8 @@
           if (res.status === 200) {
             const meta = await res.json();
             if (meta && meta.ready !== false) { trySheet(meta); return; }
-          } else if (res.status !== 202 && res.status !== 404 && res.status < 500) {
-            return; // a real 4xx will not become ready; keep the player plain
+          } else if (res.status !== 202 && res.status < 500) {
+            return; // 404 (missing/unavailable) or other 4xx will not become ready
           }
         } catch { /* network hiccup: retry below */ }
         scheduleRetry();

@@ -1350,7 +1350,7 @@ app.get('/api/albums/:short', asyncRoute(async (req, res) => {
   // An album can be a wall of videos: warm the first few storyboards in the
   // background so hovering their seek bars is instant instead of waiting on a
   // cold render. The queue caps concurrent jobs, so this never hogs the CPU.
-  files.filter(file => mediaKindOf(file) === 'video').slice(0, 8)
+  files.filter(file => mediaKindOf(file) === 'video').slice(0, 24)
     .forEach(file => { storyboard.warm(file.name).catch(() => {}); });
   // Load storyboard metadata for every video in this album in one query so the
   // album page can render thumbnails without a second request per card.
@@ -1739,7 +1739,7 @@ figcaption nav a:first-child:hover{background:#f9a8d4}
 .processing-track i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#f472b6,#f9a8d4);transition:width .4s ease}
 </style>
 <link rel="stylesheet" href="/timeline.css?v=mewpocket-12">
-<link rel="stylesheet" href="/player.css?v=mewpocket-19">
+<link rel="stylesheet" href="/player.css?v=mewpocket-20">
 <link rel="stylesheet" href="/watch-cinema.css?v=3">
 </head>
 <body class="watch-page">
@@ -1756,13 +1756,13 @@ ${media}
 <script src="/vendor/plyr.min.js?v=3.7.8" defer></script>
 ${hlsMaster ? '<script src="/vendor/hls.min.js?v=1.6.15" defer></script>' : ''}
 <script src="/vendor/mpegts.min.js?v=1.7.3" defer></script>
-<script src="/timeline.js?v=mewpocket-14" defer></script>
-<script src="/subtitles-ui.js?v=1" defer></script>
+<script src="/timeline.js?v=mewpocket-15" defer></script>
+<script src="/subtitles-ui.js?v=2" defer></script>
 <script src="/upscaler.js?v=2" defer></script>
 <script src="/watch-bar.js?v=5" defer></script>
-<script src="/recommendations.js?v=6" defer></script>
+<script src="/recommendations.js?v=7" defer></script>
 <script src="/watch-cinema.js?v=2" defer></script>
-<script src="/player-init.js?v=19" defer></script>
+<script src="/player-init.js?v=20" defer></script>
 ${pending ? `<script nonce="${scriptNonce}">
 // Poll the conversion until the playable version exists, then reload onto it.
 (function(){

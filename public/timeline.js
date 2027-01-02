@@ -1471,7 +1471,7 @@
       if (!storyboardReady()) return false;
       try {
         const meta = storyboard.meta;
-        if (!meta || !meta.count || !meta.cols || !meta.tileW) return false;
+        if (!meta || !meta.count || !meta.cols) return false;
         const tile = storyboardTileAt(meta, time);
         const entry = loadSheetImage(tile.url, { high: true });
         if (!entry) return false;
@@ -1488,13 +1488,18 @@
           }
           return false;
         }
+        const cols = Math.max(1, Number(meta.cols) || 5);
+        const rows = Math.max(1, Number(meta.rows) || 5);
+        const tileW = Number(meta.tileW) > 0 ? Number(meta.tileW) : Math.floor(image.naturalWidth / cols);
+        const tileH = Number(meta.tileH) > 0 ? Number(meta.tileH) : Math.floor(image.naturalHeight / rows);
+        if (!(tileW > 0 && tileH > 0)) return false;
         pvCtx.clearRect(0, 0, PREVIEW_W, PREVIEW_H);
         pvCtx.drawImage(
           image,
-          tile.col * meta.tileW,
-          tile.row * meta.tileH,
-          meta.tileW,
-          meta.tileH,
+          tile.col * tileW,
+          tile.row * tileH,
+          tileW,
+          tileH,
           0, 0, PREVIEW_W, PREVIEW_H
         );
         preview.classList.remove('is-loading');
@@ -3130,7 +3135,12 @@
         case ' ': case 'k': case 'K': togglePlayback(); return true;
         case 'm': case 'M': video.muted = !video.muted; return true;
         case 'f': case 'F': return clickPlayerControl('fullscreen');
-        case 'c': case 'C': return clickPlayerControl('captions');
+        case 'c': case 'C':
+          if (video._mwpSubtitles && typeof video._mwpSubtitles.toggle === 'function') {
+            video._mwpSubtitles.toggle();
+            return true;
+          }
+          return clickPlayerControl('captions');
         case 'q': case 'Q': return cycleQualitySelect();
         case 'ArrowUp': nudgeVolume(0.1); return true;
         case 'ArrowDown': nudgeVolume(-0.1); return true;

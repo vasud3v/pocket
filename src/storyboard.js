@@ -847,14 +847,6 @@ async function loadPoster(name) {
     const buf = await fsp.readFile(posterLocalPath(name));
     if (buf.length) { rememberPoster(name, buf); return buf; }
   } catch { /* not on disk */ }
-  // Best-effort: derive from first sheet so existing videos get a poster without a regen.
-  try {
-    const meta = await loadMeta(name);
-    if (meta) {
-      const sheet = await loadSheet(name, meta, 0);
-      if (sheet && sheet.length) { rememberPoster(name, sheet); return sheet; }
-    }
-  } catch { /* ignore */ }
   return null;
 }
 
@@ -872,30 +864,10 @@ async function handlePoster(req, res) {
     res.setHeader('Content-Length', String(buf.length));
     return res.status(200).end(buf);
   }
-  // No poster yet: trigger warm (background) and fall back to sheet 0 (local/HF/Discord).
+  // No dedicated single-frame poster yet: trigger background warm and return
+  // 404 so clients fall back to a properly cropped single tile from the
+  // storyboard sprite sheet instead of rendering a 5x5 collage as the poster.
   warm(name).catch(() => {});
-  const meta = await loadMeta(name).catch(() => null);
-  if (meta) {
-    const sheet = await loadSheet(name, meta, 0).catch(() => null);
-    if (sheet && sheet.length) {
-      res.setHeader('Cache-Control', 'public, max-age=300');
-      res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Content-Length', String(sheet.length));
-      return res.status(200).end(sheet);
-    }
-  }
-  if (process.env.DISCORD_STORYBOARDS !== '0') {
-    const discUrl = await require('./storyboardDiscord').resolveSheetUrl(name, 0).catch(() => null);
-    if (discUrl && /^https?:\/\//i.test(discUrl)) {
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      return res.redirect(302, discUrl);
-    }
-  }
-  // Last resort: stable sheet endpoint (handles its own Discord fallback/caching).
-  if (meta) {
-    res.setHeader('Cache-Control', 'no-store');
-    return res.redirect(302, `/api/storyboard/${encodeURIComponent(name)}/sheet.jpg?i=0&v=${encodeURIComponent(meta.version || 'v1')}`);
-  }
   res.setHeader('Cache-Control', 'no-store');
   return res.status(404).type('text/plain').send('Not found.');
 }
@@ -939,7 +911,7 @@ function publicMeta(meta) {
     interval: meta.interval,
     version: meta.version,
     poster: Boolean(meta.poster),
-    posterUrl: `/api/poster/${encodeURIComponent(meta.name)}.jpg?v=${version}`,
+    posterUrl: `/api/poster/${encodeURIComponent(meta.name)}.jpg?single=1&v=${version}`,
     sheet: sheets[0],
     sheets,
   };
