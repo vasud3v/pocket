@@ -3895,7 +3895,7 @@
               const meta = await res.json();
               if (applyStoryboardMeta(node, meta, () => applyPosterFallback(node))) return;
             } else if (res.status !== 202 && res.status < 500) {
-              applyPosterFallback(node);
+              node.dataset.thumbState = 'failed';
               return;
             }
           } catch { /* network hiccup: fall through to retry */ }

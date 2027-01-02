@@ -186,49 +186,56 @@
 
           const thumb = document.createElement('div');
           thumb.className = 'mwp-rec-thumb is-loading';
-          // Crop a single frame from the storyboard sprite sheet using its
-          // cols/rows metadata (tile 1 avoids black opening frames). Retries
-          // briefly on 202 pending so newly backfilled thumbs pop in smoothly.
+          // Fetch storyboard metadata first so cards never fire a guaranteed-404
+          // /api/poster probe for videos that only have a Discord storyboard sheet.
+          // If a real single-frame poster exists (sm.poster === true), use it;
+          // otherwise crop tile 1 from the 5x5 sheet using cols/rows metadata.
           const loadThumb = (attempt = 0) => {
             if (!thumb.isConnected && attempt > 0) return;
-            // Prefer real server poster (single frame, cache-busted past old
-            // cached 5x5 storyboard sheets). Fall back to cropping one tile.
-            const poster = `/api/poster/${encodeURIComponent(it.name)}.jpg?single=1`;
-            const img = new Image();
-            img.onload = () => {
-              thumb.style.backgroundImage = `url("${poster}")`;
-              thumb.style.backgroundSize = 'cover';
-              thumb.style.backgroundPosition = 'center';
-              thumb.classList.remove('is-loading');
-            };
-            img.onerror = () => {
-              fetch(`/api/storyboard/${encodeURIComponent(it.name)}`, { credentials: 'same-origin' })
-                .then(async sr => ({ status: sr.status, ok: sr.ok, data: sr.ok ? await sr.json().catch(() => null) : null }))
-                .then(({ status, data: sm }) => {
-                  if (sm && sm.ready !== false && (sm.sheet || it.thumbUrl)) {
-                    const sheet = sm.sheet || it.thumbUrl;
-                    const cols = Math.max(1, Number(sm.cols) || 5);
-                    const rows = Math.max(1, Number(sm.rows) || 5);
-                    const tile = Number(sm.count) > 1 ? 1 : 0;
-                    const col = tile % cols;
-                    const row = Math.floor(tile / cols);
-                    const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
-                    const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
-                    thumb.style.backgroundImage = `url("${String(sheet).replace(/["\\]/g, '\\$&')}")`;
-                    thumb.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
-                    thumb.style.backgroundPosition = `${x}% ${y}%`;
-                    thumb.classList.remove('is-loading');
+            fetch(`/api/storyboard/${encodeURIComponent(it.name)}`, { credentials: 'same-origin' })
+              .then(async sr => ({ status: sr.status, ok: sr.ok, data: sr.ok ? await sr.json().catch(() => null) : null }))
+              .then(({ status, data: sm }) => {
+                if (!thumb.isConnected) return;
+                if (sm && sm.ready !== false) {
+                  if (sm.poster === true && sm.posterUrl) {
+                    const img = new Image();
+                    img.onload = () => {
+                      thumb.style.backgroundImage = `url("${String(sm.posterUrl).replace(/["\\]/g, '\\$&')}")`;
+                      thumb.style.backgroundSize = 'cover';
+                      thumb.style.backgroundPosition = 'center';
+                      thumb.classList.remove('is-loading');
+                    };
+                    img.onerror = () => applySheetCrop(sm);
+                    img.src = sm.posterUrl;
                     return;
                   }
-                  if (status === 202 && attempt < 4) {
-                    setTimeout(() => loadThumb(attempt + 1), 1500 * (attempt + 1));
+                  if (sm.sheet || it.thumbUrl) {
+                    applySheetCrop(sm);
                     return;
                   }
-                  thumb.classList.remove('is-loading');
-                })
-                .catch(() => { thumb.classList.remove('is-loading'); });
-            };
-            img.src = poster;
+                }
+                if (status === 202 && attempt < 4) {
+                  setTimeout(() => loadThumb(attempt + 1), 1500 * (attempt + 1));
+                  return;
+                }
+                thumb.classList.remove('is-loading');
+              })
+              .catch(() => { thumb.classList.remove('is-loading'); });
+          };
+          const applySheetCrop = (sm) => {
+            const sheet = sm.sheet || it.thumbUrl;
+            if (!sheet) { thumb.classList.remove('is-loading'); return; }
+            const cols = Math.max(1, Number(sm.cols) || 5);
+            const rows = Math.max(1, Number(sm.rows) || 5);
+            const tile = Number(sm.count) > 1 ? 1 : 0;
+            const col = tile % cols;
+            const row = Math.floor(tile / cols);
+            const x = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+            const y = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+            thumb.style.backgroundImage = `url("${String(sheet).replace(/["\\]/g, '\\$&')}")`;
+            thumb.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+            thumb.style.backgroundPosition = `${x}% ${y}%`;
+            thumb.classList.remove('is-loading');
           };
           loadThumb(0);
           if (it.isDiscord) {

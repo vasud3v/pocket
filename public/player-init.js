@@ -821,17 +821,16 @@
         img.src = sheetUrl;
       };
 
-      const tryPoster = () => {
+      const tryPoster = (posterUrl, fallbackMeta) => {
         if (video.getAttribute('poster')) return;
-        // Prefer the server-generated single-frame poster (cache-busted past
-        // any previously cached 5x5 storyboard sheet). Fall back to one tile.
-        const posterUrl = `/api/poster/${encodeURIComponent(name)}.jpg?single=1`;
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.onload = () => {
           if (!video.getAttribute('poster')) video.setAttribute('poster', posterUrl);
         };
-        img.onerror = () => tryMeta();
+        img.onerror = () => {
+          if (fallbackMeta) trySheet(fallbackMeta);
+        };
         img.src = posterUrl;
       };
 
@@ -841,7 +840,14 @@
           const res = await fetch(`/api/storyboard/${encodeURIComponent(name)}`, { cache: 'no-cache' });
           if (res.status === 200) {
             const meta = await res.json();
-            if (meta && meta.ready !== false) { trySheet(meta); return; }
+            if (meta && meta.ready !== false) {
+              if (meta.poster === true && meta.posterUrl) {
+                tryPoster(meta.posterUrl, meta);
+              } else {
+                trySheet(meta);
+              }
+              return;
+            }
           } else if (res.status !== 202 && res.status < 500) {
             return; // 404 (missing/unavailable) or other 4xx will not become ready
           }
@@ -849,7 +855,7 @@
         scheduleRetry();
       };
 
-      tryPoster();
+      tryMeta();
     } catch { /* poster is progressive enhancement */ }
   }
 
